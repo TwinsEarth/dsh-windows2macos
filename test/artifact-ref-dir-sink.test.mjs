@@ -22,6 +22,8 @@ describe('ArtifactRef v1', () => {
     assert.match(ref.object_id, /^[0-9a-f]{32}$/);
     assert.equal(ref.plain.sha256, undefined, 'no plaintext hash in the control plane');
     assert.equal(ref.cipher.sha256, CIPHER_SHA);
+    assert.deepEqual(ref.sink, { kind: 'dir' }, 'the control plane carries sink kind, not a path');
+    assert.equal('rel_path' in ref.sink, false);
     assert.equal(typeof ref.hmac, 'string');
     const verified = verifyArtifactRef(ref, { hmacKey: 'fleet-key-for-test' });
     assert.equal(verified.ok, true, verified.code);
@@ -45,6 +47,15 @@ describe('ArtifactRef v1', () => {
     const built = createArtifactRef({ ...base, relPath: '..\\escape.json' });
     assert.equal(built.ok, false);
     assert.equal(built.code, 'ARTIFACT_PATH_INVALID');
+  });
+
+  it('refuses a legacy ref that put the sink path back into the control plane', () => {
+    const ref = createArtifactRef(base).ref;
+    const legacy = { ...ref, sink: { ...ref.sink, rel_path: 'objects/' + 'b'.repeat(32) + '.json' } };
+    const verified = verifyArtifactRef(legacy, { hmacKey: 'fleet-key-for-test' });
+    assert.equal(verified.ok, false);
+    assert.equal(verified.code, 'ARTIFACT_PATH_EXPOSED');
+    assert.equal(verified.detail.field, 'sink.rel_path');
   });
 });
 

@@ -542,7 +542,7 @@ let attemptAttached = false;
       let target = viewTargets.get(key);
       if (target === undefined || payload.type === 'view.hello') {
         target = createViewTarget({
-          capture: () => captureScreen({ fast: true }),
+          capture: (options) => captureScreen({ ...(options ?? {}), fast: true }),
           allow: () => viewAllowed(stateDir),
           send: (frame) => { try { event.channel.send(frame); } catch { /* peer gone */ } },
         });
@@ -645,6 +645,13 @@ let attemptAttached = false;
         // peer tried to put on the wire is overwritten, so a relay frame can never claim the
         // direct path -- the only thing that sets `'p2p'` here is the channel having delivered it.
         const offer = { ...payload, p2p_transport: source.transport };
+        // v3.8.2: a p2p_only task must never run from a relay-delivered offer. The relay
+        // suppresses its SSE copy, so reaching this branch means either an old relay or a task
+        // row replayed across an upgrade; refuse loudly instead of silently degrading to relay.
+        if (offer?.p2p?.transport_policy === 'p2p_only' && source.transport !== 'p2p') {
+          log('warn', `refusing relay offer for p2p_only task ${offer.task_id ?? '?'}: P2P_REQUIRED_RELAY_OFFER`);
+          break;
+        }
         // v0.6.0: the block's `static_keys` is the *entire* key-distribution mechanism  - a machine
         // learns the keys of exactly the peers it was asked to talk to, from the offer that asked it,
         // and never from a config file. Learned here, before the offer is queued, because the reverse

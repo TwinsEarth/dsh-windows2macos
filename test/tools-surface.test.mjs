@@ -26,7 +26,7 @@ process.env.W2M_OPERATOR_TOKEN_FILE = path.join(os.tmpdir(), 'w2m-tool-surface-t
 
 import * as plugin from '../src/plugin/tools.mjs';
 
-/** The 18 tools this release registers. Order is irrelevant; names are not. */
+/** The 19 tools this release registers. Order is irrelevant; names are not. */
 const EXPECTED_NAMES = [
   'w2m_approvals',
   'w2m_cancel',
@@ -36,6 +36,7 @@ const EXPECTED_NAMES = [
   'w2m_history',
   'w2m_intent',
   'w2m_joint_plan',
+  'w2m_joint_round',
   'w2m_joint_status',
   'w2m_memory',
   'w2m_reduce',
@@ -103,7 +104,7 @@ describe('tool surface snapshot (P1 refactor guard)', () => {
     const digest = crypto.createHash('sha256').update(canon(rows)).digest('hex');
     assert.equal(
       digest,
-      '409a6652675fc66608525b4437f07e17f3a5898ab7b61297e6c0309654a82f5a',
+      '8bd90b7042fd1fa944beeb60a5acf5f91ba89e0d5d008925c03ad793d40637bb',
       'the registered tool surface changed; if that is intentional, update the pin in the same reviewed change',
     );
   });
@@ -128,3 +129,4 @@ describe('tool surface snapshot (P1 refactor guard)', () => {
     }
   });
 });
+

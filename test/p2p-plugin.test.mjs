@@ -395,6 +395,10 @@ async function registerPlugin({ config }) {
   let live = null;
   try {
     await applyPinned(ctx, {
+      // The host's real machine.json is not part of this test's subject. Pin the command the
+      // fixture dispatches, so a developer machine that only allows `node --version` does not turn
+      // the P2P transport assertions into COMMAND_NOT_ALLOWED.
+      allowedCommands: ['node --test'],
       ...config,
       p2pBlock: {
         bindUdpSocket: binder.bindUdpSocket,
@@ -729,9 +733,20 @@ describe('v0.4.0 config: stunServers', () => {
     assert.equal(bundled.rabbitUrl, '', 'the bundle names no relay, so the shared default applies');
 
     await withoutP2pEnvironment(async () => {
+      // Pin the identity this assertion depends on. `fleet-joint` tools mount only when a device
+      // identity exists, and without a scratch `stateDir` this case read whatever `DSH_HOME` a
+      // preceding suite happened to leave behind: alone it saw the developer's real device.json and
+      // counted 19 tools; in the full serial run that variable pointed at a scratch home and it
+      // counted 18. A suite must not pass or fail based on a neighbour's cleanup.
+      const dir = await makeScratchDir();
+      await fs.writeFile(
+        path.join(dir, 'device.json'),
+        JSON.stringify({ machine_id: 'machine-bundle', machine_name: 'bundle', device_token: 'bundle-token' }),
+        'utf8',
+      );
       const { ctx, tools } = makeCtx();
-      await applyPinned(ctx, bundled);
-      assert.equal(tools.size, 18);
+      await applyPinned(ctx, { ...bundled, stateDir: dir });
+      assert.equal(tools.size, 19);
     });
   });
 
@@ -1046,7 +1061,7 @@ describe('v0.4.0 w2m_run routes the offer', () => {
       try {
         const value = JSON.parse(await session.tools.get('w2m_run').execute({ command_argv: ARGV }, {}));
         const call = session.calls.find((entry) => entry.path === '/v1/task');
-        assert.deepEqual(call.body.p2p, { mode: 'relay' });
+        assert.deepEqual(call.body.p2p, { mode: 'relay', transport_policy: 'auto' });
         assert.equal(relay.state.getTask(value.task_id).p2p.mode, 'relay');
         assert.equal(value.direct_pushes.mode, 'relay');
         assert.equal(value.direct_pushes.attempted, 0, 'relay mode never dials');
@@ -1515,7 +1530,7 @@ describe('v0.4.0 p2pMode=relay', () => {
     });
   });
 
-  it('leaves the host\'s effect list untouched, so there is no disposer for a socket that is not there', async () => {
+  it('leaves the direct-path socket unbound in relay mode, while the fleet-joint lifetime effect is tracked', async () => {
     await withRelay(async (relay) => {
       const { dir } = await makeDeviceDir(relay, 'machine-origin');
       const { ctx, disposers } = makeCtx();
@@ -1526,7 +1541,7 @@ describe('v0.4.0 p2pMode=relay', () => {
         operatorToken: OP,
         p2pMode: 'relay',
       });
-      assert.equal(disposers.length, 0);
+      assert.equal(disposers.length, 1, 'one lifetime effect for the mounted joint service; no P2P socket is created');
     });
   });
 });
@@ -1603,6 +1618,7 @@ async function registerPluginWithBinder(bindUdpSocket, config) {
   const { ctx, tools, disposers } = makeCtx();
   const recorder = recordFetch();
   await applyPinned(ctx, {
+    allowedCommands: ['node --test'],
     ...config,
     p2pBlock: { bindUdpSocket, discover: loopbackDiscovery(), tuning: testTuning() },
   });

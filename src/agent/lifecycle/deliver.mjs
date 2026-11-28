@@ -96,7 +96,6 @@ export function createDeliverPhase(deps) {
   /** @type {object|null} Last snapshot handed to `onP2PStatus`, so a no-op change is not pushed. */
   let lastP2PStatusJson = null;
 
-
   /**
    * What each task's direct channel actually was, for the result envelope.
    *
@@ -131,9 +130,7 @@ export function createDeliverPhase(deps) {
   // remains the ledger. That distinction is why a WebRTC failure can never lose a result and why the
   // 33-attempt cap below never turns into "the result was dropped".
   const getWebRtcPool =
-    typeof options.getWebRtcPool === 'function'
-      ? options.getWebRtcPool
-      : () => options.webrtcPool ?? null;
+    typeof options.getWebRtcPool === 'function' ? options.getWebRtcPool : () => options.webrtcPool ?? null;
   /**
    * The current pool. It is intentionally a `let` rather than the old constructor-time constant:
    * the production root row mounts before `dsh-p2p-webrtc` publishes the shared pool, so the agent
@@ -275,9 +272,7 @@ export function createDeliverPhase(deps) {
     const pool = ensureWebRtcPool();
     const diagnostics = typeof pool?.diagnostics === 'function' ? pool.diagnostics() : null;
     const owner =
-      typeof options.getWebRtcPoolState === 'function'
-        ? options.getWebRtcPoolState()?.owner ?? null
-        : null;
+      typeof options.getWebRtcPoolState === 'function' ? (options.getWebRtcPoolState()?.owner ?? null) : null;
     return {
       enabled: pool !== null,
       available: diagnostics?.ok === true,
@@ -300,7 +295,7 @@ export function createDeliverPhase(deps) {
   /** The agent's P2P facts, always a fresh plain object. */
   function p2pStatusSnapshot() {
     const nodeStatus = p2pNode?.status ?? null;
-    const startError = p2pStartResult?.ok === false ? p2pStartResult.error ?? null : null;
+    const startError = p2pStartResult?.ok === false ? (p2pStartResult.error ?? null) : null;
     return {
       mode: p2pMode,
       enabled: p2pMode !== 'relay',
@@ -369,7 +364,8 @@ export function createDeliverPhase(deps) {
    * the one that would actually bind a socket, so it is the one that decides, and a caller
    * comparing the two configuration surfaces deserves to know they are not the same thing.
    */
-  function configureP2P() {    if (p2pMode === 'relay') return;
+  function configureP2P() {
+    if (p2pMode === 'relay') return;
     if (p2pNode !== null) return;
     if (p2pPortError !== null) {
       // Loud, and before anything is built. `relay` mode above is deliberately checked first: an
@@ -471,9 +467,13 @@ export function createDeliverPhase(deps) {
         result = { ok: false, enabled: true, error: `P2P_START_THREW: ${error?.message ?? String(error)}` };
       }
       p2pStartResult = result;
-      log(result.ok ? 'info' : 'warn', `p2p ${p2pMode}: ${result.ok ? 'node started' : 'node did not start'}`, {
-        error: result.error ?? null,
-      });
+      log(
+        result.ok ? 'info' : 'warn',
+        `p2p ${p2pMode}: ${result.ok ? 'node started' : 'node did not start'}`,
+        {
+          error: result.error ?? null,
+        },
+      );
       // v0.6.2: a key adopted from the pre-fix location. Said out loud because the public key is what
       // a peer authenticates this machine by, and a silent move would look like a peer going deaf.
       if (deviceKeyMigratedFrom !== null) {
@@ -644,13 +644,18 @@ export function createDeliverPhase(deps) {
   function reverseDialPlan(offer) {
     const taskId = typeof offer?.task_id === 'string' && offer.task_id !== '' ? offer.task_id : null;
     if (taskId === null) {
-      return { ok: false, code: 'P2P_NO_TASK_ID', reason: 'P2P_NO_TASK_ID: the offer names no task to dial for' };
+      return {
+        ok: false,
+        code: 'P2P_NO_TASK_ID',
+        reason: 'P2P_NO_TASK_ID: the offer names no task to dial for',
+      };
     }
     if (p2pMode === 'relay') {
       return {
         ok: false,
         code: 'P2P_DISABLED',
-        reason: 'P2P_DISABLED: p2pMode is "relay", so this machine never dials (the relay path is the only path)',
+        reason:
+          'P2P_DISABLED: p2pMode is "relay", so this machine never dials (the relay path is the only path)',
       };
     }
     if (p2pNode === null || p2pNode.status.running !== true) {
@@ -684,7 +689,8 @@ export function createDeliverPhase(deps) {
       return {
         ok: false,
         code: 'P2P_NO_ORIGIN',
-        reason: 'P2P_NO_ORIGIN: the offer does not name the machine that dispatched it, so there is nothing to dial',
+        reason:
+          'P2P_NO_ORIGIN: the offer does not name the machine that dispatched it, so there is nothing to dial',
       };
     }
 
@@ -803,7 +809,10 @@ export function createDeliverPhase(deps) {
         });
         return record;
       }
-      const text = typeof dialled?.error === 'string' && dialled.error !== '' ? dialled.error : 'the dial reported no reason';
+      const text =
+        typeof dialled?.error === 'string' && dialled.error !== ''
+          ? dialled.error
+          : 'the dial reported no reason';
       record.reason = text.startsWith('P2P_PUNCH_TIMEOUT')
         ? `${P2P_REVERSE_DIAL_TIMEOUT}: ${text}`
         : `${P2P_REVERSE_DIAL_FAILED}: ${text}`;
@@ -1065,9 +1074,8 @@ export function createDeliverPhase(deps) {
       if (delivery.transport === 'webrtc-v1') {
         openedBy = P2P_OPENED_BY.WEBRTC_DATA_CHANNEL;
       } else if (reverse?.ok === true && reverse.channel !== null && reverse.channel === usedChannel) {
-        openedBy = reverse.stage === 'result'
-          ? P2P_OPENED_BY.RESULT_REVERSE_DIAL
-          : P2P_OPENED_BY.SIMULTANEOUS_PUNCH;
+        openedBy =
+          reverse.stage === 'result' ? P2P_OPENED_BY.RESULT_REVERSE_DIAL : P2P_OPENED_BY.SIMULTANEOUS_PUNCH;
       } else {
         openedBy = P2P_OPENED_BY.DISPATCHER_PUNCH;
       }
@@ -1087,8 +1095,12 @@ export function createDeliverPhase(deps) {
       // `encrypted` is always present, like `mode`, because a reader has to be able to tell "no
       // encryption" from "this build does not say" without comparing two machines' envelopes.
       encrypted: encryption?.encrypted === true,
-      ...(encryption === null || encryption.encrypted === true ? {} : { encryption_reason: encryption.reason }),
-      ...(encryption === null || encryption.session === null ? {} : { encryption_session: encryption.session }),
+      ...(encryption === null || encryption.encrypted === true
+        ? {}
+        : { encryption_reason: encryption.reason }),
+      ...(encryption === null || encryption.session === null
+        ? {}
+        : { encryption_session: encryption.session }),
       ...(delivery.path === null ? {} : { result_path: delivery.path }),
       ...(delivery.transport === null ? {} : { result_transport: delivery.transport }),
       ...(delivery.attempts > 0 ? { result_attempts: delivery.attempts } : {}),
@@ -1106,17 +1118,24 @@ export function createDeliverPhase(deps) {
       // whose implementation (rightly) refuses a non-JSON value. Measured -- `reason: undefined`
       // here made every direct-path result fail to build its envelope with
       // `jcs: property reason is undefined`, so the task executed and then vanished from the ledger.
-      ...(typeof transport.reason === 'string' && transport.reason !== '' ? { reason: transport.reason } : {}),
+      ...(typeof transport.reason === 'string' && transport.reason !== ''
+        ? { reason: transport.reason }
+        : {}),
       rtt_ms: delivery.rtt_ms ?? record?.rtt_ms ?? null,
       // The peer address and session of whichever channel this machine holds for the task: the one
       // that carried the offer, or the one its own dial opened. For an inbound channel `peer` stays
       // null (a HELLO carries a session, not an identity) -- but a channel *this* machine dialled has
       // a peer address it chose, and reporting "no peer" there would hide the one address the punch
       // actually used.
-      peer: record?.peer ?? (reverse?.ok === true && reverse.channel !== null ? { ...reverse.channel.peer } : null),
+      peer:
+        record?.peer ??
+        (reverse?.ok === true && reverse.channel !== null ? { ...reverse.channel.peer } : null),
       session: record?.session ?? reverse?.session ?? null,
       mapping: p2pNode?.status.mapping ?? null,
-      ...(delivery.asked === true && delivery.path === null && typeof delivery.error === 'string' && delivery.error !== ''
+      ...(delivery.asked === true &&
+      delivery.path === null &&
+      typeof delivery.error === 'string' &&
+      delivery.error !== ''
         ? { result_error: delivery.error }
         : {}),
     };
@@ -1136,6 +1155,7 @@ export function createDeliverPhase(deps) {
       anchorsAfter,
       execution,
       blobSha256 = null,
+      stdoutRef = null,
       status,
       refusalReason,
       warnings,
@@ -1159,13 +1179,14 @@ export function createDeliverPhase(deps) {
      * `continue_on_failure` to false), because the two sides must hash the same shape or every
      * pipeline anchors as `unverifiable`.
      */
-    const pipelineHashMaterial = pipeline && Array.isArray(pipeline.stages) && pipeline.total_stages > 1
-      ? pipeline.stages.map((s) => ({
-        command_argv: s.command_argv,
-        cwd_rel: s.cwd_rel ?? cwdRel,
-        continue_on_failure: s.continue_on_failure === true,
-      }))
-      : null;
+    const pipelineHashMaterial =
+      pipeline && Array.isArray(pipeline.stages) && pipeline.total_stages > 1
+        ? pipeline.stages.map((s) => ({
+            command_argv: s.command_argv,
+            cwd_rel: s.cwd_rel ?? cwdRel,
+            continue_on_failure: s.continue_on_failure === true,
+          }))
+        : null;
 
     const envelope = {
       envelope_version: ENVELOPE_VERSION,
@@ -1197,9 +1218,10 @@ export function createDeliverPhase(deps) {
       // A pipeline's hash covers the whole chain, matching the relay's `computePipelineCommandHash`.
       // Hashing only stage 0 would make every pipeline `unverifiable` at the anchor -- the machine ran
       // exactly what it was asked and the relay still could not confirm it.
-      command_hash: pipelineHashMaterial === null
-        ? commandHash(commandArgv, SHELL_ID, cwdRel)
-        : pipelineCommandHash(pipelineHashMaterial, SHELL_ID),
+      command_hash:
+        pipelineHashMaterial === null
+          ? commandHash(commandArgv, SHELL_ID, cwdRel)
+          : pipelineCommandHash(pipelineHashMaterial, SHELL_ID),
       // The material the pipeline hash was taken over. Kept in the envelope so a mismatch can be
       // diagnosed from the result itself rather than by re-running with instrumentation -- which is
       // what was needed to find the relay/agent disagreement this field now prevents. Present only for
@@ -1214,6 +1236,9 @@ export function createDeliverPhase(deps) {
       refusal_reason: refusalReason ?? null,
       stdout_sha256: execution ? execution.stdout_sha256 : EMPTY_SHA256,
       stdout_bytes: execution ? execution.stdout_bytes : 0,
+      // v3.8.0 execution chain: metadata only; the body lives in the user's sink and is resolved
+      // by the ArtifactRef reader, never inlined into the envelope.
+      ...(stdoutRef === null ? {} : { stdout_ref: stdoutRef }),
       ...(blobSha256 === null ? {} : { blob_sha256: blobSha256, output_mode: 'blob' }),
       stderr_sha256: execution ? execution.stderr_sha256 : EMPTY_SHA256,
       stderr_bytes: execution ? execution.stderr_bytes : 0,
@@ -1299,15 +1324,19 @@ export function createDeliverPhase(deps) {
      * exactly the class of invisible failure this layer exists to end. One optional field, no verdict
      * moved: it is not a comparable field, so two machines cannot disagree over it.
      */
-    const memoryWrite = appendMemory(stateDir, memoryRecord({
-      envelope,
-      commandArgv,
-      cwdRel,
-      ms: (Date.parse(endedAt) - Date.parse(startedAt)) || 0,
-    }));
-    envelope.memory = memoryWrite.ok === true
-      ? { written: true, file: MEMORY_FILE, rotated: memoryWrite.rotated === true }
-      : { written: false, reason_code: memoryWrite.error };
+    const memoryWrite = appendMemory(
+      stateDir,
+      memoryRecord({
+        envelope,
+        commandArgv,
+        cwdRel,
+        ms: Date.parse(endedAt) - Date.parse(startedAt) || 0,
+      }),
+    );
+    envelope.memory =
+      memoryWrite.ok === true
+        ? { written: true, file: MEMORY_FILE, rotated: memoryWrite.rotated === true }
+        : { written: false, reason_code: memoryWrite.error };
 
     /**
      * v1.2.6: sign the four facts that identify THE COMMAND. The signature covers the tuple only, because everything else in
@@ -1529,7 +1558,11 @@ export function createDeliverPhase(deps) {
       };
       p2pResultWaiters.set(taskId, registration);
     });
-    return { promise, error: () => lastAckError, settle: (value, reason) => registration.settle(value, reason) };
+    return {
+      promise,
+      error: () => lastAckError,
+      settle: (value, reason) => registration.settle(value, reason),
+    };
   }
 
   /**
@@ -1559,13 +1592,19 @@ export function createDeliverPhase(deps) {
       attempts += 1;
       webrtcStats.attempts += 1;
       const startedAt = process.hrtime.bigint();
-      const waiter = registerWebRtcAck(taskId, Math.max(1, Math.min(webrtcAckTimeoutMs, deadline - Date.now())));
-      const sent = await pool.send(peerMachineId, JSON.stringify({
-        type: 'task.result',
-        task_id: taskId,
-        machine_id: identity.machine_id,
-        transport: 'webrtc-v1',
-      }));
+      const waiter = registerWebRtcAck(
+        taskId,
+        Math.max(1, Math.min(webrtcAckTimeoutMs, deadline - Date.now())),
+      );
+      const sent = await pool.send(
+        peerMachineId,
+        JSON.stringify({
+          type: 'task.result',
+          task_id: taskId,
+          machine_id: identity.machine_id,
+          transport: 'webrtc-v1',
+        }),
+      );
       if (sent?.ok !== true) {
         lastError = `${sent?.code ?? 'WEBRTC_SEND_FAILED'}: ${sent?.detail ?? 'send failed'}`;
         webrtcStats.last_error = lastError;
@@ -1818,8 +1857,6 @@ export function createDeliverPhase(deps) {
     // envelope above and released with it, so a long-lived agent keeps one record per *live* task.
     releaseDialRecord(envelope.task_id);
     scheduleChannelRelease(envelope.task_id);
-
-
 
     return envelope;
   }

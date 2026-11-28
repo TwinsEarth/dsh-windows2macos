@@ -540,7 +540,7 @@ describe('shared config reaches the wire (v0.3.3)', () => {
 
   it('sends the timeout from the shared config instead of the built-in default', async () => {
     const projectDir = projectWith({ defaultTimeoutMs: 12345 });
-    const { tools } = await register({ rabbitUrl: 'http://relay.test', projectDir, operatorToken: 'op' }, { withEffect: false });
+    const { tools } = await register({ rabbitUrl: 'http://relay.test', projectDir, operatorToken: 'op', allowedCommands: [] }, { withEffect: false });
     const stub = withRelay();
     try {
       await tools.get('w2m_run').execute({ command_argv: ['node', '--test'] }, {});
@@ -556,7 +556,7 @@ describe('shared config reaches the wire (v0.3.3)', () => {
 
   it('lets an explicit per-call timeout win over the shared config', async () => {
     const projectDir = projectWith({ defaultTimeoutMs: 12345 });
-    const { tools } = await register({ rabbitUrl: 'http://relay.test', projectDir, operatorToken: 'op' }, { withEffect: false });
+    const { tools } = await register({ rabbitUrl: 'http://relay.test', projectDir, operatorToken: 'op', allowedCommands: [] }, { withEffect: false });
     const stub = withRelay();
     try {
       await tools.get('w2m_run').execute({ command_argv: ['node', '--test'], timeout_ms: 999 }, {});

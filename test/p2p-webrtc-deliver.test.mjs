@@ -236,7 +236,9 @@ describe('deliver.mjs WebRTC transport scheduling', () => {
 
   it('routes a result.ack from WebRTC into the shared waiter', async () => {
     const pool = fakePool({ ack: false });
-    const { deliver } = makeDeliver(pool);
+    // A loaded test machine can delay the 20 ms frame below past the default 80 ms ack window; this
+    // case is about the ack reaching the shared waiter, not about how fast the loop wakes up.
+    const { deliver } = makeDeliver(pool, { webrtcAckTimeoutMs: 500, webrtcResultBudgetMs: 2000 });
     deliver.attachWebRtc();
     const pending = deliver.sendResultWebRtc('webrtc-ack-1', 'machine-a');
     // The pool has sent but not acknowledged; the frame handler is what settles it.

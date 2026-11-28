@@ -30,7 +30,7 @@ English | [中文说明](#中文说明)
 
 2.Agent（每台机器上跑、执行白名单命令）
 
-3.Plugin（给 Agent 用的 37 个工具）
+3.Plugin（给 Agent 用的 38 个工具）
 
 ## 八大核心功能
 
@@ -94,9 +94,9 @@ DSH 默认的权限模型是“限制 or 全开”，一旦放开就难以精细
 
 ## 安装
 
-Every install path below registers 18 tools in the fleet plugin; enabling the opt-in sub-plugins adds 19 more (37 across the package).
+Every install path below registers 19 tools in the fleet plugin; enabling the opt-in sub-plugins adds 19 more (38 across the package).
 
-五种方式，最终都会在你的 fleet agent 里注册 18 个工具；opt-in 子插件另加 19 个，整个包共 37 个。任选其一。
+五种方式，最终都会在你的 fleet agent 里注册 19 个工具；opt-in 子插件另加 19 个，整个包共 38 个。任选其一。
 
 ### 1. DSH 插件（推荐，零配置）
 
@@ -184,7 +184,7 @@ replicate 在每台在线机器上运行，只有所有机器返回相同结果�
 
 ## Tools
 
-`w2m_status` · `w2m_devices` · `w2m_run` · `w2m_wait` · `w2m_history` · `w2m_stats` · `w2m_report` · `w2m_memory` · `w2m_approvals` · `w2m_cancel` · `w2m_council` · `w2m_chat` · `w2m_update` · `w2m_tasks` · `w2m_reduce` · `w2m_joint_plan` · `w2m_joint_status` · `w2m_intent`
+`w2m_status` · `w2m_devices` · `w2m_run` · `w2m_wait` · `w2m_history` · `w2m_stats` · `w2m_report` · `w2m_memory` · `w2m_approvals` · `w2m_cancel` · `w2m_council` · `w2m_chat` · `w2m_update` · `w2m_tasks` · `w2m_reduce` · `w2m_joint_plan` · `w2m_joint_round` · `w2m_joint_status` · `w2m_intent`
 
 `p2p_webrtc_status` · `p2p_webrtc_start` · `p2p_webrtc_stop` · `p2p_webrtc_probe`
 

@@ -569,6 +569,84 @@ function reparsingDetail(hit, prefix) {
  * @param {object} [options] `env`/`extraDirs` for executable resolution (defaults: this process).
  * @returns {{allowed: boolean, prefix: string[]|null, reason_code: string|null, detail: string|null}}
  */
+/**
+ * Side-effect class for a command that already passed the allow-list.
+ *
+ * This is deliberately conservative: `unknown` is the default for anything that can execute
+ * arbitrary project code (node, python, npm test, go test, cargo test). A `read_only` result is a
+ * claim the abandonment path relies on before re-dispatching work without a human, so only tools
+ * whose whole invocation is observation are admitted.
+ */
+export const SIDE_EFFECT = Object.freeze({
+  READ_ONLY: 'read_only',
+  MUTATING: 'mutating',
+  UNKNOWN: 'unknown',
+});
+
+const READ_ONLY_EXECUTABLES = new Set([
+  'cat',
+  'dir',
+  'get-childitem',
+  'get-content',
+  'grep',
+  'head',
+  'ls',
+  'pwd',
+  'rg',
+  'stat',
+  'tail',
+  'type',
+  'wc',
+  'where',
+  'which',
+]);
+
+const GIT_READ_ONLY_SUBCOMMANDS = new Set([
+  'status',
+  'log',
+  'diff',
+  'show',
+  'rev-parse',
+  'ls-files',
+  'blame',
+  'describe',
+  'shortlog',
+  '--version',
+]);
+
+export function classifyCommandSideEffect(argv) {
+  if (!Array.isArray(argv) || argv.length === 0 || typeof argv[0] !== 'string')
+    return { side_effect: SIDE_EFFECT.UNKNOWN, reason: 'no argv' };
+  const base = argv[0]
+    .replace(/\\/g, '/')
+    .split('/')
+    .pop()
+    .toLowerCase()
+    .replace(/\.(exe|cmd|bat|ps1)$/i, '');
+  const args = argv.slice(1).map((entry) => String(entry));
+  if (base === 'git') {
+    const writesOutput = args.some((entry) => entry === '--output' || entry.startsWith('--output='));
+    if (writesOutput) return { side_effect: SIDE_EFFECT.MUTATING, reason: 'git --output writes a file' };
+    return GIT_READ_ONLY_SUBCOMMANDS.has(args[0])
+      ? { side_effect: SIDE_EFFECT.READ_ONLY, reason: `git ${args[0]}` }
+      : { side_effect: SIDE_EFFECT.MUTATING, reason: `git ${args[0] ?? ''}`.trim() };
+  }
+  if (base === 'tsc') {
+    return args.includes('--noEmit')
+      ? { side_effect: SIDE_EFFECT.READ_ONLY, reason: 'tsc --noEmit' }
+      : { side_effect: SIDE_EFFECT.MUTATING, reason: 'tsc emits files' };
+  }
+  if (READ_ONLY_EXECUTABLES.has(base)) {
+    return { side_effect: SIDE_EFFECT.READ_ONLY, reason: `${base} is observational` };
+  }
+  // Anything that can run project code can write through that code; tests included. Do not
+  // auto-redispatch these after an abandonment.
+  if (['node', 'python', 'python3', 'npm', 'pnpm', 'yarn', 'go', 'cargo', 'dotnet', 'pytest', 'jest', 'vitest', 'mocha'].includes(base)) {
+    return { side_effect: SIDE_EFFECT.UNKNOWN, reason: `${base} executes project code` };
+  }
+  return { side_effect: SIDE_EFFECT.UNKNOWN, reason: 'not classified' };
+}
+
 export function matchAllowedCommand(argv, prefixes, options = {}) {
   const entries = Array.isArray(prefixes) ? prefixes : [];
   if (!Array.isArray(argv) || argv.length === 0) {

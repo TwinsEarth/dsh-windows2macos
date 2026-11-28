@@ -4,6 +4,8 @@
  * Invariants:
  *   · `object_id` is random (32 hex), never derived from the content;
  *   · the control plane carries no plaintext hash — only `cipher.sha256` and `plain.bytes`;
+ *   · the control plane carries no sink path: the reader resolves `<object_id>` against its own
+ *     local sink configuration. `sink.kind` is the only sink fact that travels;
  *   · a ref is metadata-only (≤ 4 KiB) and its fields are a closed set;
  *   · with a fleet key, `hmac` binds every field (HMAC-SHA-256 over canonical JSON).
  */
@@ -52,7 +54,7 @@ export function createArtifactRef(input) {
     step_id: typeof input?.stepId === 'string' && input.stepId !== '' ? input.stepId : null,
     machine_id: input.machineId,
     kind: input.kind,
-    sink: { kind: input?.sinkKind ?? 'dir', rel_path: input.relPath },
+    sink: { kind: input?.sinkKind ?? 'dir' },
     cipher: { sha256: input.cipherSha256, bytes: input.cipherBytes },
     plain: { bytes: input.plainBytes },
     enc: input?.enc ?? null,
@@ -64,14 +66,23 @@ export function createArtifactRef(input) {
   return { ok: true, ref };
 }
 
-/** Verify shape, size, the absence of a plaintext hash, and the HMAC when a key is supplied. */
+/** Verify shape, size, the absence of a plaintext hash or a sink path, and the HMAC when a key is supplied. */
 export function verifyArtifactRef(ref, options = {}) {
   if (ref === null || typeof ref !== 'object') return { ok: false, code: 'ARTIFACT_REF_INVALID' };
   if (ref.v !== ARTIFACT_REF_VERSION) return { ok: false, code: 'ARTIFACT_VERSION_UNSUPPORTED' };
   if (Buffer.byteLength(JSON.stringify(ref), 'utf8') > MAX_REF_BYTES) return { ok: false, code: 'ARTIFACT_REF_TOO_LARGE' };
   if (!HEX32.test(String(ref.object_id ?? ''))) return { ok: false, code: 'ARTIFACT_OBJECT_ID_INVALID' };
   if (!HEX64.test(String(ref?.cipher?.sha256 ?? ''))) return { ok: false, code: 'ARTIFACT_CIPHER_SHA_INVALID' };
-  if (typeof ref?.sink?.rel_path !== 'string' || ref.sink.rel_path.includes('..')) return { ok: false, code: 'ARTIFACT_PATH_INVALID' };
+  if (ref.sink === null || typeof ref.sink !== 'object') return { ok: false, code: 'ARTIFACT_SINK_INVALID' };
+  if (typeof ref.sink.kind !== 'string' || !['dir', 'lan-git', 'ssh'].includes(ref.sink.kind)) {
+    return { ok: false, code: 'ARTIFACT_SINK_KIND_INVALID' };
+  }
+  // v3.8.3: the control plane never carries a path. A ref built by an older plugin is refused
+  // rather than silently accepted, because accepting it is exactly how a path leaks back in.
+  for (const key of ['rel_path', 'path', 'local_path', 'remote_path', 'root', 'dir', 'sink_path']) {
+    if (key in ref) return { ok: false, code: 'ARTIFACT_PATH_EXPOSED', detail: { field: key } };
+    if (key in ref.sink) return { ok: false, code: 'ARTIFACT_PATH_EXPOSED', detail: { field: 'sink.' + key } };
+  }
   if (ref?.plain !== undefined && ref.plain !== null && typeof ref.plain === 'object' && 'sha256' in ref.plain) {
     return { ok: false, code: 'ARTIFACT_PLAINTEXT_HASH_FORBIDDEN' };
   }

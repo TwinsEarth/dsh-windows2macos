@@ -15,6 +15,7 @@ import {
 } from './state.mjs';
 
 import { stripReportAggregate } from './p0-projection.mjs';
+import { classifyPostAnchor } from '../util/anchor-drift.mjs';
 
 /** Aggregate statuses this module can return. */
 export const AGGREGATE_STATUSES = Object.freeze([
@@ -48,11 +49,7 @@ export const AGGREGATE_STATUSES = Object.freeze([
 ]);
 
 /** Comparable fields that are derived purely from the stdout byte stream. */
-const STDOUT_DERIVED_FIELDS = Object.freeze([
-  'stdout_sha256',
-  'stdout_bytes',
-  'stdout_normalized_sha256',
-]);
+const STDOUT_DERIVED_FIELDS = Object.freeze(['stdout_sha256', 'stdout_bytes', 'stdout_normalized_sha256']);
 
 function valueOf(envelope, field) {
   return envelope === null || envelope === undefined ? undefined : envelope[field];
@@ -249,14 +246,24 @@ export function aggregate(task, resultRecords = [], opts = {}) {
      * said what they should have agreed on" must not read the same to an operator.
      */
     if (expected.base_commit !== null && canon(valueOf(env, 'base_commit')) !== canon(expected.base_commit)) {
-      m.reasons.push(`base_commit ${truncate(canon(env.base_commit), 24)} != expected ${truncate(canon(expected.base_commit), 24)}`);
+      m.reasons.push(
+        `base_commit ${truncate(canon(env.base_commit), 24)} != expected ${truncate(canon(expected.base_commit), 24)}`,
+      );
     }
-    if (expected.base_tree !== null && canon(valueOf(env, 'pre_tree_fingerprint')) !== canon(expected.base_tree)) {
+    if (
+      expected.base_tree !== null &&
+      canon(valueOf(env, 'pre_tree_fingerprint')) !== canon(expected.base_tree)
+    ) {
       m.reasons.push('pre_tree_fingerprint != base_tree');
     }
     if (canon(valueOf(env, 'command_hash')) !== canon(expected.command_hash)) {
       m.reasons.push('command_hash mismatch');
     }
+    // v3.8.3: the third anchor. Pre-dispatch checks answer "was the task sent against this tree";
+    // this answers "did the result come back from that tree, or from one that moved under it".
+    // Detection is reported per machine and in aggregate; it does not change the verdict on its own
+    // because a legitimate git-commit step also moves HEAD.
+    m.anchor_drift = classifyPostAnchor({ baseCommit: expected.base_commit, envelope: env });
     if (env.status === 'unverifiable' && m.reasons.length === 0) {
       m.reasons.push('envelope status = unverifiable');
     }
@@ -296,7 +303,12 @@ export function aggregate(task, resultRecords = [], opts = {}) {
     notes.push(
       task.cancel_reason ? `cancelled by the operator: ${task.cancel_reason}` : 'cancelled by the operator',
     );
-  } else if (runnable.length === 0 && expiredMachines.length === 0 && pendingMachines.length === 0 && step0.refused.length > 0) {
+  } else if (
+    runnable.length === 0 &&
+    expiredMachines.length === 0 &&
+    pendingMachines.length === 0 &&
+    step0.refused.length > 0
+  ) {
     status = 'refused';
     step2.skipped = 'all_refused';
     step3.skipped = 'all_refused';
@@ -323,8 +335,10 @@ export function aggregate(task, resultRecords = [], opts = {}) {
   } else {
     for (const m of runnable) {
       const s = m.envelope.status;
-      if (s === 'ok') { m.outcome = 'ok'; step2.ok.push(m.machine_id); }
-      else {
+      if (s === 'ok') {
+        m.outcome = 'ok';
+        step2.ok.push(m.machine_id);
+      } else {
         // {nonzero_exit,timeout,crashed} plus anything outside the §5.1 enum
         m.outcome = 'failed';
         explainExecutionFailure(m, s);
@@ -423,7 +437,9 @@ export function aggregate(task, resultRecords = [], opts = {}) {
         /* §6.3 Step 3: expected — only toolchain/platform differ and the drift is stdout-only */
         status = 'divergent-platform';
         step3.platform_only = true;
-        notes.push('divergence is confined to stdout bytes across differing toolchain/platform (expected, no alert)');
+        notes.push(
+          'divergence is confined to stdout bytes across differing toolchain/platform (expected, no alert)',
+        );
       } else {
         status = 'divergent';
         notes.push(`divergent fields: ${differences.map((d) => d.field).join(', ')}`);
@@ -447,6 +463,15 @@ export function aggregate(task, resultRecords = [], opts = {}) {
 
   steps.push(step2);
   steps.push(step3);
+
+  const postAnchors = { clean: [], head_moved: [], uncollected: [], unreadable: [] };
+  for (const m of participants) {
+    if (!m.envelope) continue;
+    const drift =
+      m.anchor_drift ?? classifyPostAnchor({ baseCommit: expected.base_commit, envelope: m.envelope });
+    const bucket = postAnchors[drift.status];
+    if (Array.isArray(bucket)) bucket.push(m.machine_id);
+  }
 
   return stripReportAggregate({
     protocol_version: PROTOCOL_VERSION,
@@ -473,6 +498,14 @@ export function aggregate(task, resultRecords = [], opts = {}) {
      * tree you meant". An operator comparing results needs to know which of those they are holding.
      */
     unanchored: expected.base_commit === null,
+    /**
+     * v3.8.3: post-execution anchor health. `clean` means the machine returned a post tree
+     * fingerprint and its HEAD still equals the declared base. `head_moved` is a real drift signal
+     * (a commit/checkout/reset happened during the run) but is not folded into the verdict; a
+     * consumer that needs a hard gate can reject on this bucket. `uncollected` is an older or
+     * failed envelope with no post fingerprint, and must not be read as "clean".
+     */
+    post_anchors: postAnchors,
     machines: machines.map((m) => ({
       machine_id: m.machine_id,
       machine_name: m.machine_name,
@@ -492,6 +525,7 @@ export function aggregate(task, resultRecords = [], opts = {}) {
       transport: m.envelope?.transport ?? null,
       p2p: m.envelope?.p2p ?? null,
       reasons: m.reasons,
+      anchor_drift: m.anchor_drift ?? null,
       // v1.2.6: the relay's verdict, bound to the key registered at pairing.
       signature_status: m.signature_status ?? null,
       /**
@@ -505,13 +539,26 @@ export function aggregate(task, resultRecords = [], opts = {}) {
       output_mode: m.envelope?.output_mode ?? null,
       stdout_head: m.envelope?.stdout_head ?? null,
       stdout_bytes: m.envelope?.stdout_bytes ?? null,
+      // v3.8.0 execution chain: the hash and byte count are what a binder compares; the
+      // ArtifactRef is metadata-only and the report never carries its body. A reader that
+      // sees a hash but no ref must report content_complete=false rather than score it.
+      stdout_sha256: m.envelope?.stdout_sha256 ?? null,
+      stdout_normalized_sha256: m.envelope?.stdout_normalized_sha256 ?? null,
+      stderr_sha256: m.envelope?.stderr_sha256 ?? null,
+      stderr_bytes: m.envelope?.stderr_bytes ?? null,
+      stdout_ref: m.envelope?.stdout_ref ?? null,
+      stderr_ref: m.envelope?.stderr_ref ?? null,
     })),
     steps,
     differences: step3.differences ?? [],
-    notes: expected.base_commit === null
-      ? [...notes, 'no base_commit was declared, so the anchor check did not run: machine agreement here is '
-        + 'agreement with each other, not with a tree the dispatcher named']
-      : notes,
+    notes:
+      expected.base_commit === null
+        ? [
+            ...notes,
+            'no base_commit was declared, so the anchor check did not run: machine agreement here is ' +
+              'agreement with each other, not with a tree the dispatcher named',
+          ]
+        : notes,
     counts: {
       refused: step0.refused.length,
       unverifiable: step1.violations.length,
@@ -617,9 +664,11 @@ export function renderReportMarkdown(agg, task = null) {
     // v0.4.0: the trailing 路径 column is APPENDED, so every existing column keeps its name and
     // position and a reader written against v0.3.9 output is unaffected. `-` is "the envelope did
     // not say" (every v0.3.9 result), which is not the same claim as `relay`.
-    L.push(`| \`${m.machine_id}\` | ${fmt(m.index)} | ${m.lease_state} | ${m.outcome ?? '—'} | ${fmt(m.status)} `
-      + `| ${fmt(m.exit_code)} | ${m.reasons.length ? m.reasons.join('; ') : (m.refusal_reason ?? '')} `
-      + `| ${m.transport ?? '-'} |`);
+    L.push(
+      `| \`${m.machine_id}\` | ${fmt(m.index)} | ${m.lease_state} | ${m.outcome ?? '—'} | ${fmt(m.status)} ` +
+        `| ${fmt(m.exit_code)} | ${m.reasons.length ? m.reasons.join('; ') : (m.refusal_reason ?? '')} ` +
+        `| ${m.transport ?? '-'} |`,
+    );
   }
   L.push('');
   if (agg.differences.length > 0) {
@@ -675,7 +724,11 @@ export function buildReport(state, taskId, { format = 'json', nowMs } = {}) {
   const agg = aggregateTask(state, taskId, { nowMs });
   const task = state.getTask(taskId);
   if (format === 'md' || format === 'markdown') {
-    return { contentType: 'text/markdown; charset=utf-8', body: renderReportMarkdown(agg, task), aggregate: agg };
+    return {
+      contentType: 'text/markdown; charset=utf-8',
+      body: renderReportMarkdown(agg, task),
+      aggregate: agg,
+    };
   }
   if (format === 'json') {
     return { contentType: 'application/json; charset=utf-8', body: renderReportJson(agg), aggregate: agg };

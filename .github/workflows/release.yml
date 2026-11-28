@@ -100,6 +100,13 @@ jobs:
           fi
           exit "$code"
 
+      - name: Joint-fleet suites (package.json#scripts.test:fleet-joint)
+        # package.json#scripts.test covers the release list; this named script covers the
+        # 3.9.0 P0 entry-point suites explicitly so the workflow-wiring check has one
+        # declaration to read. Running them twice is cheap compared with a suite that
+        # exists in no workflow at all.
+        run: npm run test:fleet-joint
+
       # PACK BEFORE THE PRE-FLIGHT, NOT AFTER IT.
       #
       # This step used to sit below the pre-flight, and the pre-flight is RED without it on a fresh
@@ -292,3 +299,54 @@ jobs:
             sleep 10
           done
           echo "::warning::published ${version}, but the registry had not served it after 60s -- check npm before assuming the publish failed"
+
+  # ---------------------------------------------------------------------------------------------
+  # GitHub Packages
+  #
+  # Publishes the same tarball the Release job produced, to the repository owner's npm registry.
+  # This is a package-registry side effect, not a second release: the artifact is fetched back from
+  # the GitHub Release and checked against SHA256SUMS before the publish. `packages: write` is the
+  # only extra permission; the job is independent of the npm opt-in so a missing npm credential does
+  # not hide whether GitHub Packages works.
+  # ---------------------------------------------------------------------------------------------
+  github-package:
+    name: publish to GitHub Packages
+    needs: release
+    runs-on: ubuntu-latest
+    if: ${{ !contains(github.event.inputs.tag || '', '-beta.') }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Fetch the released bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${{ github.event.inputs.tag || github.ref_name }}"
+          version="${tag#v}"
+          asset="twinsearth-w2m-dsh-plugin-${version}.tgz"
+          mkdir -p /tmp/assets
+          gh release download "$tag" --pattern "$asset" --pattern SHA256SUMS --dir /tmp/assets
+          ( cd /tmp/assets && grep " ${asset}\$" SHA256SUMS | sha256sum -c - )
+
+      - name: Publish the released tarball to GitHub Packages
+        env:
+          NODE_AUTH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${{ github.event.inputs.tag || github.ref_name }}"
+          version="${tag#v}"
+          asset="/tmp/assets/twinsearth-w2m-dsh-plugin-${version}.tgz"
+          npm config set @twinsearth:registry https://npm.pkg.github.com
+          npm config set //npm.pkg.github.com/:_authToken "${NODE_AUTH_TOKEN}"
+          if npm view "@twinsearth/w2m-dsh-plugin@${version}" version --registry=https://npm.pkg.github.com >/dev/null 2>&1; then
+            echo "already on GitHub Packages: ${version} -- nothing to do"
+            exit 0
+          fi
+          npm publish "$asset" --registry=https://npm.pkg.github.com --access public
+          npm view "@twinsearth/w2m-dsh-plugin@${version}" version --registry=https://npm.pkg.github.com

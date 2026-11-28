@@ -39,6 +39,11 @@ export const ERROR_STATUS = Object.freeze({
   PAIRING_INVALID: 400,
   PAIRING_EXPIRED: 400,
   TASK_EXISTS: 409,
+  // v3.9.0: these are conflict verdicts, not relay faults. Without an explicit entry
+  // ProtocolError falls back to 500, which tells an executor to retry a generation it
+  // can never satisfy and hides the real cause from every client.
+  TASK_CANCELLED: 409,
+  STALE_ATTEMPT: 409,
   FRAME_TOO_LARGE: 413,
   NO_ONLINE_DEVICE: 503,
   INTERNAL: 500,

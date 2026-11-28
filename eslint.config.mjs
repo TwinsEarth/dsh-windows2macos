@@ -35,7 +35,7 @@ export default [
   // committed, and the deploy/ copies are templates rather than code.
   // ---------------------------------------------------------------------
   {
-    ignores: ['dist/', 'dist-*/', 'node_modules/', '*.tgz', '.w2m/', 'coverage/', 'e2e-tmp/', 'test-tmp/'],
+    ignores: ['dist/', 'dist-*/', 'node_modules/', '*.tgz', '.w2m/', 'coverage/', 'e2e-tmp/', 'test-tmp/', '.release-*/', '.tmp-*/'],
   },
 
   // ---------------------------------------------------------------------

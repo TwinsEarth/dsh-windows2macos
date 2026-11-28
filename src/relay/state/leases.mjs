@@ -25,6 +25,7 @@ export function leaseWindowMs(state) { return state.heartbeatIntervalMs * state.
  * @returns {number} milliseconds to hold, or 0 for "offer now"
  */
 export function _p2pOfferGraceMs(state, task) {
+  if (task?.p2p?.transport_policy === 'p2p_only') return 0;
   if (state.p2pOfferGraceMs <= 0) return 0;
   const origin = task?.origin_machine_id;
   if (typeof origin !== 'string' || origin === '') return 0;
@@ -65,6 +66,16 @@ export function clearPendingOffers(state) {
 }
 
 export function emitOffer(state, task, lease) {
+  // v3.8.2: p2p_only is a refusal contract, not a hint. The relay must not publish an SSE offer
+  // that a p2p_only dispatcher would then have to cancel; the direct push is the only delivery.
+  if (task?.p2p?.transport_policy === 'p2p_only') {
+    if (ACTIVE_LEASE_STATES.includes(lease.state)) {
+      // Leave the lease queued: the dispatcher either delivers over the direct path or cancels.
+      // Expiry still owns a dispatcher that disappears.
+      lease.state = 'queued';
+    }
+    return;
+  }
   if (task.offer_unavailable === true || (Array.isArray(task.command_argv) && task.command_argv.length === 0)) {
     // R8: a replayed task without its journal cannot be offered with an unknown command.
     if (ACTIVE_LEASE_STATES.includes(lease.state)) { lease.state = 'expired'; lease.finished_at_ms = state.nowMs(); }
@@ -94,6 +105,8 @@ export function emitOffer(state, task, lease) {
     p2p: task.p2p ?? null,
     // v1.2.10: present only on a reduce task, so a normal offer stays byte-identical.
     ...(task.reduce_of !== null ? { reduce_of: task.reduce_of, reduce_inputs: task.reduce_inputs } : {}),
+    // v3.8.0 execution chain: only a joint dispatch asks for this, and an older agent ignores it.
+    ...(task.capture_stdout_ref === true ? { capture_stdout_ref: true } : {}),
     // v1.3.10-beta.2: the signed request and its operator key travel together; the agent pins the key on first sight.
     ...(task.maintenance !== null && task.maintenance !== undefined ? { maintenance: task.maintenance } : {}),
     // v1.4.1: a grant on a machine that has never pinned the operator key is useless unless the offer carries the key it should
@@ -309,12 +322,21 @@ export function leaseHeartbeat(state, input = {}) {
   }
 
   const stateBefore = lease.state;
+  /**
+   * A heartbeat must not lower the lease generation. After takeover the map may already
+   * point this machine at a new attempt; an old process sending `attempt:1` would otherwise
+   * reset the generation and make its stale result acceptable again.
+   */
+  if (Number.isInteger(input.attempt) && input.attempt >= 1 && input.attempt !== lease.attempt) {
+    throw new ProtocolError('STALE_ATTEMPT', 'heartbeat attempt does not match the current lease generation', {
+      task_id: input.task_id, machine_id: input.machine_id, attempt: input.attempt, lease_attempt: lease.attempt,
+    });
+  }
   lease.last_heartbeat_ms = now;
   lease.lease_until_ms = now + state.leaseWindowMs();
   lease.heartbeat_count += 1;
   if (input.phase !== undefined && input.phase !== null) lease.phase = input.phase;
   if (input.progress !== undefined && input.progress !== null) lease.progress = input.progress;
-  if (Number.isInteger(input.attempt) && input.attempt >= 1) lease.attempt = input.attempt;
   if (lease.state === 'queued' || lease.state === 'offered') lease.state = 'running';
   // A live heartbeat is stronger evidence than a timer: with halt=never nobody took
   // the work away, so the late-but-alive agent re-claims its own lease.

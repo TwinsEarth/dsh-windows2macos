@@ -27,8 +27,44 @@ import {
   rfc3339,
 } from './shared.mjs';
 import { gateMachine } from './members.mjs';
+import { normalizeTaskTier } from '../../util/task-tier-contract.mjs';
 
 /* ---------------- tasks (§4) ---------------- */
+
+/**
+ * Did a settled task actually succeed? `_taskSettled` only means "no lease can still produce a
+ * result", which a refusal also satisfies. Dependencies need the stronger fact: F-3 (3.7.6) —
+ * `chain-a` refused and `chain-b` was still offered, because `settled` was read as `completed`.
+ *
+ * @returns {'ok'|'failed'|'waiting'}
+ */
+export function taskOutcomeOf(state, task) {
+  if (task.cancelled === true) return 'failed';
+  if (state._taskSettled(task) !== true) return 'waiting';
+  const executor = typeof task.executor_machine_id === 'string' && task.executor_machine_id !== ''
+    ? task.executor_machine_id
+    : null;
+  let succeeded = false;
+  for (const lease of task.leases.values()) {
+    if (lease.state === 'observing') continue;
+    if (executor !== null && lease.machine_id !== executor) continue;
+    if (lease.state === 'refused' || lease.state === 'expired' || lease.state === 'cancelled') return 'failed';
+    if (lease.state === 'done') succeeded = true;
+  }
+  // A lease marked `done` can still carry a failed result envelope; the envelope is the outcome.
+  let latest = null;
+  for (const record of state.results.values()) {
+    if (record?.envelope?.task_id !== task.task_id) continue;
+    if (executor !== null && record.machine_id !== executor) continue;
+    if (latest === null || record.received_at_ms >= latest.received_at_ms) latest = record;
+  }
+  if (latest !== null) {
+    if (latest.envelope?.status !== 'ok') return 'failed';
+    return 'ok';
+  }
+  return succeeded === true ? 'ok' : 'failed';
+}
+
 
 /**
  * v0.4.0: validate the routing metadata a `POST /v1/task` body may carry.
@@ -75,6 +111,15 @@ export function validateTaskRouting(input = {}) {
     // Copied rather than referenced: the recorded task must not be mutable through the request
     // body the caller still holds.
     p2p = { ...input.p2p };
+    if (input.p2p.transport_policy !== undefined) {
+      if (!['auto', 'p2p_only', 'relay_only'].includes(input.p2p.transport_policy)) {
+        throw new ProtocolError(
+          'BAD_REQUEST',
+          'p2p.transport_policy must be one of auto|p2p_only|relay_only',
+          { 'p2p.transport_policy': input.p2p.transport_policy ?? null },
+        );
+      }
+    }
   }
 
   return { origin_machine_id: originMachineId, p2p };
@@ -91,6 +136,17 @@ export function createTask(state, input = {}) {
   // v0.4.0: refused BEFORE the task literal is built and before any offer is emitted, so a bad
   // value cannot leave a half-created task behind. `POST /v1/task` is all-or-nothing.
   const routing = validateTaskRouting(input);
+  // v3.8.3: `task_tier` is a planning contract, so the relay revalidates it rather than trusting the
+  // tool-side check. `POST /v1/task` is a public API; a body that bypassed w2m_run must not smuggle a
+  // partial tier into the task record.
+  const tierResult = normalizeTaskTier(input.task_tier);
+  if (tierResult.ok !== true) {
+    throw new ProtocolError('BAD_REQUEST', `task_tier: ${tierResult.code}`, {
+      task_tier_code: tierResult.code,
+      ...tierResult.detail,
+    });
+  }
+  const taskTier = tierResult.tier;
   // v1.2.4: prerequisites are validated where the task is CREATED. A graph that only fails later puts the
   // refusal on a machine that did not create the problem.
   const deps = validateTaskDependencies({
@@ -468,6 +524,12 @@ export function createTask(state, input = {}) {
      */
     origin_machine_id: routing.origin_machine_id,
     p2p: routing.p2p,
+    // v3.8.3: null means the caller declared no tier; the field is still present in the record so
+    // a reader can distinguish "not declared" from "declared and normalized to defaults".
+    task_tier: taskTier,
+    // v3.8.0 execution chain: the joint dispatcher asks for a stdout ArtifactRef. A non-boolean is
+    // treated as "not requested" rather than truthy, so a malformed body cannot turn on capture.
+    capture_stdout_ref: input.capture_stdout_ref === true,
   };
 
   /**
@@ -612,9 +674,11 @@ export function createTask(state, input = {}) {
     const dep = state.tasks.get(depId);
     if (dep === undefined) return 'unknown';
     if (dep.cancelled === true) return 'cancelled';
-    return state._taskSettled(dep) === true ? 'completed' : 'waiting';
+    if (state._taskSettled(dep) !== true) return 'waiting';
+    // A settled prerequisite that did not succeed must not release its dependents (F-3).
+    return taskOutcomeOf(state, dep) === 'ok' ? 'completed' : 'failed';
   });
-  const graphBlocked = dependencyStates.some((state) => state === 'cancelled' || state === 'unknown');
+  const graphBlocked = dependencyStates.some((state) => state === 'cancelled' || state === 'unknown' || state === 'failed');
   const graphReady = graphBlocked !== true && dependencyStates.every((state) => state === 'completed');
   const waitingOn = graphReady === true ? [] : (task.depends_on ?? []);
   /**
@@ -662,6 +726,16 @@ export function createTask(state, input = {}) {
       task.leases.set(device.machine_id, lease);
       return;
     }
+    if (graphBlocked === true) {
+      // F-3: a prerequisite that ended refused/failed/cancelled is not "something to wait for".
+      // The dependent is marked cancelled with a named reason instead of being offered later.
+      lease.state = 'cancelled';
+      lease.refusal_reason = 'DEPENDENCY_FAILED';
+      lease.refusal_detail = { depends_on: waitingOn };
+      lease.finished_at_ms = now;
+      task.leases.set(device.machine_id, lease);
+      return;
+    }
     if (graphReady !== true) {
       lease.state = 'waiting';
       lease.waiting_on = waitingOn;
@@ -683,14 +757,19 @@ export function createTask(state, input = {}) {
       return;
     }
     task.leases.set(device.machine_id, lease);
-    const grace = state._p2pOfferGraceMs(task);
-    if (grace > 0) {
-      // v0.4.0: the dispatcher is pushing this offer over the direct path right now. Hold the
-      // relay's copy for `grace` ms so the direct one can win; see `p2pOfferGraceMs`.
-      state._scheduleOffer(task, lease, grace);
+    // v3.8.2: p2p_only suppresses the relay's offer entirely; the direct push is the only path.
+    if (task.p2p?.transport_policy === 'p2p_only') {
+      // The lease stays queued. The dispatcher cancels the task if its direct push fails.
     } else {
-      const event = state.emitOffer(task, lease);
-      lastSeq = event.seq;
+      const grace = state._p2pOfferGraceMs(task);
+      if (grace > 0) {
+        // v0.4.0: the dispatcher is pushing this offer over the direct path right now. Hold the
+        // relay's copy for `grace` ms so the direct one can win; see `p2pOfferGraceMs`.
+        state._scheduleOffer(task, lease, grace);
+      } else {
+        const event = state.emitOffer(task, lease);
+        lastSeq = event.seq;
+      }
     }
   });
 
@@ -702,6 +781,18 @@ export function createTask(state, input = {}) {
     });
   }
   state.tasks.set(taskId, task);
+
+  // v3.8.3: an ordinary task is now visible on the event stream, not only in the append-only
+  // ledger. The panel gets a stable `task.created` mark with the tier, while the ledger remains
+  // the restart/rebuild source. Fields are metadata only; the command is never broadcast.
+  state.emit('task.created', {
+    task_id: taskId,
+    mode: task.mode,
+    project_id: task.project_id,
+    task_tier: task.task_tier ?? null,
+    created_at: rfc3339(task.created_at_ms),
+    leases: [...task.leases.values()].map((lease) => lease.machine_id),
+  });
 
   state._ledger({
     type: 'task.created',
@@ -745,6 +836,7 @@ export function createTask(state, input = {}) {
           reduce_inputs: Array.isArray(task.reduce_inputs) ? task.reduce_inputs : [],
       origin_machine_id: task.origin_machine_id ?? null,
       p2p: task.p2p ?? null,
+      task_tier: task.task_tier ?? null,
     },
     leases: [...task.leases.values()].map((l) => ({ ...l })),
   });
@@ -844,11 +936,26 @@ export function _releaseDependents(state, completedTaskId = null) {
     const waiting = [...candidate.leases.values()].filter((lease) => lease.state === 'waiting');
     if (waiting.length === 0) continue;
     let ready = true;
+    let blocked = false;
     for (const depId of candidate.depends_on) {
       const dep = state.tasks.get(depId);
-      if (dep === undefined) { ready = false; break; }
-      if (dep.cancelled === true) { ready = false; break; }
+      if (dep === undefined) { blocked = true; break; }
+      if (dep.cancelled === true) { blocked = true; break; }
       if (state._taskSettled(dep) !== true) { ready = false; break; }
+      if (taskOutcomeOf(state, dep) !== 'ok') { blocked = true; break; }
+    }
+    if (blocked === true) {
+      // F-3: release is not the same as "the blocker finished". A refused prerequisite cancels its
+      // dependents by name, so a build→test chain cannot run tests after the build failed.
+      const at = state.nowMs();
+      for (const lease of waiting) {
+        lease.state = 'cancelled';
+        lease.refusal_reason = 'DEPENDENCY_FAILED';
+        lease.refusal_detail = { depends_on: candidate.depends_on };
+        lease.finished_at_ms = at;
+      }
+      state.emit('notice', { level: 'warn', code: 'DEPENDENCY_FAILED', message: candidate.task_id + ' skipped: a prerequisite did not succeed', task_id: candidate.task_id });
+      continue;
     }
     if (ready !== true) continue;
     for (const lease of waiting) {
@@ -908,7 +1015,7 @@ export function projectBoard(state, { projectId }) {
   const wanted = state.ensureProject(projectId);
   const tasks = [...state.tasks.values()].filter((task) => task.project_id === wanted).map((task) => {
     const summary = state.taskSummary(task);
-    return { task_id: summary.task_id, status: summary.status, mode: summary.mode, created_at: summary.created_at, leases: summary.leases, lease_states: summary.lease_states, result_count: [...state.results.values()].filter((record) => record?.envelope?.task_id === task.task_id).length };
+    return { task_id: summary.task_id, status: summary.status, mode: summary.mode, task_tier: summary.task_tier, created_at: summary.created_at, leases: summary.leases, lease_states: summary.lease_states, result_count: [...state.results.values()].filter((record) => record?.envelope?.task_id === task.task_id).length };
   });
   const counts = {};
   for (const task of tasks) counts[task.status] = (counts[task.status] ?? 0) + 1;
@@ -968,6 +1075,7 @@ export function taskSummary(state, task) {
     plan_sha256: task.plan_sha256 ?? null,
     approval_sha256: task.approval_sha256 ?? null,
     step_id: task.step_id ?? null,
+    task_tier: task.task_tier ?? null,
     mode: task.mode,
     created_at: rfc3339(task.created_at_ms),
     created_by: task.created_by,

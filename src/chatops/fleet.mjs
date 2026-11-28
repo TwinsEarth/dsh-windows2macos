@@ -48,18 +48,37 @@ export const RELAY = Object.freeze({
   PAIR: '/v1/pair',
 });
 
+/**
+ * The six §6.3 scoring verdicts, as data.
+ *
+ * v3.9.0: `fleet-joint` used to keep its own copy of these six names. Two copies are a
+ * non-consensus waiting to happen: the chat layer and the joint gate could disagree about
+ * what `partial` or `divergent-platform` means while both looked correct in isolation. The
+ * six are now defined here, next to the terminal list that contains them, and the joint
+ * protocol imports them instead of declaring a second vocabulary.
+ */
+export const SIX_STATE = Object.freeze({
+  CONSISTENT: 'consistent',
+  DIVERGENT: 'divergent',
+  DIVERGENT_PLATFORM: 'divergent-platform',
+  FAILED: 'failed',
+  PARTIAL: 'partial',
+  UNVERIFIABLE: 'unverifiable',
+});
+export const SIX_STATES = Object.freeze(Object.values(SIX_STATE));
+
 /** Terminal verdicts the relay reports. Passed through, never re-derived. */
 export const TERMINAL = Object.freeze([
-  'consistent',
-  'divergent',
-  'divergent-platform',
-  'failed',
-  'partial',
-  'unverifiable',
+  ...SIX_STATES,
+  // v0.3.0 extras; still terminal, but not one of the six scoring states.
   'timeout',
   'cancelled',
   'degraded',
 ]);
+
+export function isSixStateVerdict(verdict) {
+  return typeof verdict === 'string' && SIX_STATES.includes(verdict);
+}
 
 export function isTerminal(verdict) {
   return typeof verdict === 'string' && TERMINAL.includes(verdict);

@@ -1,0 +1,2877 @@
+{
+  "schema": "fleet-fusion-experiment/v1",
+  "experiment": "P-1 take-best vs manual reorg (service all-unique merge as diagnostic)",
+  "generated_at": "2026-11-28T01:59:19.752Z",
+  "synthetic_only": true,
+  "not_production_evidence": true,
+  "seed": "fusion-p1",
+  "design": {
+    "n_tasks": 30,
+    "n_judges": 4,
+    "n_original": 4,
+    "n_plus_1": 5,
+    "same_ballot": true,
+    "paired_by": [
+      "task",
+      "judge"
+    ],
+    "bootstrap_unit": "task",
+    "bootstrap_iterations": 10000,
+    "primary_metric": "mean(score(manual_reorg) - max(score(original))) over tasks",
+    "secondary_metric": "mean(score(service_all_unique_merge) - max(score(original))) over tasks",
+    "decision_gate": {
+      "ci_low_gt_zero": true,
+      "min_win_rate": 0.6
+    }
+  },
+  "aggregate": {
+    "mean_delta": -0.1121,
+    "bootstrap_95_ci": {
+      "low": -0.8795,
+      "high": 0.605,
+      "iterations": 10000
+    },
+    "win_rate": 0.5333,
+    "tie_rate": "0.0000",
+    "wins": 16,
+    "losses": 14,
+    "verdict": "inconclusive",
+    "passed": false,
+    "service_diagnostic": {
+      "mean_delta": -3.5597,
+      "bootstrap_95_ci": {
+        "low": -4.2615,
+        "high": -2.8632,
+        "iterations": 10000
+      },
+      "win_rate": 0.0333
+    }
+  },
+  "fixture_sha256": "3e01cb26d3fd8598019f6292eee29146cf5c3da2e440c3244b2ccc87b41d7fb8",
+  "tasks": [
+    {
+      "task_index": 0,
+      "winner_proposal_id": "pr_620fb5850cf7b90e",
+      "winner_machine_id": "m2",
+      "winner_sections": 3,
+      "supplement_count": 3,
+      "initial_winner_score": 374.14,
+      "manual": {
+        "label": "manual",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 92.1454,
+        "merge_score": 91.5127,
+        "winner_score": 92.1454,
+        "delta": -0.6327,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 91.561,
+            "merge_score": 91.7426,
+            "winner_score": 91.561,
+            "delta": 0.1816
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 92.7892,
+            "merge_score": 85.768,
+            "winner_score": 92.7892,
+            "delta": -7.0212
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 89.7009,
+            "merge_score": 96.4877,
+            "winner_score": 89.7009,
+            "delta": 6.7868
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 94.5305,
+            "merge_score": 92.0526,
+            "winner_score": 94.5305,
+            "delta": -2.4779
+          }
+        ],
+        "merged_sections": 4,
+        "supplement_count": 1,
+        "winner_sections": 3
+      },
+      "service": {
+        "label": "service",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 91.4699,
+        "merge_score": 87.3915,
+        "winner_score": 91.2794,
+        "delta": -4.0784,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 92.3635,
+            "merge_score": 88.6821,
+            "winner_score": 91.6016,
+            "delta": -3.6814
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 86.1077,
+            "merge_score": 84.5311,
+            "winner_score": 86.1077,
+            "delta": -1.5766
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 94.4341,
+            "merge_score": 86.1591,
+            "winner_score": 94.4341,
+            "delta": -8.275
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 92.9742,
+            "merge_score": 90.1937,
+            "winner_score": 92.9742,
+            "delta": -2.7805
+          }
+        ],
+        "merged_sections": 6,
+        "supplement_count": 3,
+        "winner_sections": 3
+      }
+    },
+    {
+      "task_index": 1,
+      "winner_proposal_id": "pr_4117e1f603bd957a",
+      "winner_machine_id": "m2",
+      "winner_sections": 3,
+      "supplement_count": 3,
+      "initial_winner_score": 369.93,
+      "manual": {
+        "label": "manual",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 90.8803,
+        "merge_score": 92.4046,
+        "winner_score": 90.3469,
+        "delta": 1.5243,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 91.3725,
+            "merge_score": 98.4728,
+            "winner_score": 89.2389,
+            "delta": 7.1003
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 85.5731,
+            "merge_score": 85.5959,
+            "winner_score": 85.5731,
+            "delta": 0.0228
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 88.4815,
+            "merge_score": 93.982,
+            "winner_score": 88.4815,
+            "delta": 5.5005
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 98.0939,
+            "merge_score": 91.5676,
+            "winner_score": 98.0939,
+            "delta": -6.5263
+          }
+        ],
+        "merged_sections": 4,
+        "supplement_count": 1,
+        "winner_sections": 3
+      },
+      "service": {
+        "label": "service",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 93.4431,
+        "merge_score": 91.142,
+        "winner_score": 93.4431,
+        "delta": -2.3011,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 92.5275,
+            "merge_score": 93.855,
+            "winner_score": 92.5275,
+            "delta": 1.3275
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 92.3588,
+            "merge_score": 89.0842,
+            "winner_score": 92.3588,
+            "delta": -3.2746
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 91.0918,
+            "merge_score": 91.1067,
+            "winner_score": 91.0918,
+            "delta": 0.0149
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 97.7942,
+            "merge_score": 90.522,
+            "winner_score": 97.7942,
+            "delta": -7.2722
+          }
+        ],
+        "merged_sections": 6,
+        "supplement_count": 3,
+        "winner_sections": 3
+      }
+    },
+    {
+      "task_index": 2,
+      "winner_proposal_id": "pr_b4c54761fe140d48",
+      "winner_machine_id": "m2",
+      "winner_sections": 3,
+      "supplement_count": 3,
+      "initial_winner_score": 375,
+      "manual": {
+        "label": "manual",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 94.5891,
+        "merge_score": 91.702,
+        "winner_score": 93.9416,
+        "delta": -2.8871,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 92.9998,
+            "merge_score": 91.9269,
+            "winner_score": 90.4095,
+            "delta": -1.0729
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 95.0775,
+            "merge_score": 87.7865,
+            "winner_score": 95.0775,
+            "delta": -7.291
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 91.5781,
+            "merge_score": 93.787,
+            "winner_score": 91.5781,
+            "delta": 2.2089
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 98.7011,
+            "merge_score": 93.3077,
+            "winner_score": 98.7011,
+            "delta": -5.3934
+          }
+        ],
+        "merged_sections": 4,
+        "supplement_count": 1,
+        "winner_sections": 3
+      },
+      "service": {
+        "label": "service",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 94.1624,
+        "merge_score": 88.62,
+        "winner_score": 94.1624,
+        "delta": -5.5424,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 95.201,
+            "merge_score": 91.3627,
+            "winner_score": 95.201,
+            "delta": -3.8383
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 92.0365,
+            "merge_score": 86.7597,
+            "winner_score": 92.0365,
+            "delta": -5.2768
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 92.08,
+            "merge_score": 86.8103,
+            "winner_score": 92.08,
+            "delta": -5.2697
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 97.3322,
+            "merge_score": 89.5474,
+            "winner_score": 97.3322,
+            "delta": -7.7848
+          }
+        ],
+        "merged_sections": 6,
+        "supplement_count": 3,
+        "winner_sections": 3
+      }
+    },
+    {
+      "task_index": 3,
+      "winner_proposal_id": "pr_2291c63cf4c1a2de",
+      "winner_machine_id": "m2",
+      "winner_sections": 3,
+      "supplement_count": 3,
+      "initial_winner_score": 366.56,
+      "manual": {
+        "label": "manual",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 92.7985,
+        "merge_score": 93.8824,
+        "winner_score": 92.7985,
+        "delta": 1.0839,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 97.4377,
+            "merge_score": 88.8186,
+            "winner_score": 97.4377,
+            "delta": -8.6191
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 93.1395,
+            "merge_score": 94.9291,
+            "winner_score": 93.1395,
+            "delta": 1.7896
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 86.4183,
+            "merge_score": 95.2788,
+            "winner_score": 86.4183,
+            "delta": 8.8605
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 94.1986,
+            "merge_score": 96.5031,
+            "winner_score": 94.1986,
+            "delta": 2.3045
+          }
+        ],
+        "merged_sections": 4,
+        "supplement_count": 1,
+        "winner_sections": 3
+      },
+      "service": {
+        "label": "service",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 94.0243,
+        "merge_score": 90.5974,
+        "winner_score": 94.0243,
+        "delta": -3.4269,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 97.9969,
+            "merge_score": 90.6473,
+            "winner_score": 97.9969,
+            "delta": -7.3496
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 93.1904,
+            "merge_score": 84.1693,
+            "winner_score": 93.1904,
+            "delta": -9.0211
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 93.8569,
+            "merge_score": 91.7009,
+            "winner_score": 93.8569,
+            "delta": -2.156
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 91.0531,
+            "merge_score": 95.8721,
+            "winner_score": 91.0531,
+            "delta": 4.819
+          }
+        ],
+        "merged_sections": 6,
+        "supplement_count": 3,
+        "winner_sections": 3
+      }
+    },
+    {
+      "task_index": 4,
+      "winner_proposal_id": "pr_295d4562fd318846",
+      "winner_machine_id": "m2",
+      "winner_sections": 3,
+      "supplement_count": 3,
+      "initial_winner_score": 362.99,
+      "manual": {
+        "label": "manual",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 94.7493,
+        "merge_score": 89.3906,
+        "winner_score": 94.7493,
+        "delta": -5.3587,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 93.6132,
+            "merge_score": 89.8845,
+            "winner_score": 93.6132,
+            "delta": -3.7287
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 93.6988,
+            "merge_score": 87.1731,
+            "winner_score": 93.6988,
+            "delta": -6.5257
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 96.18,
+            "merge_score": 88.3488,
+            "winner_score": 96.18,
+            "delta": -7.8312
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 95.5052,
+            "merge_score": 92.1561,
+            "winner_score": 95.5052,
+            "delta": -3.3491
+          }
+        ],
+        "merged_sections": 4,
+        "supplement_count": 1,
+        "winner_sections": 3
+      },
+      "service": {
+        "label": "service",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 92.3206,
+        "merge_score": 92.1778,
+        "winner_score": 92.3206,
+        "delta": -0.1429,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 95.6578,
+            "merge_score": 95.0391,
+            "winner_score": 95.6578,
+            "delta": -0.6187
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 94.3468,
+            "merge_score": 91.4998,
+            "winner_score": 94.3468,
+            "delta": -2.847
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 87.483,
+            "merge_score": 85.7853,
+            "winner_score": 87.483,
+            "delta": -1.6977
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 91.7949,
+            "merge_score": 96.3869,
+            "winner_score": 91.7949,
+            "delta": 4.592
+          }
+        ],
+        "merged_sections": 6,
+        "supplement_count": 3,
+        "winner_sections": 3
+      }
+    },
+    {
+      "task_index": 5,
+      "winner_proposal_id": "pr_4eb0198d65b9465e",
+      "winner_machine_id": "m2",
+      "winner_sections": 3,
+      "supplement_count": 3,
+      "initial_winner_score": 381.49,
+      "manual": {
+        "label": "manual",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 91.1356,
+        "merge_score": 92.9899,
+        "winner_score": 91.1356,
+        "delta": 1.8543,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 93.8413,
+            "merge_score": 93.0895,
+            "winner_score": 93.8413,
+            "delta": -0.7518
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 85.731,
+            "merge_score": 88.6982,
+            "winner_score": 85.731,
+            "delta": 2.9672
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 90.4062,
+            "merge_score": 93.96,
+            "winner_score": 90.4062,
+            "delta": 3.5538
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 94.564,
+            "merge_score": 96.2119,
+            "winner_score": 94.564,
+            "delta": 1.6479
+          }
+        ],
+        "merged_sections": 4,
+        "supplement_count": 1,
+        "winner_sections": 3
+      },
+      "service": {
+        "label": "service",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 94.3153,
+        "merge_score": 89.048,
+        "winner_score": 93.8736,
+        "delta": -5.2673,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 95.5599,
+            "merge_score": 89.5202,
+            "winner_score": 95.5599,
+            "delta": -6.0397
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 94.529,
+            "merge_score": 83.1607,
+            "winner_score": 94.529,
+            "delta": -11.3683
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 89.8304,
+            "merge_score": 90.233,
+            "winner_score": 88.0638,
+            "delta": 0.4026
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 97.3418,
+            "merge_score": 93.2781,
+            "winner_score": 97.3418,
+            "delta": -4.0637
+          }
+        ],
+        "merged_sections": 6,
+        "supplement_count": 3,
+        "winner_sections": 3
+      }
+    },
+    {
+      "task_index": 6,
+      "winner_proposal_id": "pr_82d2a52992cb7cfd",
+      "winner_machine_id": "m2",
+      "winner_sections": 3,
+      "supplement_count": 3,
+      "initial_winner_score": 370.54,
+      "manual": {
+        "label": "manual",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 94.5719,
+        "merge_score": 95.5259,
+        "winner_score": 94.5719,
+        "delta": 0.9539,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 93.8498,
+            "merge_score": 94.947,
+            "winner_score": 93.8498,
+            "delta": 1.0972
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 93.1725,
+            "merge_score": 94.8812,
+            "winner_score": 93.1725,
+            "delta": 1.7087
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 94.841,
+            "merge_score": 92.859,
+            "winner_score": 94.841,
+            "delta": -1.982
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 96.4244,
+            "merge_score": 99.4162,
+            "winner_score": 96.4244,
+            "delta": 2.9918
+          }
+        ],
+        "merged_sections": 4,
+        "supplement_count": 1,
+        "winner_sections": 3
+      },
+      "service": {
+        "label": "service",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 93.1971,
+        "merge_score": 90.8319,
+        "winner_score": 93.1971,
+        "delta": -2.3652,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 94.6014,
+            "merge_score": 93.4229,
+            "winner_score": 94.6014,
+            "delta": -1.1785
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 88.3035,
+            "merge_score": 89.62,
+            "winner_score": 88.3035,
+            "delta": 1.3165
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 91.0521,
+            "merge_score": 87.0536,
+            "winner_score": 91.0521,
+            "delta": -3.9985
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 98.8316,
+            "merge_score": 93.2312,
+            "winner_score": 98.8316,
+            "delta": -5.6004
+          }
+        ],
+        "merged_sections": 6,
+        "supplement_count": 3,
+        "winner_sections": 3
+      }
+    },
+    {
+      "task_index": 7,
+      "winner_proposal_id": "pr_8996f1250fbf1024",
+      "winner_machine_id": "m2",
+      "winner_sections": 3,
+      "supplement_count": 3,
+      "initial_winner_score": 378.31,
+      "manual": {
+        "label": "manual",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 95.043,
+        "merge_score": 92.3754,
+        "winner_score": 95.043,
+        "delta": -2.6676,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 93.8273,
+            "merge_score": 92.4564,
+            "winner_score": 93.8273,
+            "delta": -1.3709
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 92.3944,
+            "merge_score": 89.2688,
+            "winner_score": 92.3944,
+            "delta": -3.1256
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 96.2664,
+            "merge_score": 90.7657,
+            "winner_score": 96.2664,
+            "delta": -5.5007
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 97.6838,
+            "merge_score": 97.0106,
+            "winner_score": 97.6838,
+            "delta": -0.6732
+          }
+        ],
+        "merged_sections": 4,
+        "supplement_count": 1,
+        "winner_sections": 3
+      },
+      "service": {
+        "label": "service",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 91.4253,
+        "merge_score": 89.0718,
+        "winner_score": 91.4253,
+        "delta": -2.3535,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 92.6093,
+            "merge_score": 90.6063,
+            "winner_score": 92.6093,
+            "delta": -2.003
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 88.2913,
+            "merge_score": 85.4322,
+            "winner_score": 88.2913,
+            "delta": -2.8591
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 87.9281,
+            "merge_score": 84.6136,
+            "winner_score": 87.9281,
+            "delta": -3.3145
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 96.8725,
+            "merge_score": 95.6351,
+            "winner_score": 96.8725,
+            "delta": -1.2374
+          }
+        ],
+        "merged_sections": 6,
+        "supplement_count": 3,
+        "winner_sections": 3
+      }
+    },
+    {
+      "task_index": 8,
+      "winner_proposal_id": "pr_11125ad89c45ef41",
+      "winner_machine_id": "m2",
+      "winner_sections": 3,
+      "supplement_count": 3,
+      "initial_winner_score": 363.77,
+      "manual": {
+        "label": "manual",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 94.2319,
+        "merge_score": 91.0132,
+        "winner_score": 93.5154,
+        "delta": -3.2187,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 97.7747,
+            "merge_score": 90.0038,
+            "winner_score": 97.7747,
+            "delta": -7.7709
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 88.3354,
+            "merge_score": 88.8858,
+            "winner_score": 85.4694,
+            "delta": 0.5504
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 91.5727,
+            "merge_score": 95.611,
+            "winner_score": 91.5727,
+            "delta": 4.0383
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 99.2447,
+            "merge_score": 89.5522,
+            "winner_score": 99.2447,
+            "delta": -9.6925
+          }
+        ],
+        "merged_sections": 4,
+        "supplement_count": 1,
+        "winner_sections": 3
+      },
+      "service": {
+        "label": "service",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 92.2504,
+        "merge_score": 89.6422,
+        "winner_score": 91.9413,
+        "delta": -2.6082,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 91.5628,
+            "merge_score": 89.9337,
+            "winner_score": 91.5628,
+            "delta": -1.6291
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 90.1301,
+            "merge_score": 91.957,
+            "winner_score": 90.1301,
+            "delta": 1.8269
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 95.4917,
+            "merge_score": 88.0167,
+            "winner_score": 95.4917,
+            "delta": -7.475
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 91.8169,
+            "merge_score": 88.6614,
+            "winner_score": 90.5805,
+            "delta": -3.1555
+          }
+        ],
+        "merged_sections": 6,
+        "supplement_count": 3,
+        "winner_sections": 3
+      }
+    },
+    {
+      "task_index": 9,
+      "winner_proposal_id": "pr_93181fb3126f07d9",
+      "winner_machine_id": "m2",
+      "winner_sections": 3,
+      "supplement_count": 3,
+      "initial_winner_score": 372.16,
+      "manual": {
+        "label": "manual",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 93.7791,
+        "merge_score": 95.7226,
+        "winner_score": 93.7791,
+        "delta": 1.9435,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 92.8799,
+            "merge_score": 98.326,
+            "winner_score": 92.8799,
+            "delta": 5.4461
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 93.9626,
+            "merge_score": 94.8315,
+            "winner_score": 93.9626,
+            "delta": 0.8689
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 91.9382,
+            "merge_score": 91.7055,
+            "winner_score": 91.9382,
+            "delta": -0.2327
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 96.3357,
+            "merge_score": 98.0274,
+            "winner_score": 96.3357,
+            "delta": 1.6917
+          }
+        ],
+        "merged_sections": 4,
+        "supplement_count": 1,
+        "winner_sections": 3
+      },
+      "service": {
+        "label": "service",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 90.458,
+        "merge_score": 90.8684,
+        "winner_score": 90.458,
+        "delta": 0.4104,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 93.625,
+            "merge_score": 91.1981,
+            "winner_score": 93.625,
+            "delta": -2.4269
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 88.745,
+            "merge_score": 91.76,
+            "winner_score": 88.745,
+            "delta": 3.015
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 86.96,
+            "merge_score": 92.5032,
+            "winner_score": 86.96,
+            "delta": 5.5432
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 92.502,
+            "merge_score": 88.0124,
+            "winner_score": 92.502,
+            "delta": -4.4896
+          }
+        ],
+        "merged_sections": 6,
+        "supplement_count": 3,
+        "winner_sections": 3
+      }
+    },
+    {
+      "task_index": 10,
+      "winner_proposal_id": "pr_74d2e86834018e42",
+      "winner_machine_id": "m2",
+      "winner_sections": 3,
+      "supplement_count": 3,
+      "initial_winner_score": 359.35,
+      "manual": {
+        "label": "manual",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 92.1058,
+        "merge_score": 92.7392,
+        "winner_score": 91.4742,
+        "delta": 0.6334,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 97.7083,
+            "merge_score": 88.562,
+            "winner_score": 97.7083,
+            "delta": -9.1463
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 89.54,
+            "merge_score": 93.0562,
+            "winner_score": 87.0136,
+            "delta": 3.5162
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 87.1404,
+            "merge_score": 90.1821,
+            "winner_score": 87.1404,
+            "delta": 3.0417
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 94.0345,
+            "merge_score": 99.1567,
+            "winner_score": 94.0345,
+            "delta": 5.1222
+          }
+        ],
+        "merged_sections": 4,
+        "supplement_count": 1,
+        "winner_sections": 3
+      },
+      "service": {
+        "label": "service",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 93.9183,
+        "merge_score": 89.4666,
+        "winner_score": 93.7873,
+        "delta": -4.4518,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 88.9026,
+            "merge_score": 92.7534,
+            "winner_score": 88.3783,
+            "delta": 3.8508
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 94.959,
+            "merge_score": 89.2784,
+            "winner_score": 94.959,
+            "delta": -5.6806
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 95.3232,
+            "merge_score": 88.5149,
+            "winner_score": 95.3232,
+            "delta": -6.8083
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 96.4885,
+            "merge_score": 87.3196,
+            "winner_score": 96.4885,
+            "delta": -9.1689
+          }
+        ],
+        "merged_sections": 6,
+        "supplement_count": 3,
+        "winner_sections": 3
+      }
+    },
+    {
+      "task_index": 11,
+      "winner_proposal_id": "pr_8201b19c3c32acda",
+      "winner_machine_id": "m2",
+      "winner_sections": 3,
+      "supplement_count": 3,
+      "initial_winner_score": 367.5,
+      "manual": {
+        "label": "manual",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 90.5547,
+        "merge_score": 92.8102,
+        "winner_score": 90.5547,
+        "delta": 2.2556,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 90.1598,
+            "merge_score": 95.5271,
+            "winner_score": 90.1598,
+            "delta": 5.3673
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 87.1073,
+            "merge_score": 93.2612,
+            "winner_score": 87.1073,
+            "delta": 6.1539
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 87.1821,
+            "merge_score": 88.8509,
+            "winner_score": 87.1821,
+            "delta": 1.6688
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 97.7696,
+            "merge_score": 93.6018,
+            "winner_score": 97.7696,
+            "delta": -4.1678
+          }
+        ],
+        "merged_sections": 4,
+        "supplement_count": 1,
+        "winner_sections": 3
+      },
+      "service": {
+        "label": "service",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 95.7675,
+        "merge_score": 87.4923,
+        "winner_score": 95.7675,
+        "delta": -8.2752,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 97.6313,
+            "merge_score": 85.8394,
+            "winner_score": 97.6313,
+            "delta": -11.7919
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 93.3392,
+            "merge_score": 87.2801,
+            "winner_score": 93.3392,
+            "delta": -6.0591
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 93.9259,
+            "merge_score": 87.4758,
+            "winner_score": 93.9259,
+            "delta": -6.4501
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 98.1737,
+            "merge_score": 89.3738,
+            "winner_score": 98.1737,
+            "delta": -8.7999
+          }
+        ],
+        "merged_sections": 6,
+        "supplement_count": 3,
+        "winner_sections": 3
+      }
+    },
+    {
+      "task_index": 12,
+      "winner_proposal_id": "pr_dc5579156175785d",
+      "winner_machine_id": "m2",
+      "winner_sections": 3,
+      "supplement_count": 3,
+      "initial_winner_score": 363.66,
+      "manual": {
+        "label": "manual",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 91.3488,
+        "merge_score": 92.3958,
+        "winner_score": 91.3488,
+        "delta": 1.047,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 89.3385,
+            "merge_score": 96.812,
+            "winner_score": 89.3385,
+            "delta": 7.4735
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 87.1408,
+            "merge_score": 85.7926,
+            "winner_score": 87.1408,
+            "delta": -1.3482
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 91.1567,
+            "merge_score": 90.9341,
+            "winner_score": 91.1567,
+            "delta": -0.2226
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 97.7591,
+            "merge_score": 96.0444,
+            "winner_score": 97.7591,
+            "delta": -1.7147
+          }
+        ],
+        "merged_sections": 4,
+        "supplement_count": 1,
+        "winner_sections": 3
+      },
+      "service": {
+        "label": "service",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 93.3927,
+        "merge_score": 89.8077,
+        "winner_score": 93.3927,
+        "delta": -3.585,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 97.0038,
+            "merge_score": 95.3914,
+            "winner_score": 97.0038,
+            "delta": -1.6124
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 89.5166,
+            "merge_score": 91.8872,
+            "winner_score": 89.5166,
+            "delta": 2.3706
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 93.4779,
+            "merge_score": 84.2401,
+            "winner_score": 93.4779,
+            "delta": -9.2378
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 93.5726,
+            "merge_score": 87.7122,
+            "winner_score": 93.5726,
+            "delta": -5.8604
+          }
+        ],
+        "merged_sections": 6,
+        "supplement_count": 3,
+        "winner_sections": 3
+      }
+    },
+    {
+      "task_index": 13,
+      "winner_proposal_id": "pr_c19df5a17d24386f",
+      "winner_machine_id": "m2",
+      "winner_sections": 3,
+      "supplement_count": 3,
+      "initial_winner_score": 371.82,
+      "manual": {
+        "label": "manual",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 93.1396,
+        "merge_score": 90.3767,
+        "winner_score": 93.1396,
+        "delta": -2.7628,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 95.3815,
+            "merge_score": 97.6291,
+            "winner_score": 95.3815,
+            "delta": 2.2476
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 91.5222,
+            "merge_score": 85.6579,
+            "winner_score": 91.5222,
+            "delta": -5.8643
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 94.3443,
+            "merge_score": 88.3526,
+            "winner_score": 94.3443,
+            "delta": -5.9917
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 91.3103,
+            "merge_score": 89.8674,
+            "winner_score": 91.3103,
+            "delta": -1.4429
+          }
+        ],
+        "merged_sections": 4,
+        "supplement_count": 1,
+        "winner_sections": 3
+      },
+      "service": {
+        "label": "service",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 93.0571,
+        "merge_score": 89.262,
+        "winner_score": 93.0493,
+        "delta": -3.7951,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 95.8997,
+            "merge_score": 88.5416,
+            "winner_score": 95.8997,
+            "delta": -7.3581
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 89.2825,
+            "merge_score": 89.4264,
+            "winner_score": 89.2825,
+            "delta": 0.1439
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 95.953,
+            "merge_score": 87.883,
+            "winner_score": 95.953,
+            "delta": -8.07
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 91.093,
+            "merge_score": 91.1969,
+            "winner_score": 91.062,
+            "delta": 0.1039
+          }
+        ],
+        "merged_sections": 6,
+        "supplement_count": 3,
+        "winner_sections": 3
+      }
+    },
+    {
+      "task_index": 14,
+      "winner_proposal_id": "pr_83245f036eedda20",
+      "winner_machine_id": "m2",
+      "winner_sections": 3,
+      "supplement_count": 3,
+      "initial_winner_score": 364.88,
+      "manual": {
+        "label": "manual",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 93.3428,
+        "merge_score": 92.1647,
+        "winner_score": 93.3428,
+        "delta": -1.1781,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 94.2361,
+            "merge_score": 91.4406,
+            "winner_score": 94.2361,
+            "delta": -2.7955
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 93.9138,
+            "merge_score": 93.5249,
+            "winner_score": 93.9138,
+            "delta": -0.3889
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 87.0419,
+            "merge_score": 90.4291,
+            "winner_score": 87.0419,
+            "delta": 3.3872
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 98.1793,
+            "merge_score": 93.264,
+            "winner_score": 98.1793,
+            "delta": -4.9153
+          }
+        ],
+        "merged_sections": 4,
+        "supplement_count": 1,
+        "winner_sections": 3
+      },
+      "service": {
+        "label": "service",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 91.6496,
+        "merge_score": 89.1791,
+        "winner_score": 91.6496,
+        "delta": -2.4705,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 88.6727,
+            "merge_score": 91.7227,
+            "winner_score": 88.6727,
+            "delta": 3.05
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 94.0045,
+            "merge_score": 83.1416,
+            "winner_score": 94.0045,
+            "delta": -10.8629
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 91.0846,
+            "merge_score": 91.0248,
+            "winner_score": 91.0846,
+            "delta": -0.0598
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 92.8366,
+            "merge_score": 90.8273,
+            "winner_score": 92.8366,
+            "delta": -2.0093
+          }
+        ],
+        "merged_sections": 6,
+        "supplement_count": 3,
+        "winner_sections": 3
+      }
+    },
+    {
+      "task_index": 15,
+      "winner_proposal_id": "pr_ce2c2cbf29b8ebb4",
+      "winner_machine_id": "m2",
+      "winner_sections": 3,
+      "supplement_count": 3,
+      "initial_winner_score": 370.33,
+      "manual": {
+        "label": "manual",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 91.5119,
+        "merge_score": 90.1786,
+        "winner_score": 91.5119,
+        "delta": -1.3334,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 88.8258,
+            "merge_score": 91.4084,
+            "winner_score": 88.8258,
+            "delta": 2.5826
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 93.2633,
+            "merge_score": 89.905,
+            "winner_score": 93.2633,
+            "delta": -3.3583
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 88.3815,
+            "merge_score": 88.9242,
+            "winner_score": 88.3815,
+            "delta": 0.5427
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 95.5772,
+            "merge_score": 90.4767,
+            "winner_score": 95.5772,
+            "delta": -5.1005
+          }
+        ],
+        "merged_sections": 4,
+        "supplement_count": 1,
+        "winner_sections": 3
+      },
+      "service": {
+        "label": "service",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 92.2323,
+        "merge_score": 90.6525,
+        "winner_score": 91.5458,
+        "delta": -1.5798,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 94.0878,
+            "merge_score": 90.3743,
+            "winner_score": 94.0878,
+            "delta": -3.7135
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 89.2846,
+            "merge_score": 91.4564,
+            "winner_score": 86.5385,
+            "delta": 2.1718
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 90.4624,
+            "merge_score": 89.6188,
+            "winner_score": 90.4624,
+            "delta": -0.8436
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 95.0944,
+            "merge_score": 91.1603,
+            "winner_score": 95.0944,
+            "delta": -3.9341
+          }
+        ],
+        "merged_sections": 6,
+        "supplement_count": 3,
+        "winner_sections": 3
+      }
+    },
+    {
+      "task_index": 16,
+      "winner_proposal_id": "pr_98baa75f8cf362d0",
+      "winner_machine_id": "m2",
+      "winner_sections": 3,
+      "supplement_count": 3,
+      "initial_winner_score": 375.88,
+      "manual": {
+        "label": "manual",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 92.4184,
+        "merge_score": 90.5348,
+        "winner_score": 92.4184,
+        "delta": -1.8837,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 95.5866,
+            "merge_score": 91.2496,
+            "winner_score": 95.5866,
+            "delta": -4.337
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 93.6643,
+            "merge_score": 91.3031,
+            "winner_score": 93.6643,
+            "delta": -2.3612
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 87.5627,
+            "merge_score": 86.9114,
+            "winner_score": 87.5627,
+            "delta": -0.6513
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 92.8601,
+            "merge_score": 92.6749,
+            "winner_score": 92.8601,
+            "delta": -0.1852
+          }
+        ],
+        "merged_sections": 4,
+        "supplement_count": 1,
+        "winner_sections": 3
+      },
+      "service": {
+        "label": "service",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 92.8221,
+        "merge_score": 86.4186,
+        "winner_score": 92.8221,
+        "delta": -6.4035,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 96.8647,
+            "merge_score": 86.9746,
+            "winner_score": 96.8647,
+            "delta": -9.8901
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 87.6767,
+            "merge_score": 85.8162,
+            "winner_score": 87.6767,
+            "delta": -1.8605
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 91.9466,
+            "merge_score": 84.7092,
+            "winner_score": 91.9466,
+            "delta": -7.2374
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 94.8006,
+            "merge_score": 88.1746,
+            "winner_score": 94.8006,
+            "delta": -6.626
+          }
+        ],
+        "merged_sections": 6,
+        "supplement_count": 3,
+        "winner_sections": 3
+      }
+    },
+    {
+      "task_index": 17,
+      "winner_proposal_id": "pr_703e04983a55a308",
+      "winner_machine_id": "m2",
+      "winner_sections": 3,
+      "supplement_count": 3,
+      "initial_winner_score": 360.23,
+      "manual": {
+        "label": "manual",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 91.3814,
+        "merge_score": 92.3199,
+        "winner_score": 91.3814,
+        "delta": 0.9385,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 94.0339,
+            "merge_score": 90.6457,
+            "winner_score": 94.0339,
+            "delta": -3.3882
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 87.5554,
+            "merge_score": 89.0516,
+            "winner_score": 87.5554,
+            "delta": 1.4962
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 92.7585,
+            "merge_score": 93.1165,
+            "winner_score": 92.7585,
+            "delta": 0.358
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 91.1779,
+            "merge_score": 96.4657,
+            "winner_score": 91.1779,
+            "delta": 5.2878
+          }
+        ],
+        "merged_sections": 4,
+        "supplement_count": 1,
+        "winner_sections": 3
+      },
+      "service": {
+        "label": "service",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 93.2582,
+        "merge_score": 89.2726,
+        "winner_score": 93.2582,
+        "delta": -3.9856,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 94.1783,
+            "merge_score": 86.6717,
+            "winner_score": 94.1783,
+            "delta": -7.5066
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 93.3409,
+            "merge_score": 89.9087,
+            "winner_score": 93.3409,
+            "delta": -3.4322
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 89.1055,
+            "merge_score": 89.6851,
+            "winner_score": 89.1055,
+            "delta": 0.5796
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 96.4081,
+            "merge_score": 90.8249,
+            "winner_score": 96.4081,
+            "delta": -5.5832
+          }
+        ],
+        "merged_sections": 6,
+        "supplement_count": 3,
+        "winner_sections": 3
+      }
+    },
+    {
+      "task_index": 18,
+      "winner_proposal_id": "pr_8a9409b34016a44c",
+      "winner_machine_id": "m2",
+      "winner_sections": 3,
+      "supplement_count": 3,
+      "initial_winner_score": 356.84,
+      "manual": {
+        "label": "manual",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 91.2737,
+        "merge_score": 94.485,
+        "winner_score": 90.8668,
+        "delta": 3.2113,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 90.1328,
+            "merge_score": 97.9804,
+            "winner_score": 88.5055,
+            "delta": 7.8476
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 92.379,
+            "merge_score": 95.4121,
+            "winner_score": 92.379,
+            "delta": 3.0331
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 89.0373,
+            "merge_score": 86.7957,
+            "winner_score": 89.0373,
+            "delta": -2.2416
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 93.5456,
+            "merge_score": 97.7517,
+            "winner_score": 93.5456,
+            "delta": 4.2061
+          }
+        ],
+        "merged_sections": 4,
+        "supplement_count": 1,
+        "winner_sections": 3
+      },
+      "service": {
+        "label": "service",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 92.3821,
+        "merge_score": 88.7192,
+        "winner_score": 92.3821,
+        "delta": -3.6629,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 91.9079,
+            "merge_score": 92.8967,
+            "winner_score": 91.9079,
+            "delta": 0.9888
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 93.0088,
+            "merge_score": 88.5977,
+            "winner_score": 93.0088,
+            "delta": -4.4111
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 93.4777,
+            "merge_score": 86.3418,
+            "winner_score": 93.4777,
+            "delta": -7.1359
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 91.1338,
+            "merge_score": 87.0406,
+            "winner_score": 91.1338,
+            "delta": -4.0932
+          }
+        ],
+        "merged_sections": 6,
+        "supplement_count": 3,
+        "winner_sections": 3
+      }
+    },
+    {
+      "task_index": 19,
+      "winner_proposal_id": "pr_d3a00963bb719f1a",
+      "winner_machine_id": "m2",
+      "winner_sections": 3,
+      "supplement_count": 3,
+      "initial_winner_score": 370.3,
+      "manual": {
+        "label": "manual",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 91.5974,
+        "merge_score": 92.6226,
+        "winner_score": 91.5974,
+        "delta": 1.0252,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 93.6103,
+            "merge_score": 92.9533,
+            "winner_score": 93.6103,
+            "delta": -0.657
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 89.2184,
+            "merge_score": 89.2317,
+            "winner_score": 89.2184,
+            "delta": 0.0133
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 93.1314,
+            "merge_score": 92.3688,
+            "winner_score": 93.1314,
+            "delta": -0.7626
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 90.4293,
+            "merge_score": 95.9365,
+            "winner_score": 90.4293,
+            "delta": 5.5072
+          }
+        ],
+        "merged_sections": 4,
+        "supplement_count": 1,
+        "winner_sections": 3
+      },
+      "service": {
+        "label": "service",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 91.3544,
+        "merge_score": 87.4959,
+        "winner_score": 90.8914,
+        "delta": -3.8585,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 93.2265,
+            "merge_score": 88.3148,
+            "winner_score": 93.2265,
+            "delta": -4.9117
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 86.7715,
+            "merge_score": 87.7667,
+            "winner_score": 86.7715,
+            "delta": 0.9952
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 94.1238,
+            "merge_score": 87.1261,
+            "winner_score": 94.1238,
+            "delta": -6.9977
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 91.2958,
+            "merge_score": 86.776,
+            "winner_score": 89.4438,
+            "delta": -4.5198
+          }
+        ],
+        "merged_sections": 6,
+        "supplement_count": 3,
+        "winner_sections": 3
+      }
+    },
+    {
+      "task_index": 20,
+      "winner_proposal_id": "pr_0a579ad2f3baa569",
+      "winner_machine_id": "m2",
+      "winner_sections": 3,
+      "supplement_count": 3,
+      "initial_winner_score": 371.3,
+      "manual": {
+        "label": "manual",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 90.7779,
+        "merge_score": 90.2908,
+        "winner_score": 90.7364,
+        "delta": -0.4871,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 91.8273,
+            "merge_score": 91.6045,
+            "winner_score": 91.8273,
+            "delta": -0.2228
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 85.8734,
+            "merge_score": 85.9046,
+            "winner_score": 85.7075,
+            "delta": 0.0312
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 89.5482,
+            "merge_score": 91.9302,
+            "winner_score": 89.5482,
+            "delta": 2.382
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 95.8628,
+            "merge_score": 91.724,
+            "winner_score": 95.8628,
+            "delta": -4.1388
+          }
+        ],
+        "merged_sections": 4,
+        "supplement_count": 1,
+        "winner_sections": 3
+      },
+      "service": {
+        "label": "service",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 92.9883,
+        "merge_score": 87.6568,
+        "winner_score": 92.9883,
+        "delta": -5.3314,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 97.4321,
+            "merge_score": 87.8248,
+            "winner_score": 97.4321,
+            "delta": -9.6073
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 87.1098,
+            "merge_score": 88.2521,
+            "winner_score": 87.1098,
+            "delta": 1.1423
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 93.1114,
+            "merge_score": 87.0324,
+            "winner_score": 93.1114,
+            "delta": -6.079
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 94.2998,
+            "merge_score": 87.5181,
+            "winner_score": 94.2998,
+            "delta": -6.7817
+          }
+        ],
+        "merged_sections": 6,
+        "supplement_count": 3,
+        "winner_sections": 3
+      }
+    },
+    {
+      "task_index": 21,
+      "winner_proposal_id": "pr_4d0670f8ee646e34",
+      "winner_machine_id": "m2",
+      "winner_sections": 3,
+      "supplement_count": 3,
+      "initial_winner_score": 375.15,
+      "manual": {
+        "label": "manual",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 92.8263,
+        "merge_score": 93.2677,
+        "winner_score": 92.8263,
+        "delta": 0.4414,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 93.832,
+            "merge_score": 94.7833,
+            "winner_score": 93.832,
+            "delta": 0.9513
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 93.8561,
+            "merge_score": 94.051,
+            "winner_score": 93.8561,
+            "delta": 0.1949
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 89.8695,
+            "merge_score": 87.5171,
+            "winner_score": 89.8695,
+            "delta": -2.3524
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 93.7476,
+            "merge_score": 96.7195,
+            "winner_score": 93.7476,
+            "delta": 2.9719
+          }
+        ],
+        "merged_sections": 4,
+        "supplement_count": 1,
+        "winner_sections": 3
+      },
+      "service": {
+        "label": "service",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 92.0868,
+        "merge_score": 89.2894,
+        "winner_score": 92.0868,
+        "delta": -2.7974,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 89.3721,
+            "merge_score": 93.8897,
+            "winner_score": 89.3721,
+            "delta": 4.5176
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 86.3631,
+            "merge_score": 89.1073,
+            "winner_score": 86.3631,
+            "delta": 2.7442
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 94.8192,
+            "merge_score": 84.8863,
+            "winner_score": 94.8192,
+            "delta": -9.9329
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 97.7928,
+            "merge_score": 89.2743,
+            "winner_score": 97.7928,
+            "delta": -8.5185
+          }
+        ],
+        "merged_sections": 6,
+        "supplement_count": 3,
+        "winner_sections": 3
+      }
+    },
+    {
+      "task_index": 22,
+      "winner_proposal_id": "pr_4f5ecc7d14430bec",
+      "winner_machine_id": "m2",
+      "winner_sections": 3,
+      "supplement_count": 3,
+      "initial_winner_score": 368.04,
+      "manual": {
+        "label": "manual",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 91.8054,
+        "merge_score": 95.0743,
+        "winner_score": 91.7504,
+        "delta": 3.2689,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 88.6484,
+            "merge_score": 92.357,
+            "winner_score": 88.4282,
+            "delta": 3.7086
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 92.3824,
+            "merge_score": 94.3021,
+            "winner_score": 92.3824,
+            "delta": 1.9197
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 89.6024,
+            "merge_score": 94.3229,
+            "winner_score": 89.6024,
+            "delta": 4.7205
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 96.5885,
+            "merge_score": 99.3152,
+            "winner_score": 96.5885,
+            "delta": 2.7267
+          }
+        ],
+        "merged_sections": 4,
+        "supplement_count": 1,
+        "winner_sections": 3
+      },
+      "service": {
+        "label": "service",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 93.6411,
+        "merge_score": 89.736,
+        "winner_score": 93.5633,
+        "delta": -3.9051,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 92.619,
+            "merge_score": 90.3023,
+            "winner_score": 92.619,
+            "delta": -2.3167
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 94.5687,
+            "merge_score": 89.3778,
+            "winner_score": 94.5687,
+            "delta": -5.1909
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 88.671,
+            "merge_score": 85.724,
+            "winner_score": 88.36,
+            "delta": -2.947
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 98.7057,
+            "merge_score": 93.5398,
+            "winner_score": 98.7057,
+            "delta": -5.1659
+          }
+        ],
+        "merged_sections": 6,
+        "supplement_count": 3,
+        "winner_sections": 3
+      }
+    },
+    {
+      "task_index": 23,
+      "winner_proposal_id": "pr_de8fb9dead176864",
+      "winner_machine_id": "m2",
+      "winner_sections": 3,
+      "supplement_count": 3,
+      "initial_winner_score": 363.96,
+      "manual": {
+        "label": "manual",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 93.3118,
+        "merge_score": 93.3852,
+        "winner_score": 93.3118,
+        "delta": 0.0734,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 98.0409,
+            "merge_score": 93.9606,
+            "winner_score": 98.0409,
+            "delta": -4.0803
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 90.3693,
+            "merge_score": 87.904,
+            "winner_score": 90.3693,
+            "delta": -2.4653
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 93.1576,
+            "merge_score": 92.3283,
+            "winner_score": 93.1576,
+            "delta": -0.8293
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 91.6794,
+            "merge_score": 99.3478,
+            "winner_score": 91.6794,
+            "delta": 7.6684
+          }
+        ],
+        "merged_sections": 4,
+        "supplement_count": 1,
+        "winner_sections": 3
+      },
+      "service": {
+        "label": "service",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 93.7615,
+        "merge_score": 88.3946,
+        "winner_score": 93.233,
+        "delta": -5.367,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 97.5521,
+            "merge_score": 86.1079,
+            "winner_score": 97.5521,
+            "delta": -11.4442
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 89.0541,
+            "merge_score": 89.0901,
+            "winner_score": 86.9399,
+            "delta": 0.036
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 92.1067,
+            "merge_score": 86.7589,
+            "winner_score": 92.1067,
+            "delta": -5.3478
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 96.3333,
+            "merge_score": 91.6214,
+            "winner_score": 96.3333,
+            "delta": -4.7119
+          }
+        ],
+        "merged_sections": 6,
+        "supplement_count": 3,
+        "winner_sections": 3
+      }
+    },
+    {
+      "task_index": 24,
+      "winner_proposal_id": "pr_d72198809229a39c",
+      "winner_machine_id": "m2",
+      "winner_sections": 3,
+      "supplement_count": 3,
+      "initial_winner_score": 358.14,
+      "manual": {
+        "label": "manual",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 92.3521,
+        "merge_score": 95.0638,
+        "winner_score": 91.914,
+        "delta": 2.7117,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 92.4476,
+            "merge_score": 98.2004,
+            "winner_score": 92.4476,
+            "delta": 5.7528
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 92.0158,
+            "merge_score": 92.5224,
+            "winner_score": 92.0158,
+            "delta": 0.5066
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 88.3592,
+            "merge_score": 94.5339,
+            "winner_score": 86.6069,
+            "delta": 6.1747
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 96.5858,
+            "merge_score": 94.9984,
+            "winner_score": 96.5858,
+            "delta": -1.5874
+          }
+        ],
+        "merged_sections": 4,
+        "supplement_count": 1,
+        "winner_sections": 3
+      },
+      "service": {
+        "label": "service",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 91.724,
+        "merge_score": 91.4063,
+        "winner_score": 91.724,
+        "delta": -0.3178,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 95.8316,
+            "merge_score": 87.8117,
+            "winner_score": 95.8316,
+            "delta": -8.0199
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 89.1638,
+            "merge_score": 91.6519,
+            "winner_score": 89.1638,
+            "delta": 2.4881
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 92.2892,
+            "merge_score": 91.139,
+            "winner_score": 92.2892,
+            "delta": -1.1502
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 89.6116,
+            "merge_score": 95.0224,
+            "winner_score": 89.6116,
+            "delta": 5.4108
+          }
+        ],
+        "merged_sections": 6,
+        "supplement_count": 3,
+        "winner_sections": 3
+      }
+    },
+    {
+      "task_index": 25,
+      "winner_proposal_id": "pr_f18383d604b85076",
+      "winner_machine_id": "m2",
+      "winner_sections": 3,
+      "supplement_count": 3,
+      "initial_winner_score": 380,
+      "manual": {
+        "label": "manual",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 92.5847,
+        "merge_score": 91.6551,
+        "winner_score": 92.5847,
+        "delta": -0.9297,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 93.0957,
+            "merge_score": 92.5143,
+            "winner_score": 93.0957,
+            "delta": -0.5814
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 90.4821,
+            "merge_score": 86.8079,
+            "winner_score": 90.4821,
+            "delta": -3.6742
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 90.931,
+            "merge_score": 90.9348,
+            "winner_score": 90.931,
+            "delta": 0.0038
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 95.8301,
+            "merge_score": 96.3633,
+            "winner_score": 95.8301,
+            "delta": 0.5332
+          }
+        ],
+        "merged_sections": 4,
+        "supplement_count": 1,
+        "winner_sections": 3
+      },
+      "service": {
+        "label": "service",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 89.7329,
+        "merge_score": 89.1278,
+        "winner_score": 89.6576,
+        "delta": -0.6052,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 92.9381,
+            "merge_score": 86.5428,
+            "winner_score": 92.9381,
+            "delta": -6.3953
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 87.7879,
+            "merge_score": 83.4975,
+            "winner_score": 87.4867,
+            "delta": -4.2904
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 86.6557,
+            "merge_score": 92.9843,
+            "winner_score": 86.6557,
+            "delta": 6.3286
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 91.55,
+            "merge_score": 93.4864,
+            "winner_score": 91.55,
+            "delta": 1.9364
+          }
+        ],
+        "merged_sections": 6,
+        "supplement_count": 3,
+        "winner_sections": 3
+      }
+    },
+    {
+      "task_index": 26,
+      "winner_proposal_id": "pr_02ca5c17f990657e",
+      "winner_machine_id": "m2",
+      "winner_sections": 3,
+      "supplement_count": 3,
+      "initial_winner_score": 366.67,
+      "manual": {
+        "label": "manual",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 93.575,
+        "merge_score": 94.9371,
+        "winner_score": 93.0477,
+        "delta": 1.3621,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 92.9071,
+            "merge_score": 98.439,
+            "winner_score": 92.9071,
+            "delta": 5.5319
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 89.1201,
+            "merge_score": 92.6194,
+            "winner_score": 87.0108,
+            "delta": 3.4993
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 95.1682,
+            "merge_score": 96.0768,
+            "winner_score": 95.1682,
+            "delta": 0.9086
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 97.1045,
+            "merge_score": 92.6133,
+            "winner_score": 97.1045,
+            "delta": -4.4912
+          }
+        ],
+        "merged_sections": 4,
+        "supplement_count": 1,
+        "winner_sections": 3
+      },
+      "service": {
+        "label": "service",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 93.5969,
+        "merge_score": 86.9455,
+        "winner_score": 93.3956,
+        "delta": -6.6515,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 92.5173,
+            "merge_score": 92.7535,
+            "winner_score": 92.4801,
+            "delta": 0.2362
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 87.5386,
+            "merge_score": 82.9787,
+            "winner_score": 86.7704,
+            "delta": -4.5599
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 96.1645,
+            "merge_score": 84.4765,
+            "winner_score": 96.1645,
+            "delta": -11.688
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 98.1673,
+            "merge_score": 87.5732,
+            "winner_score": 98.1673,
+            "delta": -10.5941
+          }
+        ],
+        "merged_sections": 6,
+        "supplement_count": 3,
+        "winner_sections": 3
+      }
+    },
+    {
+      "task_index": 27,
+      "winner_proposal_id": "pr_df456614715b007b",
+      "winner_machine_id": "m2",
+      "winner_sections": 3,
+      "supplement_count": 3,
+      "initial_winner_score": 377.93,
+      "manual": {
+        "label": "manual",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 94.218,
+        "merge_score": 93.8605,
+        "winner_score": 94.218,
+        "delta": -0.3575,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 97.8721,
+            "merge_score": 97.8449,
+            "winner_score": 97.8721,
+            "delta": -0.0272
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 90.5092,
+            "merge_score": 93.2828,
+            "winner_score": 90.5092,
+            "delta": 2.7736
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 93.0209,
+            "merge_score": 90.0116,
+            "winner_score": 93.0209,
+            "delta": -3.0093
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 95.4697,
+            "merge_score": 94.3025,
+            "winner_score": 95.4697,
+            "delta": -1.1672
+          }
+        ],
+        "merged_sections": 4,
+        "supplement_count": 1,
+        "winner_sections": 3
+      },
+      "service": {
+        "label": "service",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 92.5923,
+        "merge_score": 90.0121,
+        "winner_score": 92.5923,
+        "delta": -2.5802,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 90.5618,
+            "merge_score": 92.3002,
+            "winner_score": 90.5618,
+            "delta": 1.7384
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 92.7409,
+            "merge_score": 90.1847,
+            "winner_score": 92.7409,
+            "delta": -2.5562
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 93.6825,
+            "merge_score": 89.4149,
+            "winner_score": 93.6825,
+            "delta": -4.2676
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 93.3841,
+            "merge_score": 88.1485,
+            "winner_score": 93.3841,
+            "delta": -5.2356
+          }
+        ],
+        "merged_sections": 6,
+        "supplement_count": 3,
+        "winner_sections": 3
+      }
+    },
+    {
+      "task_index": 28,
+      "winner_proposal_id": "pr_3013e4de22c15838",
+      "winner_machine_id": "m2",
+      "winner_sections": 3,
+      "supplement_count": 3,
+      "initial_winner_score": 373.92,
+      "manual": {
+        "label": "manual",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 93.2403,
+        "merge_score": 91.6987,
+        "winner_score": 93.2403,
+        "delta": -1.5416,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 95.1665,
+            "merge_score": 92.5889,
+            "winner_score": 95.1665,
+            "delta": -2.5776
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 93.2938,
+            "merge_score": 89.1005,
+            "winner_score": 93.2938,
+            "delta": -4.1933
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 90.182,
+            "merge_score": 89.7191,
+            "winner_score": 90.182,
+            "delta": -0.4629
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 94.3189,
+            "merge_score": 95.3862,
+            "winner_score": 94.3189,
+            "delta": 1.0673
+          }
+        ],
+        "merged_sections": 4,
+        "supplement_count": 1,
+        "winner_sections": 3
+      },
+      "service": {
+        "label": "service",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 92.8216,
+        "merge_score": 88.0322,
+        "winner_score": 92.587,
+        "delta": -4.7894,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 96.9774,
+            "merge_score": 88.6883,
+            "winner_score": 96.9774,
+            "delta": -8.2891
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 90.0621,
+            "merge_score": 87.8251,
+            "winner_score": 90.0621,
+            "delta": -2.237
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 93.417,
+            "merge_score": 85.9793,
+            "winner_score": 93.417,
+            "delta": -7.4377
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 90.83,
+            "merge_score": 89.6362,
+            "winner_score": 89.8915,
+            "delta": -1.1938
+          }
+        ],
+        "merged_sections": 6,
+        "supplement_count": 3,
+        "winner_sections": 3
+      }
+    },
+    {
+      "task_index": 29,
+      "winner_proposal_id": "pr_dd2e95a7fe7d46d0",
+      "winner_machine_id": "m2",
+      "winner_sections": 3,
+      "supplement_count": 3,
+      "initial_winner_score": 366.47,
+      "manual": {
+        "label": "manual",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 94.7023,
+        "merge_score": 92.2508,
+        "winner_score": 94.7023,
+        "delta": -2.4515,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 98.1264,
+            "merge_score": 95.3692,
+            "winner_score": 98.1264,
+            "delta": -2.7572
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 87.641,
+            "merge_score": 89.4758,
+            "winner_score": 87.641,
+            "delta": 1.8348
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 95.6484,
+            "merge_score": 92.875,
+            "winner_score": 95.6484,
+            "delta": -2.7734
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 97.3933,
+            "merge_score": 91.2833,
+            "winner_score": 97.3933,
+            "delta": -6.11
+          }
+        ],
+        "merged_sections": 4,
+        "supplement_count": 1,
+        "winner_sections": 3
+      },
+      "service": {
+        "label": "service",
+        "n_candidates": 5,
+        "n_original": 4,
+        "same_ballot": true,
+        "take_best_score": 94.3362,
+        "merge_score": 89.6339,
+        "winner_score": 93.3554,
+        "delta": -4.7024,
+        "judge_deltas": [
+          {
+            "judge": "m1",
+            "take_best_score": 95.1277,
+            "merge_score": 86.3547,
+            "winner_score": 95.1277,
+            "delta": -8.773
+          },
+          {
+            "judge": "m2",
+            "take_best_score": 92.4978,
+            "merge_score": 85.8829,
+            "winner_score": 92.4978,
+            "delta": -6.6149
+          },
+          {
+            "judge": "m3",
+            "take_best_score": 90.7927,
+            "merge_score": 90.4109,
+            "winner_score": 86.8692,
+            "delta": -0.3818
+          },
+          {
+            "judge": "m4",
+            "take_best_score": 98.9268,
+            "merge_score": 95.887,
+            "winner_score": 98.9268,
+            "delta": -3.0398
+          }
+        ],
+        "merged_sections": 6,
+        "supplement_count": 3,
+        "winner_sections": 3
+      }
+    }
+  ],
+  "warnings": [
+    "Synthetic judges score labelled sections; this harness proves comparability and statistical wiring, not real-world fusion gain.",
+    "Real decision requires four-machine scores or independent human/LLM judges recorded as artifacts; do not cite this report as production evidence."
+  ]
+}

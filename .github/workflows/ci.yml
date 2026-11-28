@@ -189,6 +189,12 @@ jobs:
             npm test
           fi
 
+      - name: Joint-fleet suites (package.json#scripts.test:fleet-joint)
+        # The 3.9.0 P0 entry points are also reachable by one named script. Keeping this
+        # step means the workflow wiring check can see every suite the script declares;
+        # the suites still run through the same `node --test` argv path.
+        run: npm run test:fleet-joint
+
       - name: End-to-end suites (package.json#scripts.test:e2e, via npm run test:e2e)
         # Same rule, same reason. `--test-force-exit` is inside the script: each simulated machine
         # holds an open SSE connection, which keeps the event loop alive after the assertions pass.
