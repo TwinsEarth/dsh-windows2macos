@@ -2484,7 +2484,7 @@ describe('bounds and cancellation', () => {
     // Reset first, so this asserts the resolution outcome rather than inheriting whichever path an
     // earlier test happened to populate the cache with.
     plugin.resetDefineToolCacheForTests();
-    const { tools, warnings } = await register({ rabbitUrl: RABBIT });
+    const { tools, warnings } = await register({ rabbitUrl: RABBIT, stateDir: await makeStateDir(PAIRED_DEVICE) });
     assert.equal(tools.size, 19, 'the plugin must register all nineteen tools on either path');
 
     /**

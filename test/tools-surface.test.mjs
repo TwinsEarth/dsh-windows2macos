@@ -17,9 +17,10 @@
 
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, it } from 'node:test';
+import { after, describe, it } from 'node:test';
 
 // Same isolation as the behaviour suite: these tests own their operator-token input.
 process.env.W2M_OPERATOR_TOKEN_FILE = path.join(os.tmpdir(), 'w2m-tool-surface-test-no-token-' + process.pid);
@@ -65,6 +66,24 @@ function canon(value) {
 }
 
 /**
+ * A throwaway paired identity for the registration snapshot. The fleet-joint tool surface is
+ * mounted only when a device identity is readable, so a runner with an empty DSH_HOME used to
+ * register 18 tools here while a paired machine registered 19. Pin the fixture, not the runner.
+ */
+const FIXTURE_STATE = mkdtempSync(path.join(os.tmpdir(), 'w2m-surface-state-'));
+writeFileSync(
+  path.join(FIXTURE_STATE, 'device.json'),
+  JSON.stringify({
+    machine_id: '00000000-0000-4000-8000-000000000001',
+    machine_name: 'tool-surface-fixture',
+    device_token: 'tool-surface-fixture-token',
+    rabbit_url: 'http://127.0.0.1:8787',
+  }),
+  'utf8',
+);
+after(() => rmSync(FIXTURE_STATE, { recursive: true, force: true }));
+
+/**
  * Register the plugin against a fake `ctx.tools` registry.
  *
  * @returns {Promise<{tools: Map<string, object>, warnings: string[]}>}
@@ -86,7 +105,7 @@ async function registerTools() {
       callback(ctx);
     },
   };
-  await plugin.apply(ctx, { autoStartAgent: false });
+  await plugin.apply(ctx, { autoStartAgent: false, stateDir: FIXTURE_STATE });
   return { tools, warnings };
 }
 

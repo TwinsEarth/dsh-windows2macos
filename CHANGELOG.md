@@ -12,6 +12,7 @@ All notable changes to this project are documented here.
 - **发布门禁**：Release workflow 在 tag 上重跑 `node scripts/preflight.mjs`、`npm run test:fleet-joint`、确定性打包断言、packed-tree 与 `verify-installed`，通过后才创建 Release 并向两个 npm registry 发布。
 - **继承 3.8.0 最终验收**：全量基线 4954 tests / 4918 pass / 0 fail / 36 skipped；四机真实物理机 headless 验收 `ok=4`、exit 0；联合 PlanA 四步全部 `ok`，详见 `docs/` 与验收报告。
 - **合入主线修复**：保留 `main` 的 v3.7.6–v3.7.8 修复，包括远程桌面传输回退与 P2P 诊断、WebRTC provider 缺失上报、GPW 扩展 UNC 前缀加固及对应回归测试。
+- **发布门禁修正**：tag 上首次 preflight 在空 `DSH_HOME` 的 runner 上暴露出四个发布阻塞：tool-surface 快照依赖 runner 是否配对、preflight 仍按 18 个工具断言、8 个 3.8.x 套件未接入 `scripts.test`、3.8.1 验收记录缺失。已用一次性设备 fixture 固定 19 工具快照、把 preflight 的 packed-tree 断言校准到 19、将 8 个套件接入 `test`/`test:all`，并补 `docs/acceptance/3.8.1/W2M-381-FOUR-WAY-RELEASE.json`。
 
 ## [3.8.0] — 2026-11-28
 
