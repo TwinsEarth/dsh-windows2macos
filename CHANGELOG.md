@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented here.
 
+## [3.8.1] — 2026-11-29
+
+> 对外发布版本。3.8.0 是内部最终验收基线，未对外发布；3.8.1 在同一代码线上合入 `main` 的 v3.7.6–v3.7.8 修复后对外发布，功能面以 3.8.0 最终验收包为准，差异为版本号、主线修复与发布记录。
+
+### release: 四方发布
+
+- **发布通道**：Git tag `v3.8.1`、GitHub Release、GitHub Packages、npm 使用同一份 tarball；Release 资产为 `dist/twinsearth-w2m-dsh-plugin-3.8.1.tgz` 与 `dist/SHA256SUMS`。
+- **发布门禁**：Release workflow 在 tag 上重跑 `node scripts/preflight.mjs`、`npm run test:fleet-joint`、确定性打包断言、packed-tree 与 `verify-installed`，通过后才创建 Release 并向两个 npm registry 发布。
+- **继承 3.8.0 最终验收**：全量基线 4954 tests / 4918 pass / 0 fail / 36 skipped；四机真实物理机 headless 验收 `ok=4`、exit 0；联合 PlanA 四步全部 `ok`，详见 `docs/` 与验收报告。
+- **合入主线修复**：保留 `main` 的 v3.7.6–v3.7.8 修复，包括远程桌面传输回退与 P2P 诊断、WebRTC provider 缺失上报、GPW 扩展 UNC 前缀加固及对应回归测试。
+
 ## [3.8.0] — 2026-11-28
 
 > 按用户指定的本轮发布口径，本节由 3.9.0 重编号为 3.8.0；`3.8.4` 及更早条目保留为历史记录，不据此推导发布顺序。
