@@ -1,6 +1,6 @@
 # Teams: shared room, two planes, one WebRTC pool
 
-Status: **design + implemented slice + Teams V2 local MVP + 3.8.3 skill layer (2026-11-29)**. Teams is an opt-in sub-plugin (`dsh-teams`),
+Status: **design + implemented slice + Teams V2 local MVP + 3.8.3 skill layer + four-machine data-plane retest (2026-11-30)**. Teams is an opt-in sub-plugin (`dsh-teams`),
 disabled by default. It adds a shared-room view and a bulk-data path; it does not add an approval
 or dispatch entry point.
 
@@ -275,6 +275,16 @@ Tool actions: `list` returns metadata, the event table and problems but never a 
 one body; `route` returns the owning skill and `execution: 'not-performed'`. Unknown names fail with
 `TEAM_SKILL_NOT_FOUND`, unknown events with `TEAM_SKILL_NO_MATCH`, unknown actions with
 `TEAM_ACTION_INVALID` or `TEAM_SKILL_ACTION_INVALID`.
+
+### 8.1 3.8.3 真机验证（2026-11-30 晚）
+
+- 六个 `SKILL.md` 均存在且通过注册表校验；`w2m_team_skills` 的 `list/read/route` 三动作通过
+  `teams-skill-registry`、`teams-skills-tool` 套件。
+- `event_driven` 路由表由 `src/plugin/teams/registry.json` 驱动，代码在
+  `src/plugin/teams/skill-registry.mjs#routeTeamSkill`；每个事件只允许一个 owner。
+- 真实四机数据面：TOFUTURE 向 macmini / IM2A / HSD 各发 1 MB，三台均 ACK + 落盘，统一 SHA256
+  `732212c6…`；详见 `docs/W2M-3.8.3-FLEET-CLOSURE-2026-11-30.md`。
+- 仍未验证：DSH UI 内点击触发技能、DSH 重启后加载 3.8.3 的 Teams 工具面。
 
 ## 9. PlanB final-plan second approval
 

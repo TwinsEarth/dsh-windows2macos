@@ -21,7 +21,7 @@
 | --- | --- | --- | --- |
 | D7 | `show_me` 差异行渲染成 `[object Object]` | `diffMarkdown` 统一走 `diffLines({ differences })`，结构化条目输出 `${machine_name}.${field}` 标签 | `test/show-me.test.mjs` 对象差异用例，不出现 `[object Object]` |
 | D8 | `broadcast` 观察者未收敛到在线集合 | `createTask` 先算 `onlineIds/allIds/targetIds`，`broadcast` 默认只取在线；`targetsFor` 以 `targetMachines: targetIds` 为权威；其他模式保持 `undefined` 让既有 fleet 过滤生效；`include_offline:true` 可排队全部 | `test/broadcast.test.mjs` 在线窄化 + 离线回退；`chatops-fleet-live` / `chatops-takeover` 防止 scoped dispatch 误拒 |
-| D9 | 接收端未配 sink，发送端不可见 | `TeamsDataPlane.status()` 增加 `receive_ready/sink_configured/sink_kind/receive_blocked_by`；IM2A、macmini、TOFUTURE 配置目录 sink，HSD 沿用既有 sink | `test/teams-data-plane.test.mjs` 有/无 sink 两态 |
+| D9 | 接收端未配 sink，发送端不可见 | `TeamsDataPlane.status()` 增加 `receive_ready/sink_configured/sink_kind/receive_blocked_by`；四机目录 sink 已配置；TOFUTURE 向 macmini / IM2A / HSD 各发 1 MB，均 `artifact-received` + ACK + 落盘 SHA 一致 | `test/teams-data-plane.test.mjs` 有/无 sink 两态；真机 1 MB 三机 ACK |
 | D10 | PlanA 无人在场时无法闭环 | `approvePlan` 接受 `agent_confirmation` 并写入签名体；CLI `approve --agent` / `dispatch --agent`；`markDispatched({allowAgentApproval})` 为显式降级；模型工具面不可设置；默认仍人类，PlanB final 仍 `requireHuman:true` | `test/team-approval-stage.test.mjs`、`test/joint-cli.test.mjs` |
 | D11 | PlanB 缺票不可见 | `participationSummary()` 进入 `publicRound().participation`：`quorum_required`、提案/票数、缺失机器、`ready_to_tally`、`blocked_by`、逐机 `needs_active_agent` | `test/fleet-joint-policy.test.mjs` |
 | D12 | 窄 PATH 下 `spawn powershell.exe ENOENT`，DPAPI 假失败 | `resolvePowershell()` 优先绝对路径 `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`，非常规镜像才回退；两个测试改用绝对路径 | `test/backup-machine-key.test.mjs` 窄 PATH 解析用例；`backup-access`、`backup-run`、`entry-guard`、`dsh-page-boot` 复跑通过 |
@@ -38,27 +38,42 @@
 - 聚合 `divergent`：未声明 `base_commit`，且 Node 大版本不同；`notes` 明确“执行完整不等于树一致”。
 - 结果写回 `recordExecutionResults` 后 round 进入 `verifying`；本轮 `report`（ToFuture）与 `closeout` 落库，
   最终 `status=closed`、`checks.release=false`。
-- **未重放**：`sync_state` 的 P2P 广播依赖 DSH 进程内的共享 WebRTC pool；headless CLI 只完成状态落库与本地
-  closeout，未在 CLI 进程内发送 `round_state` 帧。下一次在 DSH 会话内执行
-  `w2m_joint_round action=sync_state` 才能验证三机接收端收敛。
+- **`sync_state` 已补跑（2026-11-30）**：因 TOFUTURE DSH 应用崩溃，改用独立进程构造真实
+  `P2PWebRtcService` + `FleetJointP2PBus` + `FleetJointService`，先通过
+  `POST /v1/peer/announce` 重新发布 TOFUTURE 的 `static_key`，再由三台对端各自启动 pool 并
+  `ensure(TOFUTURE)`，最后在 TOFUTURE 执行 `publishRoundState({roundId})`。
+  结果 `ok=true`，`sent=[macmini, IM2A, HSD]`，`failed=[]`；三条通道均 `secure`，单条 7,897 bytes，
+  合计 23,691 bytes。三台远端 round 文件均从 `scoring` 变为 `tallied`，并带有同一
+  `final_sha256=ee0bded5…`。该证据是进程级真实 P2P 重放，不再只是本地落库。
 
-### PlanB：仍在 scoring
+### PlanB：已 tally，未 finalize
 
 - round `jr_618bdcf257ba1254da7ac951`；本地方案 `pr_84e4889905a18e79`（3 段）。
-- 参与机 4 台；当前仅 1 个提案（ToFuture）和 1 张 ballot（ToFuture），`quorum_required=2`。
-- `tally` 被 `JOINT_SCORE_QUORUM` 拒绝；`finalize` 被 `JOINT_TALLY_REQUIRED` 拒绝。
-- 需要 IM2A 与 HSD 各有一个活跃 DSH agent 参与 propose/score；仅靠 CLI 不能替代对端 agent 投票。
+- 参与机 4 台，`quorum_required=2`；已收到 4 张 ballot：ToFuture 92、macmini 90、IM2A 88、HSD 86。
+- `tally` 成功：`status=tallied`、`winner_proposal_id=pr_84e4889905a18e79`、`sum=356`、`average=89`、
+  `ballots=4`、`required_ballots=4`、`partial=false`、`final_sha256=ee0bded5de00282dbb89bfcdbf1268f9d920420147e34dc8fbc998171c00a2ae`。
+- 三台远端 round 已通过上面的 `sync_state` 重放收敛到同一 `tallied` 快照。
+- `finalize` 仍未执行：默认 `requireHuman:true`，需要操作员二次人工审批；这是策略门禁，不是协议失败。
 
-## 四、artifact sink 与 1 MB 复测
+## 四、artifact sink 与 1 MB P2P 复测
 
 - 已配置：
   - TOFUTURE `C:\Users\fangw\.dsh\xclient\dataplane\sink.json` → `C:/Users/fangw/.dsh/xclient/artifacts-received`
   - IM2A `C:\Users\Administrator\.dsh\xclient\dataplane\sink.json` → `C:/Users/Administrator/.dsh/xclient/artifacts-received`
   - macmini `/Users/fang/.dsh/xclient/dataplane/sink.json` → `/Users/fang/.dsh/xclient/artifacts-received`
-  - HSD 沿用既有 sink
-- 每个 sink 均以 `{kind:'dir', root:...}` 落盘；安装版 3.8.2 的 `TeamsDataPlane` 能加载 `sink.kind=dir`。
-- **尚未复测**：1 MB → macmini / 1.7 KB → IM2A 的接收落盘与 SHA 校验仍需在 3.8.3 安装后重跑；
-  当前只证明 sink 配置可加载，不证明 1 MB 已写入 `artifacts-received`。
+  - HSD `C:\Users\AU\.dsh\xclient\dataplane\sink.json` → `C:\Users\AU\.dsh\xclient\dataplane\inbox`
+- **完整 P2P 1 MB 已闭环（2026-11-30）**：TOFUTURE 启动真实 pool，三台对端各自运行
+  `TeamsDataPlane` 接收端并 `ensure(TOFUTURE)`；TOFUTURE 用同一数据面依次
+  `sendArtifact` 1,048,576 bytes 到 macmini / IM2A / HSD。
+  - 三台均 `ok=true`、`chunks=6`、`transport=webrtc-v1`、ACK `ok=true`。
+  - 统一 SHA256 `732212c6ec47e11dbb8caabe9a54110cf3297619010e5817ae3c7924a632bd6d`。
+  - 三条通道均 `secure`，`path=relay`（WebRTC DataChannel 经 TURN relay，`relay_used=false` 指未回落应用层 Relay）。
+  - 落盘文件与 SHA：
+    - macmini `/Users/fang/.dsh/xclient/artifacts-received/9ad39a05b0fb85748683b58d869b69b6.json`，1,048,576 bytes，SHA 同上。
+    - IM2A `C:\Users\Administrator\.dsh\xclient\artifacts-received\eb04721804be1c578a5a545bea009fde.json`，1,048,576 bytes，SHA 同上。
+    - HSD `C:\Users\AU\.dsh\xclient\dataplane\inbox\d0d98fac5d2b2bb62fb04c38b80aa838.json`，1,048,576 bytes，SHA 同上。
+- 接收端 `TeamsDataPlane` 事件为 `artifact-received`，ACK 在 `deliverArtifact` 完成且 SHA 校验通过后才发出；
+- 这同时验证 D9 的 `receive_ready=true`、`sink_configured=true`、`sink_kind=dir`；不再是“仅配置可加载”。
 
 ## 五、pnpm 11.28.5 供应链策略
 
@@ -103,21 +118,25 @@
 
 ## 七、整体闭环状态
 
-**3.8.3 已完成代码修复、全量回归、preflight、npm / GitHub Release / GitHub Packages 三方发布，并在 desktop profile 实装；PlanB、sink 落盘与 DSH 进程内 sync_state 仍未闭环。**
+**3.8.3 已完成代码修复、全量回归、preflight、npm / GitHub Release / GitHub Packages 三方发布，并在 Windows 与 macmini profile 实装；PlanB 已 4/4 tally，`sync_state` 与完整 P2P 1 MB sink 已真机复证。剩余只有 finalize 人工审批、DSH 进程重启加载 3.8.3、弃权重派与 workflow scope 等边界项。**
 
 已闭环：
 
 1. D7–D13 代码与定向回归（五文件 71/71、CLI 21/21、fleet-joint 116/116）。
 2. 全量 `5053 tests / 1128 suites / pass 5017 / fail 0 / skipped 36`；preflight 16 pass / 0 fail / 1 accepted。
 3. PlanA 真机 `planned → running → verifying → closed`，四机 `node --version` 全部 exit 0。
-4. 3.8.3 三方发布与 profile 实装（`package.json` / lock / node_modules 均 3.8.3）。
+4. 3.8.3 三方发布与 profile 实装（Windows `package.json` / lock / node_modules 均 3.8.3；macmini profile 也均 3.8.3）。
+5. PlanB 4 张 ballot、`tallied`、winner `pr_84e4889905a18e79`、`final_sha256=ee0bded5…`。
+6. `sync_state` 真机重放：三台 `sent`、零 `failed`、每条 7,897 bytes，三台 round 均 `tallied`。
+7. 完整 P2P 1 MB 到 macmini / IM2A / HSD：三台 ACK、6 chunks、统一 SHA `732212c6…`，落盘文件 SHA 一致。
 
-仍阻塞：
+仍阻塞 / 未做：
 
-1. `sync_state` 未在 headless CLI 重放，P2P 三机接收端状态未复证。
-2. PlanB 只有 1 票，`quorum_required=2`，未 tally/finalize。
-3. 1 MB → macmini / 1.7 KB → IM2A 未复测落盘与 SHA。
-4. DSH 进程仍加载 3.8.2，需重启后才会加载已安装的 3.8.3；桌面 UI 无真实点击证据。
-5. 1 小时弃权重派仍只到建议，未生成新 generation。
-6. `EBADF` symlink 故障未复现但未关闭。
-7. tag 的 `.github/workflows` 未更新（发布 token 无 `workflow` scope），需后续用具备该权限的凭据补推。
+1. PlanB `finalize` 未执行；默认 `requireHuman:true`，需操作员二次人工审批。
+2. TOFUTURE DSH 应用仍报“无法启动或已意外停止”，当前用独立进程完成 P2P 复证；DSH UI 内调用未验。
+3. 四机 DSH 运行进程仍加载升级前代码：Windows 与 macmini profile 均已 3.8.3，但都未重启；
+   IM2A / HSD profile 尚未升级到 3.8.3。重启后才能验证 3.8.3 在 DSH 进程内的 Teams 工具面与 `sync_state`。
+4. 1 小时弃权重派仍只到建议，未生成新 generation。
+5. `EBADF` symlink 故障未复现但未关闭。
+6. tag 的 `.github/workflows` 未更新（发布 token 无 `workflow` scope），需后续用具备该权限的凭据补推。
+7. Teams 六技能已注册并通过单测/工具面测试，但“用户显式触发 / 事件驱动”在真实 DSH UI 内的加载与触发仍未做 UI 级复证。

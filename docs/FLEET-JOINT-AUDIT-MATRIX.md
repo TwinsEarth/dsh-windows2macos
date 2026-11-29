@@ -158,24 +158,41 @@
 
 3.8.3 的定向回归：fleet-joint 全组 + P-1 + task-tier + scoring-sheet + anchor + artifact + policy + tools-surface = **85/85**；`tools.test` **142/143**（唯一 `spawn git ENOENT`）；`relay.test` 沿用 197/197。D7–D13 定向五文件 **71/71**（D12/D13 另计 53/53 组合复跑）；CLI 审批 **21/21**；`npm run test:fleet-joint` **116/116**。3.8.3 包在本轮修复后重打，bytes/sha256 见 `dist/twinsearth-w2m-dsh-plugin-3.8.3.tgz.sha256`。
 
-## 10. 3.8.3 整体闭环状态：发布完成，生产全闭环仍部分
+## 10. 3.8.3 整体闭环状态：发布完成，四机执行面闭环，仅剩人工/重启项
 
-**结论：3.8.3 的单机代码、契约测试、D7–D13 修复、可安装包、npm / GitHub Release / GitHub Packages 三方发布均已完成；PlanA 真机执行已闭环；PlanB、1 MB sink 落盘、sync_state、桌面 UI 点击与重派 generation 仍未闭环。下列各项不能记“生产全闭环”。**
+**结论：3.8.3 的单机代码、契约测试、D7–D13 修复、可安装包、npm / GitHub Release / GitHub Packages 三方发布均已完成；PlanA 真机执行、PlanB 4/4 tally、`sync_state` 三机 P2P 重放、三机 1 MB P2P + 落盘 SHA 均已闭环。剩余仅 PlanB final 的人工二次审批、四机 DSH 重启后加载 3.8.3、重派 generation 与工作流补推。**
 
 | # | 项目 | 现场证据 | 判定 |
 | --- | --- | --- | --- |
 | 1 | 四机实网 PlanA | `01M8M22H5R3J2JA6C6RZPQVY5V` 四机全 exit 0；round `jr_c2965d1ec3e65e70295ec5a4` 经 planned→running→verifying→closed；签名 Agent 审批 `e88d5940…` | **PASS（执行）/ 部分（一致性）**：未声明 base_commit，聚合 divergent |
-| 2 | 四机实网 PlanB | round `jr_618bdcf257ba1254da7ac951` 停在 scoring；1 提案 / 1 票 < quorum 2；tally/finalize 被正确拒绝 | **PARTIAL**：缺第二台活跃 agent 投票 |
-| 3 | `sync_state` P2P 广播 | 共享 WebRTC pool 只存在于 DSH 进程；headless CLI 无 bus | **PARTIAL**：状态已落库/closeout，帧未重放 |
-| 4 | artifact sink 与 1 MB | 四机均配置目录 sink；安装版可加载 `sink.kind=dir`；1 MB → macmini、1.7 KB → IM2A 未复测落盘 SHA | **PASS（配置）/ 未证明（落盘）** |
-| 5 | 桌面 UI 真实点击 | desktop profile 已实装 3.8.3（package/lock/node_modules 均 3.8.3）；DSH 进程仍为旧版，未重启；无真实截图/点击记录 | **PARTIAL**：安装完成，进程与 UI 未复证 |
+| 2 | 四机实网 PlanB | round `jr_618bdcf257ba1254da7ac951` 已 `tallied`：4 ballots，winner `pr_84e4889905a18e79`，sum 356 / avg 89，`final_sha256=ee0bded5…`；`finalize` 仍 `requireHuman:true` | **PASS（tally）/ 待人工（final）** |
+| 3 | `sync_state` P2P 广播 | TOFUTURE 独立真实 P2P 进程 `publishRoundState`：`ok=true`，sent 三机、failed 0，三条 secure 通道各 7,897 bytes；三台远端 round 由 `scoring` 收敛 `tallied`，`final_sha256` 一致 | **PASS**（独立进程，非 DSH 进程内） |
+| 4 | artifact sink 与 1 MB | TOFUTURE 经 `TeamsDataPlane.sendArtifact` 向 macmini / IM2A / HSD 各发 1,048,576 bytes；三机 `ok=true`、6 chunks、ACK ok、落盘 SHA 均 `732212c6…` | **PASS**（真实 P2P 数据面 + 落盘） |
+| 5 | 桌面 UI 真实点击 | Windows profile + macmini profile 均已实装 3.8.3（package/lock/node_modules）；四机 DSH 进程仍加载旧代码，未重启；TOFUTURE DSH 当前无法启动 | **PARTIAL**：安装完成，进程与 UI 未复证 |
 | 6 | 1 小时弃权重派 | 协议生成 `abandoned + reassignment`，但 `requires_operator_approval:true`，仅建议 | **BLOCKED**：无新 generation/lease/attempt |
 | 7 | Git merge 回归 | `spawnSync git ENOENT`；`joint-merge-engine` 等用例失败 | **BLOCKED（环境）** |
 | 8 | Windows 全量 `npm test` | `full-test-3.8.3-git2.log`：5053 tests / 1128 suites / pass 5017 / fail 0 / skipped 36；`node scripts/run-declared-tests.mjs` 16m48s | **PASS** |
-| 9 | pnpm 11.28.5 policy | 3.8.3 已在 `minimumReleaseAgeExclude`；profile 实装 `pnpm add ...@3.8.3` 输出 `Lockfile passes supply-chain policies`、`exit=0`；package/lock/node_modules 均 3.8.3 | **PASS**（`EBADF` 未复现但未关闭） |
+| 9 | pnpm 11.28.5 policy | 3.8.3 已在 `minimumReleaseAgeExclude`；Windows/macmini profile 均实装成功，`Lockfile passes supply-chain policies`、`exit=0` | **PASS**（`EBADF` 未复现但未关闭） |
 | 10 | 三方发布 | npm `latest=3.8.3` 且 tarball SHA256 与本地一致；GitHub Release `v3.8.3` 含 tgz + SHA256SUMS；Packages run `46297036644` 成功 | **PASS**（tag `.github/workflows` 因 token scope 保留上一版） |
 
-**复盘口径**：3.8.3 可以交付“可安装包 + D7–D13 修复 + PlanA 真机执行闭环 + PlanB 缺票可见 + 三方发布 + profile 实装”；不能交付“四机生产全闭环”。PlanB 第二票、sync_state 帧、1 MB 落盘、DSH 重启后的桌面点击、重派 generation、工作流补推与 `EBADF` 仍需逐项补证。
+**复盘口径**：3.8.3 可以交付“可安装包 + D7–D13 修复 + PlanA 真机执行闭环 + PlanB 4/4 tally + sync_state 三机重放 + 三机 1 MB 落盘 + 三方发布 + 双平台 profile 实装”；不能交付“四机 DSH 重启后的桌面点击、PlanB final 人工签批、重派 generation、工作流补推与 `EBADF` 关闭”。这些是剩余待办，不是已知缺陷。
+
+### 10.1 2026-11-30 晚补测证据
+
+- **PlanB tally**：initiator `C:\Users\fangw\.dsh\xclient\rounds\jr_618bdcf257ba1254da7ac951.json`
+  `status=tallied`、`ballots=4`、`required_ballots=4`、`winner=pr_84e4889905a18e79`、`sum=356`、
+  `average=89`、`final_sha256=ee0bded5…`；macmini / IM2A / HSD 三份 round 文件均同步为 `tallied`。
+- **sync_state**：独立进程启动 `P2PWebRtcService` + `FleetJointP2PBus` + `FleetJointService`；
+  TOFUTURE 先 `announce`，三对端 `ensure(TOFUTURE)` 后 `publishRoundState` 返回
+  `{ok:true, sent:[macmini,IM2A,HSD], failed:[]}`；每条通道 `secure`、7,897 bytes、合计 23,691 bytes。
+- **1 MB**：`TeamsDataPlane.sendArtifact()` 发 1,048,576 bytes，三机均 `chunks=6`、ACK `ok`；
+  统一 SHA256 `732212c6ec47e11dbb8caabe9a54110cf3297619010e5817ae3c7924a632bd6d`；
+  落盘 `9ad39a05b0fb85748683b58d869b69b6.json`（macmini）、
+  `eb04721804be1c578a5a545bea009fde.json`（IM2A）、
+  `d0d98fac5d2b2bb62fb04c38b80aa838.json`（HSD），SHA 全部一致。
+- **传输路径**：三条通道 `path=relay` 指 WebRTC DataChannel 经 TURN relay；应用层 W2M Relay
+  `/v1/task` 未承载 artifact 数据。`relay_used=false` 的旧口径应改为“应用层 Relay 未承载”，
+  不能表述为“完全不经过任何 relay”。
 
 ## 11. D7–D13 现场记录（2026-11-30）
 
@@ -183,14 +200,15 @@
 | --- | --- | --- | --- | --- |
 | D7 | `show_me` 差异行是 `[object Object]` | `diffMarkdown` 对对象数组做了 `String()` | `src/plugin/show-me.mjs#diffMarkdown/diffLines` | 对象差异用例 1 条 |
 | D8 | broadcast 观察者包含大量离线机 | 目标集在 `targetsFor` 前未窄化到在线 | `src/relay/state/tasks.mjs#createTask`；其他模式保持 `undefined`，避免把 fleetless 在线机误当显式目标 | 在线窄化 + `include_offline` 2 条；fleet-live/takeover 4 条 |
-| D9 | 接收端帧到达但 ACK 后 `DATA_PLANE_SINK_REQUIRED` | 本机无 sink，发送端不可见 | `src/plugin/teams/data-plane.mjs#status` | 有/无 sink 2 条 |
+| D9 | 接收端帧到达但 ACK 后 `DATA_PLANE_SINK_REQUIRED` | 本机无 sink，发送端不可见 | `src/plugin/teams/data-plane.mjs#status` | 有/无 sink 2 条；三机 1 MB 真实 ACK + 落盘 SHA |
 | D10 | PlanA 审批必须人类 TTY，无人时不能闭环 | 没有 agent 确认路径 | `plan-store.mjs`、`bin/w2m-joint.mjs`、`service.mjs`；`tools.mjs` 不暴露该开关 | agent/人类/阶段 4 条 + CLI 2 条 |
 | D11 | PlanB 1 票时只报 `JOINT_SCORE_QUORUM`，看不到缺谁 | `publicRound` 无参与摘要 | `src/plugin/fleet-joint/protocol.mjs#participationSummary` | 1 票/全票/空提案 3 条 |
 | D12 | 全量测试里 DPAPI、sharing violation、8.3 短路径均报 `spawn powershell.exe ENOENT` | 测试/备份传输只按名称找 PowerShell，DSH 窄 PATH 不含 System32 | `src/backup/machine-key.mjs#resolvePowershell`；`dsh-page-boot`/`entry-guard` 改用绝对路径 | machine-key 真实 DPAPI 往返 + 窄 PATH 用例；4 个相关套件复跑通过 |
 | D13 | `w2m_joint_round` 暴露 `allow_agent_approval`，模型可自行打开审批降级 | 把操作员级降级开关误放进工具 schema | `src/plugin/fleet-joint/tools.mjs` 移除参数与透传；CLI 保留 | `tool-cards` exposure 断言；digest 回到 `331622ee…` |
 
 - 真机 relay：`http://43.142.74.71:8787`；`/healthz` 返回 `devices=270`、`tasks=1718`；在线四机
-  `ToFuture 14ba0e60…`、`macmini b1b19d49…`、`IM2A 1d1c0cd2…`、`HSD f4ac44d1…`，均 3.8.2。
+  `ToFuture 14ba0e60…`、`macmini b1b19d49…`、`IM2A 1d1c0cd2…`、`HSD f4ac44d1…`。
+  Windows 与 macmini profile 已实装 3.8.3，但四机运行进程仍加载 3.8.2 代码（`plugin_version=3.8.2`）。
 - 四机 `node --version` 输出不同（macmini 9 bytes，其余 10 bytes），且三台没有 git/仓库锚点，
   聚合 `differences` 含 `base_commit/pre_tree_fingerprint/head_commit/stdout_sha256/warnings`。
   这不是传输失败：四台 lease 均 `done`，`counts.ok=4`。

@@ -96,12 +96,16 @@
 | FJ-92 | D9 sink 状态可见 | `TeamsDataPlane.status()` | `receive_ready/sink_configured/sink_kind/receive_blocked_by`；显式 `sink:null` 报 `TEAM_DATA_SINK_REQUIRED` | PASS | `test/teams-data-plane.test.mjs` |
 | FJ-93 | D10 Agent 自签 | `approve --agent` + CLI `dispatch --agent` | 签名体含 `method:'agent'`、`stage`、`plan_sha256`；无 `--agent` 仍 `HUMAN_CONFIRMATION_REQUIRED`；PlanB final 默认人类；模型工具面不可设置该降级 | PASS | `test/team-approval-stage.test.mjs`、`test/joint-cli.test.mjs`、`test/tool-cards.test.mjs` |
 | FJ-94 | D11 PlanB 缺票摘要 | `publicRound().participation` | 1 票 < 2 票门槛；缺失机器、`ready_to_tally=false`、`blocked_by=JOINT_SCORE_QUORUM` 可见 | PASS | `test/fleet-joint-policy.test.mjs` |
-| FJ-95 | 四机 artifact sink 配置 | IM2A / macmini / TOFUTURE / HSD | `sink.json` 为 `{kind:'dir',root:...}`；安装版 `TeamsDataPlane` 加载 `sink.kind=dir` | PASS（配置） | 各机 `~/.dsh/xclient/dataplane/sink.json`；1 MB 落盘复测仍待 |
+| FJ-95 | 四机 artifact sink 配置 | IM2A / macmini / TOFUTURE / HSD | `sink.json` 为 `{kind:'dir',root:...}`；安装版 `TeamsDataPlane` 加载 `sink.kind=dir` | PASS（配置 + 落盘） | 各机 `~/.dsh/xclient/dataplane/sink.json`；1 MB P2P 落盘 SHA 见 FJ-103 |
 | FJ-96 | D7–D11 定向回归 | 五文件 `node --test` | 71 tests / 8 suites / 71 pass / 0 fail | PASS | 2026-11-30 |
 | FJ-97 | CLI 审批回归 | `joint-cli` + `operator-key-approval` | 21 tests / 5 suites / 21 pass / 0 fail | PASS | 2026-11-30 |
 | FJ-98 | fleet-joint 回归 | `npm run test:fleet-joint` | 116 tests / 25 suites / 116 pass / 0 fail | PASS | 2026-11-30 |
 | FJ-99 | D12 窄 PATH 下的 PowerShell/DPAPI | 清空 System32 的 PATH + 真实 DPAPI | `resolvePowershell()` 返回绝对 System32 路径；32 字节 protect/unprotect 往返成功；sharing violation 与 8.3 用例不再 `ENOENT` | PASS | `test/backup-machine-key.test.mjs`、`backup-access`、`backup-run`、`entry-guard`、`dsh-page-boot` |
 | FJ-100 | D13 工具面审批降级边界 | `w2m_joint_round` schema + `tool-cards` exposure | schema 不含 `allow_agent_approval`；模型无法设置 allow-list/凭据；digest 固定为 `331622ee…` | PASS | `test/tool-cards.test.mjs`、`test/tools-surface.test.mjs` |
 | FJ-101 | 3.8.3 三方发布 | npm canonical、GitHub Release、GitHub Packages | npm `latest=3.8.3` 且 tarball SHA256 与本地一致；Release `v3.8.3` 含 tgz + SHA256SUMS；Packages run `46297036644` 成功 | PASS | `https://github.com/TwinsEarth/dsh-windows2macos/releases/tag/v3.8.3`；`npm view @twinsearth/w2m-dsh-plugin@3.8.3` |
-| FJ-102 | profile pnpm 实装 3.8.3 | `pnpm add @twinsearth/w2m-dsh-plugin@3.8.3`（pnpm 11.28.5） | `Lockfile passes supply-chain policies`、`exit=0`；package/lock/node_modules 均为 3.8.3 | PASS | `C:\Users\fangw\.dsh\profiles\desktop`；`EBADF` 未触发，DSH 需重启加载 |
+| FJ-102 | profile pnpm 实装 3.8.3 | `pnpm add @twinsearth/w2m-dsh-plugin@3.8.3`（pnpm 11.28.5） | `Lockfile passes supply-chain policies`、`exit=0`；package/lock/node_modules 均为 3.8.3 | PASS | `C:\Users\fangw\.dsh\profiles\desktop`、`/Users/fang/.dsh/profiles/desktop`；`EBADF` 未触发，DSH 需重启加载 |
+| FJ-103 | PlanB 4/4 tally | `jr_618bdcf257ba1254da7ac951` + 4 张 ballot | `status=tallied`；winner `pr_84e4889905a18e79`；sum 356 / avg 89；`final_sha256=ee0bded5…` | PASS（final 待人工） | initiator + macmini / IM2A / HSD round JSON |
+| FJ-104 | `sync_state` 三机 P2P 重放 | 真实 `P2PWebRtcService` + `FleetJointP2PBus` + `publishRoundState` | `ok=true`，sent 三机、failed 0；三条 secure 通道各 7,897 bytes；三台 round `scoring→tallied` 且 `final_sha256` 一致 | PASS（独立进程） | 2026-11-30 晚补测 |
+| FJ-105 | 三机 1 MB P2P + 落盘 SHA | `TeamsDataPlane.sendArtifact()` → macmini / IM2A / HSD | 三机 `ok=true`、6 chunks、ACK ok；统一 SHA256 `732212c6…`；三份 sink 文件 SHA 一致 | PASS | `9ad39a05…json` / `eb047218…json` / `d0d98fac…json` |
+| FJ-106 | Teams 六技能注册表 | `skills/teams*` + `w2m_team_skills` | 六个 SKILL.md 可独立加载；`user_only` / `event_driven`、`fleet_aware`、`trigger_events` 生效；只读工具面 | PASS | `test/teams-skill-registry.test.mjs`、`test/teams-skills-tool.test.mjs` |
 

@@ -99,13 +99,67 @@
       "supply_chain_policy": "Lockfile passes supply-chain policies",
       "exit": 0
     },
+    "profile_install_macos": {
+      "path": "/Users/fang/.dsh/profiles/desktop",
+      "package_json": "3.8.3",
+      "pnpm_lock": "3.8.3",
+      "node_modules": "3.8.3",
+      "pnpm": "11.28.5",
+      "minimumReleaseAgeExclude": "3.8.2, 3.8.3 appended",
+      "process_restarted": false
+    },
+    "planb": {
+      "round_id": "jr_618bdcf257ba1254da7ac951",
+      "status": "tallied",
+      "ballots": 4,
+      "required_ballots": 4,
+      "winner_proposal_id": "pr_84e4889905a18e79",
+      "winner_machine_id": "14ba0e60-14f5-4ab8-a2fe-d7cd4f51d833",
+      "sum": 356,
+      "average": 89,
+      "final_sha256": "ee0bded5de00282dbb89bfcdbf1268f9d920420147e34dc8fbc998171c00a2ae",
+      "finalize": "not_run_require_human",
+      "peer_rounds_converged": "macmini / IM2A / HSD all tallied with same final_sha256"
+    },
+    "sync_state": {
+      "ok": true,
+      "sent": ["macmini", "IM2A", "HSD"],
+      "failed": [],
+      "channels_secure": 3,
+      "frame_bytes_per_peer": 7897,
+      "total_bytes": 23691,
+      "peer_rounds": "scoring -> tallied on all three peers"
+    },
+    "data_plane_1mb": {
+      "bytes": 1048576,
+      "chunks": 6,
+      "sha256": "732212c6ec47e11dbb8caabe9a54110cf3297619010e5817ae3c7924a632bd6d",
+      "peers": {
+        "macmini": {
+          "ack": true,
+          "sink_file": "9ad39a05b0fb85748683b58d869b69b6.json",
+          "sha_match": true
+        },
+        "IM2A": {
+          "ack": true,
+          "sink_file": "eb04721804be1c578a5a545bea009fde.json",
+          "sha_match": true
+        },
+        "HSD": {
+          "ack": true,
+          "sink_file": "d0d98fac5d2b2bb62fb04c38b80aa838.json",
+          "sha_match": true
+        }
+      },
+      "transport": "webrtc-datachannel-over-turn",
+      "relay_used": false
+    },
     "known_remaining": [
-      "PlanB round jr_618bdcf257ba1254da7ac951 remains scoring with 1 ballot; quorum_required=2.",
-      "sync_state P2P frames were not replayed in a DSH process.",
-      "1 MB to macmini / 1.7 KB to IM2A sink writes were not re-verified by SHA.",
-      "DSH process still needs restart to load installed 3.8.3.",
-      "Tag workflow files remain at previous version pending a workflow-scoped credential."
+      "PlanB finalize remains requireHuman=true; operator second-stage approval not executed.",
+      "DSH process still needs restart on all four machines to load installed 3.8.3.",
+      "Tag workflow files remain at previous version pending a workflow-scoped credential.",
+      "UI rendering of 3.8.3 remains unverified while TOFUTURE DSH is unable to start."
     ]
   },
-  "notes": "Targeted suites are code-level evidence. The full declared suite ran 5045 tests / 1128 suites / 4998 pass / 11 fail / 36 skip with the default PATH; two failures were the stale tarball and the tool-surface pin, both fixed before the final pack. The other nine failures are PATH-only: re-running backup-access, backup-machine-key, backup-run, dsh-page-boot and m3-workflow with WindowsPowerShell and Git on PATH passed 92/92. No npm publish, git tag, GitHub Release or marketplace update was performed in the original run. Post-release addendum: npm 3.8.3, GitHub Release v3.8.3 and GitHub Packages 3.8.3 are published; the final full suite is 5053 / 1128 / 5017 pass / 0 fail / 36 skip."
+  "notes": "Targeted suites are code-level evidence. The full declared suite ran 5045 tests / 1128 suites / 4998 pass / 11 fail / 36 skip with the default PATH; two failures were the stale tarball and the tool-surface pin, both fixed before the final pack. The other nine failures are PATH-only: re-running backup-access, backup-machine-key, backup-run, dsh-page-boot and m3-workflow with WindowsPowerShell and Git on PATH passed 92/92. No npm publish, git tag, GitHub Release or marketplace update was performed in the original run. Post-release addendum: npm 3.8.3, GitHub Release v3.8.3 and GitHub Packages 3.8.3 are published; the final full suite is 5053 / 1128 / 5017 pass / 0 fail / 36 skip. 2026-11-30 evening addendum: PlanB reached 4/4 tallied with final_sha256 ee0bded5…; sync_state was replayed over real P2P to macmini/IM2A/HSD (3 secure channels, 7,897 bytes each); 1 MB was sent over real P2P to all three peers with 6 chunks, ACK and matching on-disk SHA256 732212c6…; Windows and macmini profiles are on 3.8.3. Remaining: PlanB finalize human approval, DSH restarts, IM2A/HSD profile upgrade, UI-level skill trigger, workflow-scope push."
 }

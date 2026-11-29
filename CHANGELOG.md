@@ -25,6 +25,30 @@ All notable changes to this project are documented here.
   `package.json`、`pnpm-lock.yaml`、`node_modules/@twinsearth/w2m-dsh-plugin/package.json` 均为 3.8.3，
   `Lockfile passes supply-chain policies`，`exit=0`。DSH 进程需重启后才会加载新版本。
 
+### 闭环补测（2026-11-30 晚）
+
+- **PlanB 4/4 tally**：`jr_618bdcf257ba1254da7ac951` 补齐 macmini 90、IM2A 88、HSD 86 三张 ballot，
+  加 ToFuture 92，共 4 张；`tally` 返回 `status=tallied`、winner `pr_84e4889905a18e79`、`sum=356`、
+  `average=89`、`final_sha256=ee0bded5de00282dbb89bfcdbf1268f9d920420147e34dc8fbc998171c00a2ae`。
+  `finalize` 仍受 `requireHuman:true` 约束，等待操作员二次审批。
+- **`sync_state` 真机重放**：TOFUTURE DSH 应用崩溃期间，用独立进程启动真实
+  `P2PWebRtcService` + `FleetJointP2PBus` + `FleetJointService`；先 `POST /v1/peer/announce`
+  发布 TOFUTURE `static_key`，三台对端各自 `ensure(TOFUTURE)`，再由 TOFUTURE
+  `publishRoundState({roundId})`。结果 `ok=true`、`sent=[macmini, IM2A, HSD]`、`failed=[]`；
+  三条通道 `secure`，每条 7,897 bytes、合计 23,691 bytes。三台远端 round 全部从 `scoring`
+  收敛为 `tallied`，`final_sha256` 与 initiator 一致。
+- **完整 P2P 1 MB**：TOFUTURE 通过 `TeamsDataPlane.sendArtifact()` 向 macmini / IM2A / HSD
+  各发送 1,048,576 bytes；三台均 `ok=true`、`chunks=6`、ACK `ok=true`，
+  统一 SHA256 `732212c6ec47e11dbb8caabe9a54110cf3297619010e5817ae3c7924a632bd6d`。
+  落盘文件 SHA 全部一致：
+  macmini `9ad39a05b0fb85748683b58d869b69b6.json`、
+  IM2A `eb04721804be1c578a5a545bea009fde.json`、
+  HSD `d0d98fac5d2b2bb62fb04c38b80aa838.json`。
+  三条通道均 `secure`，`path=relay`（WebRTC DataChannel 经 TURN relay；应用层 Relay 未承载数据）。
+- **macmini profile 3.8.3 实装**：`/Users/fang/.dsh/profiles/desktop` 的
+  `package.json`、`pnpm-lock.yaml`、`node_modules/@twinsearth/w2m-dsh-plugin/package.json`
+  均为 3.8.3；`minimumReleaseAgeExclude` 已追加 3.8.3。DSH 进程仍未重启，运行进程加载的是升级前代码。
+
 ### fix(fleet): 真机 D7–D11 修复与 3.8.3 重打（2026-11-29/30）
 
 - **D7 `show_me` 结构化差异**：`diffMarkdown` 不再把对象差异 `String()` 成 `[object Object]`，统一走
@@ -70,9 +94,10 @@ All notable changes to this project are documented here.
   pass 5017 / fail 0 / skipped 36**（16m48s）；其中 D12 新增 1 条窄 PATH 用例。`npm test` 仍会超过
   Windows 命令行长度限制，发布门禁必须走该脚本。`preflight` 结果见发布记录，71/21/116 的定向数字
   不能替代全仓结论。
-- **未证明项**：`sync_state` 的 P2P 广播仍依赖 DSH 进程内的共享 WebRTC pool；本轮 headless CLI
-  只完成状态落库与本地 closeout，未在 CLI 进程内重放 `sync_state` 帧。HSD 的 1 MB 未读取落盘文件；
-  PlanB 未凑齐第二票；`fire-and-forget` 的 `broadcast` 仍以 `consistent` 作为聚合口径，不构成多机一致证明。
+- **未证明项（已于 2026-11-30 晚补测关闭）**：当时 `sync_state` 仍依赖 DSH 进程内共享 WebRTC pool，
+  headless CLI 只完成状态落库与本地 closeout；HSD 的 1 MB 未读取落盘文件；PlanB 未凑齐第二票。
+  后续已用独立真实 P2P 进程完成 `sync_state` 三机重放、PlanB 4/4 tally 与三机 1 MB ACK + 落盘 SHA，
+  详见本节顶部“闭环补测（2026-11-30 晚）”。`broadcast` 的 `consistent` 仍不构成多机一致证明。
 
 ### feat(teams): 六个 SKILL.md 的协作技能层
 
