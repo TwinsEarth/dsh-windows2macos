@@ -5,7 +5,6 @@
   "git": {
     "branch": "release/v3.8.3",
     "baseline_head": "db92a03a8c8a3e38bfc3daf9d81f312af21cdf9",
-    "docs_head": "0d2a295fb2be1706785296ff123d707c94a872c1",
     "tag": "v3.8.3",
     "tag_commit": "aa353cfedce07069889b2ddf874804cde807d3f5"
   },
