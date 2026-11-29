@@ -119,6 +119,8 @@
       "average": 89,
       "final_sha256": "ee0bded5de00282dbb89bfcdbf1268f9d920420147e34dc8fbc998171c00a2ae",
       "finalize": "not_run_require_human",
+      "ballot_source": "local plugin service ballots injected through P2P BALLOT frames; not DSH UI sessions",
+      "d11_constraint": "live multi-machine contest still needs an active agent on each peer",
       "peer_rounds_converged": "macmini / IM2A / HSD all tallied with same final_sha256"
     },
     "sync_state": {
