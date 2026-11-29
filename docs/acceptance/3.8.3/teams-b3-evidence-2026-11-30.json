@@ -128,7 +128,7 @@
     }
   },
   "known_issues": [
-    "macmini 上报 3.8.2，未与 3.8.3 同版",
+    "macmini 磁盘 package.json 已 3.8.3，运行态上报 3.8.2 属未重载陈旧值",
     "relay 设备表含 zzprobe-* 历史残留",
     "broadcast 观察者集合是否只保留在线机待产品决策（Q8）",
     "两个 relay 任务终态未取回（缺 device token，按凭据不外传原则）"
