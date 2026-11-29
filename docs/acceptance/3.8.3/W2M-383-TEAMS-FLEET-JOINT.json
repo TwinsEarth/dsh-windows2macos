@@ -152,6 +152,8 @@
       "status": "closed",
       "participants": ["IM2A", "HSD"],
       "judge_machine_id": null,
+      "im2a_session_id": "session-c74c338c-f4aa-4051-9b0a-be5a7e14202e",
+      "hsd_session_id": "session-12ba6e67-b2b0-43d4-8f65-fde2a2aefa5e",
       "proposals": {
         "IM2A": "pr_2f3cf70d74cc581c",
         "HSD": "pr_d25af9a07e447f86"
