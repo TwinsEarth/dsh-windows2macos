@@ -102,4 +102,6 @@
 | FJ-98 | fleet-joint 回归 | `npm run test:fleet-joint` | 116 tests / 25 suites / 116 pass / 0 fail | PASS | 2026-11-30 |
 | FJ-99 | D12 窄 PATH 下的 PowerShell/DPAPI | 清空 System32 的 PATH + 真实 DPAPI | `resolvePowershell()` 返回绝对 System32 路径；32 字节 protect/unprotect 往返成功；sharing violation 与 8.3 用例不再 `ENOENT` | PASS | `test/backup-machine-key.test.mjs`、`backup-access`、`backup-run`、`entry-guard`、`dsh-page-boot` |
 | FJ-100 | D13 工具面审批降级边界 | `w2m_joint_round` schema + `tool-cards` exposure | schema 不含 `allow_agent_approval`；模型无法设置 allow-list/凭据；digest 固定为 `331622ee…` | PASS | `test/tool-cards.test.mjs`、`test/tools-surface.test.mjs` |
+| FJ-101 | 3.8.3 三方发布 | npm canonical、GitHub Release、GitHub Packages | npm `latest=3.8.3` 且 tarball SHA256 与本地一致；Release `v3.8.3` 含 tgz + SHA256SUMS；Packages run `46297036644` 成功 | PASS | `https://github.com/TwinsEarth/dsh-windows2macos/releases/tag/v3.8.3`；`npm view @twinsearth/w2m-dsh-plugin@3.8.3` |
+| FJ-102 | profile pnpm 实装 3.8.3 | `pnpm add @twinsearth/w2m-dsh-plugin@3.8.3`（pnpm 11.28.5） | `Lockfile passes supply-chain policies`、`exit=0`；package/lock/node_modules 均为 3.8.3 | PASS | `C:\Users\fangw\.dsh\profiles\desktop`；`EBADF` 未触发，DSH 需重启加载 |
 
