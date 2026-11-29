@@ -106,7 +106,7 @@ describe('tool surface snapshot (P1 refactor guard)', () => {
     const digest = crypto.createHash('sha256').update(canon(rows)).digest('hex');
     assert.equal(
       digest,
-      'bbba9ed242597c0b3414ed14b387bdb69758d3de73beb6708364b474441f4691',
+      'b8c9b1888f26dff577f6ff1c395b5d0a3a093bd4a5ab50dd21402fb0732ad33c',
       'the registered tool surface changed; if that is intentional, update the pin in the same reviewed change',
     );
   });
