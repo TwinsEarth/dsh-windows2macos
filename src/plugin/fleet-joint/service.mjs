@@ -1049,6 +1049,10 @@ export class FleetJointService {
       excluded: excluded.length,
       complete: resultComplete,
     });
+    // Entering `verifying` is a participant-visible transition; push it once so a participant's
+    // `status` does not keep showing `running` until the initiator closes the round.
+    if (round.status !== ROUND_STATUS.VERIFYING && savedRound.status === ROUND_STATUS.VERIFYING)
+      void this.broadcastRoundState(savedRound);
     return {
       ok: true,
       round: publicRound(savedRound),
@@ -2500,6 +2504,10 @@ export class FleetJointService {
     this.audit('closeout.recorded', recorded.round, {
       release_ready: recorded.closeout.checks.release === true,
     });
+    // `closed` is a participant-visible state. Only `markDispatched` (running) and `tally`
+    // (tallied) pushed state before, so a participant stayed on `tallied` forever after the
+    // initiator closed the round. Push the closed snapshot the same fire-and-forget way.
+    void this.broadcastRoundState(recorded.round);
     const memoryWrites = [];
     for (const rule of recorded.closeout.rules)
       memoryWrites.push(
