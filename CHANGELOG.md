@@ -31,6 +31,8 @@ All notable changes to this project are documented here.
   加 ToFuture 92，共 4 张；`tally` 返回 `status=tallied`、winner `pr_84e4889905a18e79`、`sum=356`、
   `average=89`、`final_sha256=ee0bded5de00282dbb89bfcdbf1268f9d920420147e34dc8fbc998171c00a2ae`。
   `finalize` 仍受 `requireHuman:true` 约束，等待操作员二次审批。
+  三张远端 ballot 由各机本地插件服务生成后经 P2P `BALLOT` 帧入口注入，**不是 DSH UI 会话**；
+  D11 的“对端需活跃 agent”仍是产品约束。
 - **`sync_state` 真机重放**：TOFUTURE DSH 应用崩溃期间，用独立进程启动真实
   `P2PWebRtcService` + `FleetJointP2PBus` + `FleetJointService`；先 `POST /v1/peer/announce`
   发布 TOFUTURE `static_key`，三台对端各自 `ensure(TOFUTURE)`，再由 TOFUTURE
