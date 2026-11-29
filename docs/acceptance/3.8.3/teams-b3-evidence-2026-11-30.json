@@ -10,8 +10,19 @@
       "title": "联合舰队",
       "window_title": "联合舰队 — DeepSeek Harness",
       "origin": "本次任务在 IM2A 新建，原自动标题「调用 w2m_joint_round 查询状态」，随后重命名",
+      "transcript": "C:\\Users\\Administrator\\.dsh\\sessions\\--D-DS--\\session-c74c338c-f4aa-4051-9b0a-be5a7e14202e\\session.v4.jsonl.zstd",
+      "created_at": "2026-11-30T04:23:08+08:00",
+      "last_write_at": "2026-11-30T06:43:18+08:00",
+      "bytes": 206486,
       "sessions_visible": ["DS", "1+1", "联合舰队"],
       "user_session_untouched": "session-014c9294-30b7-426d-b1c9-d81257c90c7f"
+    },
+    "user_session_1plus1": {
+      "session_id": "session-014c9294-30b7-426d-b1c9-d81257c90c7f",
+      "created_at": "2026-11-10T19:57:21+08:00",
+      "last_write_at": "2026-11-30T06:10:50+08:00",
+      "bytes": 364340,
+      "note": "06:10:50 为规则前一次性误投；此后零写入，未改名、未清理"
     },
     "hsd": {
       "dedicated_session_id": "session-12ba6e67-b2b0-43d4-8f65-fde2a2aefa5e",
