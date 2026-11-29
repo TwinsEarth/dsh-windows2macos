@@ -50,5 +50,62 @@
       "Desktop DSH remains 3.7.7 and 3.8.3 is not installed on the four machines; real UI and four-machine PlanA/PlanB remain unverified."
     ]
   },
-  "notes": "Targeted suites are code-level evidence. The full declared suite ran 5045 tests / 1128 suites / 4998 pass / 11 fail / 36 skip with the default PATH; two failures were the stale tarball and the tool-surface pin, both fixed before the final pack. The other nine failures are PATH-only: re-running backup-access, backup-machine-key, backup-run, dsh-page-boot and m3-workflow with WindowsPowerShell and Git on PATH passed 92/92. No npm publish, git tag, GitHub Release or marketplace update was performed."
+  "post_release": {
+    "recorded_at": "2026-11-30T02:55:00+08:00",
+    "git": {
+      "tag": "v3.8.3",
+      "tag_commit": "aa353cfedce07069889b2ddf874804cde807d3f5",
+      "branch": "release/v3.8.3",
+      "remote": "TwinsEarth/dsh-windows2macos",
+      "workflow_files_preserved": "Tag keeps previous .github/workflows because the release token lacked workflow scope; npm package excludes .github and matches 8bd17f8 pack bytes."
+    },
+    "npm": {
+      "registry": "https://registry.npmjs.org/",
+      "version": "3.8.3",
+      "latest": true,
+      "tarball_sha256": "5f3bc2c23b3ff52daae58752b711b29145d17888b39056c5093e869af5d71eaa",
+      "bytes": 3329978,
+      "files": 716
+    },
+    "github_release": {
+      "url": "https://github.com/TwinsEarth/dsh-windows2macos/releases/tag/v3.8.3",
+      "assets": [
+        "twinsearth-w2m-dsh-plugin-3.8.3.tgz",
+        "SHA256SUMS"
+      ],
+      "asset_digest": "sha256:5f3bc2c23b3ff52daae58752b711b29145d17888b39056c5093e869af5d71eaa"
+    },
+    "github_packages": {
+      "workflow_run_id": 46297036644,
+      "conclusion": "success",
+      "version": "3.8.3"
+    },
+    "full_suite": {
+      "command": "node scripts/run-declared-tests.mjs",
+      "tests": 5053,
+      "suites": 1128,
+      "pass": 5017,
+      "fail": 0,
+      "skipped": 36,
+      "duration_seconds": 1008,
+      "preflight": "16 pass / 0 fail / 1 accepted unverifiable"
+    },
+    "profile_install": {
+      "path": "C:\\Users\\fangw\\.dsh\\profiles\\desktop",
+      "package_json": "3.8.3",
+      "pnpm_lock": "3.8.3",
+      "node_modules": "3.8.3",
+      "pnpm": "11.28.5",
+      "supply_chain_policy": "Lockfile passes supply-chain policies",
+      "exit": 0
+    },
+    "known_remaining": [
+      "PlanB round jr_618bdcf257ba1254da7ac951 remains scoring with 1 ballot; quorum_required=2.",
+      "sync_state P2P frames were not replayed in a DSH process.",
+      "1 MB to macmini / 1.7 KB to IM2A sink writes were not re-verified by SHA.",
+      "DSH process still needs restart to load installed 3.8.3.",
+      "Tag workflow files remain at previous version pending a workflow-scoped credential."
+    ]
+  },
+  "notes": "Targeted suites are code-level evidence. The full declared suite ran 5045 tests / 1128 suites / 4998 pass / 11 fail / 36 skip with the default PATH; two failures were the stale tarball and the tool-surface pin, both fixed before the final pack. The other nine failures are PATH-only: re-running backup-access, backup-machine-key, backup-run, dsh-page-boot and m3-workflow with WindowsPowerShell and Git on PATH passed 92/92. No npm publish, git tag, GitHub Release or marketplace update was performed in the original run. Post-release addendum: npm 3.8.3, GitHub Release v3.8.3 and GitHub Packages 3.8.3 are published; the final full suite is 5053 / 1128 / 5017 pass / 0 fail / 36 skip."
 }

@@ -158,9 +158,9 @@
 
 3.8.3 的定向回归：fleet-joint 全组 + P-1 + task-tier + scoring-sheet + anchor + artifact + policy + tools-surface = **85/85**；`tools.test` **142/143**（唯一 `spawn git ENOENT`）；`relay.test` 沿用 197/197。D7–D13 定向五文件 **71/71**（D12/D13 另计 53/53 组合复跑）；CLI 审批 **21/21**；`npm run test:fleet-joint` **116/116**。3.8.3 包在本轮修复后重打，bytes/sha256 见 `dist/twinsearth-w2m-dsh-plugin-3.8.3.tgz.sha256`。
 
-## 10. 3.8.3 整体闭环状态：部分闭环，发布待执行
+## 10. 3.8.3 整体闭环状态：发布完成，生产全闭环仍部分
 
-**结论：3.8.3 的单机代码、契约测试、D7–D13 修复和可安装包已就绪；PlanA 真机执行已闭环；PlanB、1 MB sink 落盘、sync_state、桌面 UI、重派 generation 与全量测试仍未闭环。下列各项不能记“生产全闭环”。**
+**结论：3.8.3 的单机代码、契约测试、D7–D13 修复、可安装包、npm / GitHub Release / GitHub Packages 三方发布均已完成；PlanA 真机执行已闭环；PlanB、1 MB sink 落盘、sync_state、桌面 UI 点击与重派 generation 仍未闭环。下列各项不能记“生产全闭环”。**
 
 | # | 项目 | 现场证据 | 判定 |
 | --- | --- | --- | --- |
@@ -168,13 +168,14 @@
 | 2 | 四机实网 PlanB | round `jr_618bdcf257ba1254da7ac951` 停在 scoring；1 提案 / 1 票 < quorum 2；tally/finalize 被正确拒绝 | **PARTIAL**：缺第二台活跃 agent 投票 |
 | 3 | `sync_state` P2P 广播 | 共享 WebRTC pool 只存在于 DSH 进程；headless CLI 无 bus | **PARTIAL**：状态已落库/closeout，帧未重放 |
 | 4 | artifact sink 与 1 MB | 四机均配置目录 sink；安装版可加载 `sink.kind=dir`；1 MB → macmini、1.7 KB → IM2A 未复测落盘 SHA | **PASS（配置）/ 未证明（落盘）** |
-| 5 | 桌面 UI 真实点击 | 桌面 DSH 仍为 3.7.7；3.8.3 未安装；无真实截图/点击记录 | **BLOCKED** |
+| 5 | 桌面 UI 真实点击 | desktop profile 已实装 3.8.3（package/lock/node_modules 均 3.8.3）；DSH 进程仍为旧版，未重启；无真实截图/点击记录 | **PARTIAL**：安装完成，进程与 UI 未复证 |
 | 6 | 1 小时弃权重派 | 协议生成 `abandoned + reassignment`，但 `requires_operator_approval:true`，仅建议 | **BLOCKED**：无新 generation/lease/attempt |
 | 7 | Git merge 回归 | `spawnSync git ENOENT`；`joint-merge-engine` 等用例失败 | **BLOCKED（环境）** |
-| 8 | Windows 全量 `npm test` | 已启动全量并写 `full-test-3.8.3.log`；结果以该日志尾部为准 | **PENDING**：定向 116/116 不能替代全仓 |
-| 9 | pnpm 11.28.5 policy | 已把 3.8.3 加入 profile `minimumReleaseAgeExclude`；profile 实装与 add/remove 未复测 | **PARTIAL** |
+| 8 | Windows 全量 `npm test` | `full-test-3.8.3-git2.log`：5053 tests / 1128 suites / pass 5017 / fail 0 / skipped 36；`node scripts/run-declared-tests.mjs` 16m48s | **PASS** |
+| 9 | pnpm 11.28.5 policy | 3.8.3 已在 `minimumReleaseAgeExclude`；profile 实装 `pnpm add ...@3.8.3` 输出 `Lockfile passes supply-chain policies`、`exit=0`；package/lock/node_modules 均 3.8.3 | **PASS**（`EBADF` 未复现但未关闭） |
+| 10 | 三方发布 | npm `latest=3.8.3` 且 tarball SHA256 与本地一致；GitHub Release `v3.8.3` 含 tgz + SHA256SUMS；Packages run `46297036644` 成功 | **PASS**（tag `.github/workflows` 因 token scope 保留上一版） |
 
-**复盘口径**：3.8.3 可以交付“可安装包 + D7–D13 修复 + PlanA 真机执行闭环 + PlanB 缺票可见”；不能交付“四机生产全闭环”。PlanB 第二票、sync_state 帧、1 MB 落盘、桌面点击、重派 generation、全量测试与发布动作仍需逐项补证。
+**复盘口径**：3.8.3 可以交付“可安装包 + D7–D13 修复 + PlanA 真机执行闭环 + PlanB 缺票可见 + 三方发布 + profile 实装”；不能交付“四机生产全闭环”。PlanB 第二票、sync_state 帧、1 MB 落盘、DSH 重启后的桌面点击、重派 generation、工作流补推与 `EBADF` 仍需逐项补证。
 
 ## 11. D7–D13 现场记录（2026-11-30）
 

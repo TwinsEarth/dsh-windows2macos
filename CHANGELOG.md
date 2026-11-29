@@ -9,6 +9,22 @@ All notable changes to this project are documented here.
 > 本节记录 3.8.3 的代码与验证事实；发布状态与三方 registry 结果以 GitHub Release `v3.8.3`、
 > `npm view @twinsearth/w2m-dsh-plugin@3.8.3` 和 `dist/*.sha256` 为准。
 
+### 发布结果（2026-11-30）
+
+- **npm**：`@twinsearth/w2m-dsh-plugin@3.8.3` 已发布到 `registry.npmjs.org`，`latest=3.8.3`；
+  从 npm 下载的 tarball SHA256 为 `5f3bc2c23b3ff52daae58752b711b29145d17888b39056c5093e869af5d71eaa`，
+  与本地 `dist/twinsearth-w2m-dsh-plugin-3.8.3.tgz`（3,329,978 bytes / 716 files）一致。
+- **GitHub Release**：`https://github.com/TwinsEarth/dsh-windows2macos/releases/tag/v3.8.3` 已发布，
+  资产为 `twinsearth-w2m-dsh-plugin-3.8.3.tgz`（GitHub digest 同上）与 `SHA256SUMS`。
+- **GitHub Packages**：Release published 触发的 `Packages` workflow run `46297036644` 成功，
+  版本已镜像到 `npm.pkg.github.com`。
+- **Git**：`release/v3.8.3` 与 annotated tag `v3.8.3` 已推送到 `TwinsEarth/dsh-windows2macos`；
+  tag 指向 `aa353cf`。发布 token 缺少 `workflow` scope，tag 的 `.github/workflows` 保留上一版；
+  npm 包不含 `.github`，包内字节与 `8bd17f8` 源码树打包结果一致，工作流改动仍保留在本地 `8bd17f8`。
+- **profile 实装**：`C:\Users\fangw\.dsh\profiles\desktop` 已用 pnpm 11.28.5 安装 3.8.3；
+  `package.json`、`pnpm-lock.yaml`、`node_modules/@twinsearth/w2m-dsh-plugin/package.json` 均为 3.8.3，
+  `Lockfile passes supply-chain policies`，`exit=0`。DSH 进程需重启后才会加载新版本。
+
 ### fix(fleet): 真机 D7–D11 修复与 3.8.3 重打（2026-11-29/30）
 
 - **D7 `show_me` 结构化差异**：`diffMarkdown` 不再把对象差异 `String()` 成 `[object Object]`，统一走

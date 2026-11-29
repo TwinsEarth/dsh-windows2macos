@@ -71,35 +71,53 @@
   `pnpm add @twinsearth/w2m-dsh-plugin@3.8.2 --lockfile-only`，输出
   `Lockfile passes supply-chain policies`，`exit=0`，`pnpm-lock.yaml` 哈希不变；
   resolved 159 packages。此前 `ERR_PNPM_RESOLUTION_POLICY_VIOLATIONS_UNHANDLED` 不再出现。
-  3.8.2 与 3.8.3 都已在排除列表内，后者在发布后可直接实装。
+- **3.8.3 实装（2026-11-30）**：npm 发布后在同一 profile 执行
+  `pnpm add @twinsearth/w2m-dsh-plugin@3.8.3`，输出
+  `Lockfile passes supply-chain policies`、`+ @twinsearth/w2m-dsh-plugin 3.8.3`，`exit=0`；
+  `package.json`、`pnpm-lock.yaml` 与 `node_modules/@twinsearth/w2m-dsh-plugin/package.json` 均为 3.8.3。
+  `minimumReleaseAge` 未再阻断，`ERR_PNPM_RESOLUTION_POLICY_VIOLATIONS_UNHANDLED` 未复现。
 - **仍未处理**：`EBADF ... symlink '.dsh/profiles/desktop' -> pnpm/store/v11/projects/...`
-  是本机符号链接权限故障，与 policy violation 不是同一条；本轮 lockfile-only 路径未触发，实装 3.8.3 时
-  若出现按独立故障处理。
+  是本机符号链接权限故障，与 policy violation 不是同一条；本轮实装 3.8.3 未触发，仍按独立故障保留。
+  已安装文件需重启 DSH 才会被进程加载。
 
-## 六、发布口径
+## 六、发布口径与 3.8.3 发布结果
 
 - 当前版本：**3.8.3**；`package.json`、`plugin.json`、`.claude-plugin/plugin.json`、
   `.claude-plugin/marketplace.json`、`codex/mcp-servers.toml` 一致。
 - 发布包由 `node scripts/pack.mjs --out dist` 生成；文件数、bytes 与 SHA256 以
   `dist/twinsearth-w2m-dsh-plugin-3.8.3.tgz.sha256` 和 `dist/SHA256SUMS` 为准（这两个文件不写回
   包内文档，避免自引用导致哈希漂移）。旧包 `f2315acd…` 不含 D7–D13，已作废。
-- npm 公共 registry **canonical**（`registry.npmjs.org`）已有 `3.8.2`，`latest=3.8.2`；
-  `registry.npmmirror.com` 只同步到 `3.8.1`，本轮 `npm view` 的 E404 是镜像滞后，不是 npm 缺失。
-  GitHub Release `v3.8.2` 存在（2026-11-29 13:09Z）；本地 tags 原本只到 3.7.7，已 fetch `v3.8.2`。
+- **npm**：`@twinsearth/w2m-dsh-plugin@3.8.3` 已发布到 `registry.npmjs.org`，`latest=3.8.3`；
+  从 npm 下载的 tarball SHA256 与本地 `dist/twinsearth-w2m-dsh-plugin-3.8.3.tgz` 一致
+  （`5f3bc2c23b3ff52daae58752b711b29145d17888b39056c5093e869af5d71eaa`，3,329,978 bytes）。
+- **GitHub Release**：`https://github.com/TwinsEarth/dsh-windows2macos/releases/tag/v3.8.3` 已发布，
+  资产为 `twinsearth-w2m-dsh-plugin-3.8.3.tgz`（GitHub digest 同为 `5f3bc2c2…`）与 `SHA256SUMS`。
+- **GitHub Packages**：Release published 触发的 `Packages` workflow run `46297036644` 成功，
+  `@twinsearth/w2m-dsh-plugin@3.8.3` 已镜像到 `npm.pkg.github.com`。
+- **Git 状态**：`release/v3.8.3` 与 tag `v3.8.3` 已推送到 `TwinsEarth/dsh-windows2macos`；
+  tag 指向 `aa353cf`。因发布 token 缺少 `workflow` scope，tag 的 `.github/workflows` 保留上一版；
+  npm 包不包含 `.github`，包内字节与 `8bd17f8` 源码树打包结果一致，工作流改动仍保留在本地 `8bd17f8`。
 - “三方发布”按 `docs/RELEASE-STABLE.md` 与 `.github/workflows/release.yml` 执行：npm、GitHub Release、
-  GitHub Packages（tag `v*`、Stable environment）。账号/token 已核验：npm `twinsearth`、GitHub
-  `TwinsEarth` 且仓库 `permissions.push=true`；发布动作需用户明确要求，本轮已明确。
+  GitHub Packages。账号/token 已核验：npm `twinsearth`、GitHub `TwinsEarth` 且仓库
+  `permissions.push=true`。
 
 ## 七、整体闭环状态
 
-**3.8.3 代码与定向回归已就绪，发布包由 pack 脚本重建（文件数/bytes/SHA256 见 `dist/*.sha256`），整体仍部分闭环。**
+**3.8.3 已完成代码修复、全量回归、preflight、npm / GitHub Release / GitHub Packages 三方发布，并在 desktop profile 实装；PlanB、sink 落盘与 DSH 进程内 sync_state 仍未闭环。**
+
+已闭环：
+
+1. D7–D13 代码与定向回归（五文件 71/71、CLI 21/21、fleet-joint 116/116）。
+2. 全量 `5053 tests / 1128 suites / pass 5017 / fail 0 / skipped 36`；preflight 16 pass / 0 fail / 1 accepted。
+3. PlanA 真机 `planned → running → verifying → closed`，四机 `node --version` 全部 exit 0。
+4. 3.8.3 三方发布与 profile 实装（`package.json` / lock / node_modules 均 3.8.3）。
 
 仍阻塞：
 
 1. `sync_state` 未在 headless CLI 重放，P2P 三机接收端状态未复证。
 2. PlanB 只有 1 票，`quorum_required=2`，未 tally/finalize。
 3. 1 MB → macmini / 1.7 KB → IM2A 未复测落盘与 SHA。
-4. 3.8.3 发布后还需在 profile 实装并重启 DSH；pnpm policy 已在 lockfile-only 路径通过，`EBADF` 未复现但未关闭。
-5. 桌面 UI 仍未安装 3.8.3，无真实点击证据。
-6. 1 小时弃权重派仍只到建议，未生成新 generation。
-7. 全量回归与 preflight 的最终结果以发布记录为准；定向 71/21/116 不能替代全仓结论。
+4. DSH 进程仍加载 3.8.2，需重启后才会加载已安装的 3.8.3；桌面 UI 无真实点击证据。
+5. 1 小时弃权重派仍只到建议，未生成新 generation。
+6. `EBADF` symlink 故障未复现但未关闭。
+7. tag 的 `.github/workflows` 未更新（发布 token 无 `workflow` scope），需后续用具备该权限的凭据补推。
