@@ -193,6 +193,9 @@
 - **传输路径**：三条通道 `path=relay` 指 WebRTC DataChannel 经 TURN relay；应用层 W2M Relay
   `/v1/task` 未承载 artifact 数据。`relay_used=false` 的旧口径应改为“应用层 Relay 未承载”，
   不能表述为“完全不经过任何 relay”。
+- **证据边界**：PlanB 三张远端 ballot 由各机本地插件服务生成后经 P2P `BALLOT` 帧入口注入，
+  不是 DSH UI 会话；D11 的“对端需活跃 agent”仍是产品约束。PlanA 使用 Agent 签名审批，
+  人类 TTY 路径未单独重放。`sync_state` 为独立进程真实 P2P 重放，DSH 进程内仍待重启后复证。
 
 ## 11. D7–D13 现场记录（2026-11-30）
 

@@ -17,7 +17,9 @@
     "all_exit_zero": true,
     "round_status": "closed",
     "aggregate": "divergent",
-    "reason": "no base_commit; different Node major versions"
+    "reason": "no base_commit; different Node major versions",
+    "approval_method": "agent",
+    "human_tty_replayed": false
   },
   "plan_b": {
     "round_id": "jr_618bdcf257ba1254da7ac951",
@@ -32,6 +34,8 @@
     "final_sha256": "ee0bded5de00282dbb89bfcdbf1268f9d920420147e34dc8fbc998171c00a2ae",
     "tallied_at": 1795979666877,
     "finalize": "not_run_require_human",
+    "ballot_source": "local plugin service generated ballots injected through P2P BALLOT frames; not DSH UI sessions",
+    "d11_constraint": "live multi-machine contest still needs an active agent on each peer",
     "peer_rounds": {
       "macmini": {"status": "tallied", "ballots": 4, "final_sha256_match": true},
       "IM2A": {"status": "tallied", "ballots": 4, "final_sha256_match": true},
