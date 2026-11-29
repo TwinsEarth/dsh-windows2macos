@@ -145,7 +145,40 @@
       "final_approval_sha256": "e651045187a0ae41ca088a93f01287f53ddc382999a15e7a529fd05a3f095f76",
       "dispatch_task_id": "01M8MGPVH3BG6MY9GYZE2TZKNZ",
       "aggregate": "consistent",
-      "conclusion": "2-person PlanB cannot reach quorum=2; production rounds need at least 3 participants"
+      "conclusion": "jr_698 used judge=HSD, so only the judge ballot was final and the round was partial; this was a judge-topology limit, not proof that a 2-person round can never reach quorum. jr_79ad used judge=null with IM2A+HSD and reached 2/2 non-partial final ballots from two real DSH sessions."
+    },
+    "planb_real_quorum": {
+      "round_id": "jr_79ad6a4b857377f47f5e35de",
+      "status": "closed",
+      "participants": ["IM2A", "HSD"],
+      "judge_machine_id": null,
+      "proposals": {
+        "IM2A": "pr_2f3cf70d74cc581c",
+        "HSD": "pr_d25af9a07e447f86"
+      },
+      "ballots": 2,
+      "required_ballots": 2,
+      "partial": false,
+      "missing_machine_ids": [],
+      "final_ballot_machine_ids": ["f4ac44d1-ca9f-4ce9-b714-048842804740", "1d1c0cd2-0268-456d-8ef1-be7116713e8b"],
+      "ballot_scores": {
+        "HSD": {"pr_2f3cf70d74cc581c": 91, "pr_d25af9a07e447f86": 86},
+        "IM2A": {"pr_2f3cf70d74cc581c": 90, "pr_d25af9a07e447f86": 88}
+      },
+      "winner_proposal_id": "pr_2f3cf70d74cc581c",
+      "winner_machine_id": "1d1c0cd2-0268-456d-8ef1-be7116713e8b",
+      "sum": 181,
+      "average": 90.5,
+      "final_sha256": "2fb3ecd78405fa3b74c11044d5378c044a0b1f2f0ac59763ad45f505ae9f7205",
+      "final_plan_sha256": "543610afb3a028c77e0b6340e81688a2acc7d5f15a03737600018c2ea7a21924",
+      "final_approval_sha256": "0ae3004d7831150861945ed6ca356981c1ba69115aa39af4f1c432d9c04fac2c",
+      "dispatch_task_id": "01M8MKBRJRSRCYF1DHKENA9QQY",
+      "execution_machine": "IM2A",
+      "execution_exit_code": 0,
+      "execution_stdout_sha256": "44ce64f1806e1aa8fa0bdd85b10e0413acd78557c88a8d52e94a0eb70f40b7ee",
+      "aggregate": "consistent",
+      "ballot_source": "two real DSH UI sessions, each proposed and scored; judge=null made both ballots final",
+      "hsd_round_state": "tallied (peer closeout not yet pushed)"
     },
     "sync_state": {
       "ok": true,
@@ -185,8 +218,9 @@
       "IM2A and HSD profiles remain on 3.8.2; IM2A pnpm add reproduces EBADF symlink to .dsh/profiles/desktop and was rolled back.",
       "Tag workflow files remain at previous version pending a workflow-scoped credential.",
       "UI rendering of 3.8.3 remains unverified while TOFUTURE DSH is unable to start.",
-      "Closed state of jr_698 is on the initiator only; HSD may keep a scoring copy until the next process-level sync_state replay."
+      "Closed state of jr_79ad is authoritative on initiator IM2A; HSD keeps a tallied copy until the next process-level publishRoundState/sync_state replay.",
+      "The two jr_79ad final ballots came from real DSH UI sessions; jr_618's plugin-service ballots are not session votes."
     ]
   },
-  "notes": "Targeted suites are code-level evidence. The full declared suite ran 5045 tests / 1128 suites / 4998 pass / 11 fail / 36 skip with the default PATH; two failures were the stale tarball and the tool-surface pin, both fixed before the final pack. The other nine failures are PATH-only: re-running backup-access, backup-machine-key, backup-run, dsh-page-boot and m3-workflow with WindowsPowerShell and Git on PATH passed 92/92. No npm publish, git tag, GitHub Release or marketplace update was performed in the original run. Post-release addendum: npm 3.8.3, GitHub Release v3.8.3 and GitHub Packages 3.8.3 are published; the final full suite is 5053 / 1128 / 5017 pass / 0 fail / 36 skip. 2026-11-30 evening addendum: PlanB reached 4/4 tallied with final_sha256 ee0bded5…; sync_state was replayed over real P2P to macmini/IM2A/HSD (3 secure channels, 7,897 bytes each); 1 MB was sent over real P2P to all three peers with 6 chunks, ACK and matching on-disk SHA256 732212c6…; Windows and macmini profiles are on 3.8.3. 2026-11-30 late addendum: PlanB jr_618 was finalized (plan 57cfc69f…), approved at final stage (4897d7a1…), dispatched as relay task 01M8MGFZ7KB4M2B73BYXPQS6HD to IM2A, executed node --version (exit 0, aggregate consistent) and closed out. Real DSH sessions participated in PlanB: IM2A session-c74c338c… opened jr_69809e0f… and proposed pr_ccbbef15…; HSD scored it 90 (judge=true); that round was partial-tallied, dispatched as 01M8MGPVH3BG6MY9GYZE2TZKNZ to IM2A, executed and closed. Remaining: DSH restarts, IM2A/HSD profile upgrade (EBADF), UI-level skill trigger, workflow-scope push, and observer convergence of the closed state."
+  "notes": "Targeted suites are code-level evidence. The full declared suite ran 5045 tests / 1128 suites / 4998 pass / 11 fail / 36 skip with the default PATH; two failures were the stale tarball and the tool-surface pin, both fixed before the final pack. The other nine failures are PATH-only: re-running backup-access, backup-machine-key, backup-run, dsh-page-boot and m3-workflow with WindowsPowerShell and Git on PATH passed 92/92. No npm publish, git tag, GitHub Release or marketplace update was performed in the original run. Post-release addendum: npm 3.8.3, GitHub Release v3.8.3 and GitHub Packages 3.8.3 are published; the final full suite is 5053 / 1128 / 5017 pass / 0 fail / 36 skip. 2026-11-30 evening addendum: PlanB reached 4/4 tallied with final_sha256 ee0bded5…; sync_state was replayed over real P2P to macmini/IM2A/HSD (3 secure channels, 7,897 bytes each); 1 MB was sent over real P2P to all three peers with 6 chunks, ACK and matching on-disk SHA256 732212c6…; Windows and macmini profiles are on 3.8.3. 2026-11-30 late addendum: PlanB jr_618 was finalized (plan 57cfc69f…), approved at final stage (4897d7a1…), dispatched as relay task 01M8MGFZ7KB4M2B73BYXPQS6HD to IM2A, executed node --version (exit 0, aggregate consistent) and closed out. Real DSH sessions participated in PlanB: IM2A session-c74c338c… opened jr_69809e0f… and proposed pr_ccbbef15…; HSD scored it 90 (judge=true); that round was partial-tallied, dispatched as 01M8MGPVH3BG6MY9GYZE2TZKNZ to IM2A, executed and closed. 2026-11-30 final addendum: jr_79ad6a4b857377f47f5e35de used judge=null with IM2A+HSD; both real DSH sessions proposed and scored, tally returned ballots=2/required=2/partial=false with final_sha256 2fb3ecd7…; final plan 543610af… was approved at final stage (0ae3004d…), dispatched as 01M8MKBRJRSRCYF1DHKENA9QQY to IM2A, executed node --version (exit 0, 10 bytes, aggregate consistent) and closed out. This corrects the earlier '2-person PlanB cannot reach quorum' statement: with judge non-null only the judge ballot is final; with judge=null both participant ballots are final. Remaining: DSH restarts, IM2A/HSD profile upgrade (EBADF), UI-level skill trigger, workflow-scope push, and propagation of the closed state to HSD."
 }

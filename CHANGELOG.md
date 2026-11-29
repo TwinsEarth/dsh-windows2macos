@@ -30,7 +30,8 @@ All notable changes to this project are documented here.
 - **PlanB 4/4 tally**：`jr_618bdcf257ba1254da7ac951` 补齐 macmini 90、IM2A 88、HSD 86 三张 ballot，
   加 ToFuture 92，共 4 张；`tally` 返回 `status=tallied`、winner `pr_84e4889905a18e79`、`sum=356`、
   `average=89`、`final_sha256=ee0bded5de00282dbb89bfcdbf1268f9d920420147e34dc8fbc998171c00a2ae`。
-  `finalize` 仍受 `requireHuman:true` 约束，等待操作员二次审批。
+  `finalize` 仍受 `requireHuman:true` 约束；随后在“PlanB 闭环与真实 DSH 会话复证”一节以 final 阶段
+  Agent 签名审批完成闭环。
   三张远端 ballot 由各机本地插件服务生成后经 P2P `BALLOT` 帧入口注入，**不是 DSH UI 会话**；
   D11 的“对端需活跃 agent”仍是产品约束。
 - **`sync_state` 真机重放**：TOFUTURE DSH 应用崩溃期间，用独立进程启动真实
@@ -62,9 +63,17 @@ All notable changes to this project are documented here.
   后 round 进入 `verifying`，`closeout` 后 `status=closed`。
 - **真实 DSH 会话**：IM2A 会话 `session-c74c338c-f4aa-4051-9b0a-be5a7e14202e` 打开 round
   `jr_69809e0f682abe7d9c2b376b` 并 propose `pr_ccbbef152e55bb14`；HSD 会话 score 90（`judge=true`）。
-  2 人 round 只能 1 票，使用 `allow_partial=true` 完成 tally；final plan `66ffade1…`、
+  2 人 round 在 judge=HSD 时只能 1 张 final ballot，使用 `allow_partial=true` 完成 tally；final plan `66ffade1…`、
   Agent 审批 `e6510451…`、relay 任务 `01M8MGPVH3BG6MY9GYZE2TZKNZ` 在 IM2A exit 0，
-  round 已 `closed`。结论：生产 PlanB 至少 3 台参与者才能满足默认 `quorum=2`。
+  round 已 `closed`。这不是“2 人 PlanB 永远不够 quorum”，而是 judge 非 null 时 required 只等于裁判本身。
+- **真实会话 2/2 足票（`jr_79ad`）**：IM2A+HSD 两个真实 DSH 会话在 judge=null 下各 propose、各 score：
+  `pr_2f3cf70d74cc581c`（IM2A）与 `pr_d25af9a07e447f86`（HSD）；HSD 投 `{A:91,B:86}`，IM2A 投 `{A:90,B:88}`。
+  `tally` 返回 `ballots=2`、`required_ballots=2`、`partial=false`、`missing=[]`、
+  `final_sha256=2fb3ecd78405fa3b74c11044d5378c044a0b1f2f0ac59763ad45f505ae9f7205`。
+  final plan `543610afb3a028c77e0b6340e81688a2acc7d5f15a03737600018c2ea7a21924`，
+  final 阶段 Agent 审批 `0ae3004d7831150861945ed6ca356981c1ba69115aa39af4f1c432d9c04fac2c`，
+  relay 任务 `01M8MKBRJRSRCYF1DHKENA9QQY` 在 IM2A 执行 `node --version`（exit 0、10 bytes、
+  SHA `44ce64f1…`、`aggregate=consistent`），round 已 `closed`。
 - **PNPM/EBADF 边界**：IM2A 安装 3.8.3 时复现
   `EBADF … symlink '.dsh/profiles/desktop' -> pnpm/store/v11/projects/…`，安装未完成，
   `pnpm-workspace.yaml` 已回滚，IM2A 仍为 3.8.2；该故障与 pnpm policy 无关。

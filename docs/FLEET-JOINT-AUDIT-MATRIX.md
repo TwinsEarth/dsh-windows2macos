@@ -160,12 +160,13 @@
 
 ## 10. 3.8.3 整体闭环状态：发布完成，四机执行面闭环，仅剩人工/重启项
 
-**结论：3.8.3 的单机代码、契约测试、D7–D13 修复、可安装包、npm / GitHub Release / GitHub Packages 三方发布均已完成；PlanA 真机执行、PlanB 4/4 tally、`sync_state` 三机 P2P 重放、三机 1 MB P2P + 落盘 SHA 均已闭环。剩余仅 PlanB final 的人工二次审批、四机 DSH 重启后加载 3.8.3、重派 generation 与工作流补推。**
+**结论：3.8.3 的单机代码、契约测试、D7–D13 修复、可安装包、npm / GitHub Release / GitHub Packages 三方发布均已完成；PlanA 真机执行、PlanB 4/4 tally 与 finalize/派发/闭环、真实 DSH 会话 2/2 足票 round、`sync_state` 三机 P2P 重放、三机 1 MB P2P + 落盘 SHA 均已闭环。剩余仅四机 DSH 重启后加载 3.8.3、PlanB `closed` 状态向 HSD 传播、重派 generation 与工作流补推。**
 
 | # | 项目 | 现场证据 | 判定 |
 | --- | --- | --- | --- |
 | 1 | 四机实网 PlanA | `01M8M22H5R3J2JA6C6RZPQVY5V` 四机全 exit 0；round `jr_c2965d1ec3e65e70295ec5a4` 经 planned→running→verifying→closed；签名 Agent 审批 `e88d5940…` | **PASS（执行）/ 部分（一致性）**：未声明 base_commit，聚合 divergent |
-| 2 | 四机实网 PlanB | round `jr_618bdcf257ba1254da7ac951` 已 `tallied`：4 ballots，winner `pr_84e4889905a18e79`，sum 356 / avg 89，`final_sha256=ee0bded5…`；`finalize` 仍 `requireHuman:true` | **PASS（tally）/ 待人工（final）** |
+| 2 | 四机实网 PlanB（本机插件票） | round `jr_618bdcf257ba1254da7ac951` 已 `closed`：4 ballots，winner `pr_84e4889905a18e79`，sum 356 / avg 89，`final_sha256=ee0bded5…`；final plan `57cfc69f…`、审批 `4897d7a1…`、task `01M8MGFZ7KB4M2B73BYXPQS6HD` | **PASS（流程闭环）/ 票源不可作会话证据**：三张远端 ballot 由本地插件服务生成 |
+| 2b | 真实 DSH 会话 PlanB 足票（`jr_79ad`） | judge=null；IM2A+HSD 各 propose + score；`ballots=2`、`required=2`、`partial=false`、`final_sha256=2fb3ecd7…`；final plan `543610af…`、审批 `0ae3004d…`、task `01M8MKBRJRSRCYF1DHKENA9QQY`、round `closed` | **PASS**：两张 final ballot 均来自真实 DSH 会话 |
 | 3 | `sync_state` P2P 广播 | TOFUTURE 独立真实 P2P 进程 `publishRoundState`：`ok=true`，sent 三机、failed 0，三条 secure 通道各 7,897 bytes；三台远端 round 由 `scoring` 收敛 `tallied`，`final_sha256` 一致 | **PASS**（独立进程，非 DSH 进程内） |
 | 4 | artifact sink 与 1 MB | TOFUTURE 经 `TeamsDataPlane.sendArtifact` 向 macmini / IM2A / HSD 各发 1,048,576 bytes；三机 `ok=true`、6 chunks、ACK ok、落盘 SHA 均 `732212c6…` | **PASS**（真实 P2P 数据面 + 落盘） |
 | 5 | 桌面 UI 真实点击 | Windows profile + macmini profile 均已实装 3.8.3（package/lock/node_modules）；四机 DSH 进程仍加载旧代码，未重启；TOFUTURE DSH 当前无法启动 | **PARTIAL**：安装完成，进程与 UI 未复证 |
@@ -175,7 +176,7 @@
 | 9 | pnpm 11.28.5 policy | 3.8.3 已在 `minimumReleaseAgeExclude`；Windows/macmini profile 均实装成功，`Lockfile passes supply-chain policies`、`exit=0` | **PASS**（`EBADF` 未复现但未关闭） |
 | 10 | 三方发布 | npm `latest=3.8.3` 且 tarball SHA256 与本地一致；GitHub Release `v3.8.3` 含 tgz + SHA256SUMS；Packages run `46297036644` 成功 | **PASS**（tag `.github/workflows` 因 token scope 保留上一版） |
 
-**复盘口径**：3.8.3 可以交付“可安装包 + D7–D13 修复 + PlanA 真机执行闭环 + PlanB 4/4 tally + sync_state 三机重放 + 三机 1 MB 落盘 + 三方发布 + 双平台 profile 实装”；不能交付“四机 DSH 重启后的桌面点击、PlanB final 人工签批、重派 generation、工作流补推与 `EBADF` 关闭”。这些是剩余待办，不是已知缺陷。
+**复盘口径**：3.8.3 可以交付“可安装包 + D7–D13 修复 + PlanA 真机执行闭环 + PlanB 4/4 插件票流程闭环 + 真实 DSH 会话 2/2 足票 round + sync_state 三机重放 + 三机 1 MB 落盘 + 三方发布 + 双平台 profile 实装”；不能交付“四机 DSH 重启后的桌面点击、PlanB `closed` 状态向 HSD 自动传播、重派 generation、工作流补推与 `EBADF` 关闭”。这些是剩余待办，不是已知缺陷。
 
 ### 10.1 2026-11-30 晚补测证据
 
@@ -194,10 +195,12 @@
   `/v1/task` 未承载 artifact 数据。`relay_used=false` 的旧口径应改为“应用层 Relay 未承载”，
   不能表述为“完全不经过任何 relay”。
 - **证据边界**：`jr_618` 的三张远端 ballot 由各机本地插件服务生成后经 P2P `BALLOT` 帧入口注入，
-  不是 DSH UI 会话；但 2026-11-30 深夜已用真实 DSH 会话复证：IM2A
-  `session-c74c338c…` 在 `jr_69809e0f…` open+propose，HSD 会话 score 90（`judge=true`），
-  该 2 人 round 只能 1 票，`allow_partial` tally 后完成派发与 `closed`。结论仍是 D11：
-  生产 PlanB 至少 3 台参与者才能满足默认 `quorum=2`。
+  不是 DSH UI 会话。2026-11-30 深夜真实 DSH 会话复证分两步：`jr_69809e0f…` 中 IM2A
+  `session-c74c338c…` open+propose、HSD score 90（`judge=true`），但 judge 拓扑只允许 1 张 final ballot；
+  随后 `jr_79ad6a4b857377f47f5e35de` 改为 **judge=null**，IM2A+HSD 各 propose + score，
+  `tally` 得到 `ballots=2 / required=2 / partial=false / final_sha256=2fb3ecd7…`，final plan
+  `543610af…` 经 Agent 签名审批、relay 任务 `01M8MKBRJRSRCYF1DHKENA9QQY` 执行并 `closed`。
+  因此“2 人 PlanB 永远不够 quorum”应纠正为“judge 非 null 时 only judge is final；judge=null 时两个参与者即可”。
   PlanA 使用 Agent 签名审批，人类 TTY 路径未单独重放。`sync_state` 为独立进程真实 P2P 重放，
   DSH 进程内仍待重启后复证。
 
