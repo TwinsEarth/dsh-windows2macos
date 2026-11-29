@@ -2617,6 +2617,25 @@ function stepDone(round, stepId) {
     const report = round.reports[index];
     if (report.step_id === stepId) return report.status === 'done';
   }
+  // PlanA may dispatch each step separately. The remote machine has no local round to report
+  // against, and the initiator cannot report on its behalf, so the relay task result is the
+  // evidence that the step actually ran. Keep it second: a local report, when present, remains
+  // the stronger evidence and still decides the last word.
+  const step = (round.plan_steps ?? []).find((entry) => entry.step_id === stepId) ?? null;
+  if (step === null || typeof step.task_id !== 'string' || step.task_id === '') return false;
+  const executions = Array.isArray(round.executions) ? round.executions : [];
+  for (const execution of executions) {
+    if (execution?.task_id !== step.task_id) continue;
+    const result = (execution.results ?? []).find((entry) => entry?.machine_id === step.machine_id) ?? null;
+    if (result === null) continue;
+    if (typeof result.refusal_reason === 'string' && result.refusal_reason !== '') continue;
+    if (result.exit_code === 0) return true;
+    if (
+      result.exit_code === null &&
+      ['ok', 'success', 'done', 'completed'].includes(String(result.status ?? '').toLowerCase())
+    )
+      return true;
+  }
   return false;
 }
 

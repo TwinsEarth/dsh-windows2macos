@@ -68,6 +68,64 @@ describe('V8 报表投影', () => {
   });
 });
 
+describe('D6 stdout 契约：ref 是闭集元数据，正文不进 relay', () => {
+  const ref = () => ({
+    v: 1,
+    object_id: 'a'.repeat(32),
+    task_id: 't1',
+    step_id: 's1',
+    machine_id: 'm1',
+    kind: 'stdout',
+    sink: { kind: 'dir', path: '/secret/sink' },
+    cipher: { sha256: 'd'.repeat(64), bytes: 10 },
+    plain: { bytes: 10 },
+    rel_path: '/secret/sink/object',
+    body: 'SECRET-STDOUT',
+  });
+
+  it('keeps the closed ref fields and drops path/text fields', () => {
+    const { projected, dropped } = projectResultEnvelope({ ...envelope(), stdout_ref: ref() });
+    assert.equal(projected.stdout_ref.object_id, 'a'.repeat(32));
+    assert.equal(projected.stdout_ref.cipher.sha256, 'd'.repeat(64));
+    assert.deepEqual(projected.stdout_ref.sink, { kind: 'dir' });
+    assert.equal('rel_path' in projected.stdout_ref, false);
+    assert.equal('body' in projected.stdout_ref, false);
+    assert.equal(JSON.stringify(projected).includes('SECRET-STDOUT'), false);
+    assert.equal(dropped.includes('stdout_ref.rel_path'), true);
+    assert.equal(projected.stdout_sha256, 'c'.repeat(64));
+    assert.equal(projected.stdout_bytes, 1234);
+  });
+
+  it('drops a malformed ref instead of storing it', () => {
+    const { projected, dropped } = projectResultEnvelope({
+      ...envelope(),
+      stdout_ref: { ...ref(), object_id: 'not-hex' },
+    });
+    assert.equal('stdout_ref' in projected, false);
+    assert.equal(dropped.includes('stdout_ref_invalid'), true);
+  });
+
+  it('drops a ref with an unsupported sink kind', () => {
+    const { projected, dropped } = projectResultEnvelope({
+      ...envelope(),
+      stdout_ref: { ...ref(), sink: { kind: 'ftp' } },
+    });
+    assert.equal('stdout_ref' in projected, false);
+    assert.equal(dropped.includes('stdout_ref_invalid'), true);
+  });
+
+  it('keeps the ref metadata in the report while dropping stdout_head', () => {
+    const report = stripReportAggregate({
+      machines: [{ machine_id: 'm', stdout_head: 'SECRET', stdout_ref: ref() }],
+      stdout_ref: ref(),
+    });
+    assert.equal(JSON.stringify(report).includes('SECRET'), false);
+    assert.equal(report.machines[0].stdout_ref.object_id, 'a'.repeat(32));
+    assert.equal(report.stdout_ref.object_id, 'a'.repeat(32));
+    assert.equal('rel_path' in report.stdout_ref, false);
+  });
+});
+
 describe('V12 blob 端点拒绝', () => {
   it('PUT/GET/POST 一律 403 DATA_PLANE_REFUSED', () => {
     for (const method of ['PUT', 'GET', 'POST']) {

@@ -18,9 +18,17 @@ import {
   TEAM_DATA_CHANNEL,
   TEAM_DATA_MAX_ATTEMPTS,
 } from './teams/transport-policy.mjs';
-import { getSharedWebRtcPool } from './webrtc-pool-registry.mjs';
+import { getSharedWebRtcPool, subscribeSharedWebRtcPool } from './webrtc-pool-registry.mjs';
 import { loadDefineTool } from './tools/shared.mjs';
+import { createJsonOutput } from './show-me.mjs';
 import { createTeamsV2Service, TEAMS_V2_VERSION } from './teams/v2-service.mjs';
+
+/**
+ * Teams tool output defaults to the same ShowMe-aware JSON renderer as the main plugin. Results
+ * such as `w2m_team_status` carry `roster.members`, which ShowMe can turn into a fleet table
+ * without the caller asking for a visual. A caller-provided `output` still wins.
+ */
+const DEFAULT_RESULT_OUTPUT = createJsonOutput({ enabled: true });
 
 /** Plugin row id in `cordis.patch.yml`. */
 export const TEAMS_ROW_ID = 'dsh-teams';
@@ -29,7 +37,7 @@ export const TEAMS_ROW_ID = 'dsh-teams';
 export const name = 'w2m-dsh-teams';
 
 /** The Teams surface adds only reads; the five primitives remain in the main plugin. */
-export const inject = [];
+export const inject = ['tools'];
 
 /** Stable tool names; asserted against the main plugin so a duplicate fails the tests. */
 export const TOOL_NAMES = [
@@ -143,7 +151,7 @@ export function describeConfig(config = {}) {
  * @returns {object[]}
  */
 function buildV2Tools({ v2, defineTool, output }) {
-  const resultOutput = output ?? { type: 'json' };
+  const resultOutput = output ?? DEFAULT_RESULT_OUTPUT;
   const statusJson = (result) => json(result);
 
   return [
@@ -434,7 +442,7 @@ function buildV2Tools({ v2, defineTool, output }) {
 export function buildTools({ service, defineTool, output, v2 } = {}) {
   if (service === null || typeof service !== 'object') throw new TypeError('TeamsService is required');
   if (typeof defineTool !== 'function') throw new TypeError('defineTool is required');
-  const resultOutput = output ?? { type: 'json' };
+  const resultOutput = output ?? DEFAULT_RESULT_OUTPUT;
 
   const legacy = [
     defineTool({
@@ -585,6 +593,7 @@ export async function apply(ctx, config = {}, deps = {}) {
       : new TeamsService(cfg, {
           ...deps,
           getWebRtcPool: deps.getWebRtcPool ?? getSharedWebRtcPool,
+          subscribeWebRtcPool: deps.subscribeWebRtcPool ?? subscribeSharedWebRtcPool,
         });
   const v2 = deps.v2 ?? createTeamsV2Service({ stateDir: cfg.state_dir });
   ctx?.logger?.info?.(
@@ -618,11 +627,13 @@ export async function apply(ctx, config = {}, deps = {}) {
     }
     ctx?.logger?.info?.(`${name}: registered ${registered.length} tool(s)`);
   };
-  if (typeof ctx?.inject === 'function') ctx.inject(['tools'], install);
+  if (ctx?.tools) install(ctx);
+  else if (typeof ctx?.inject === 'function') ctx.inject(['tools'], install);
   else install(ctx);
 
   const dispose = () => {
     disposed = true;
+    if (typeof service.dispose === 'function') service.dispose();
   };
   for (const [key, value] of Object.entries({
     ok: true,
@@ -638,3 +649,6 @@ export async function apply(ctx, config = {}, deps = {}) {
   Object.defineProperty(dispose, 'name', { value: name, configurable: true });
   return dispose;
 }
+
+
+

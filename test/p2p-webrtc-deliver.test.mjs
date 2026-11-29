@@ -234,6 +234,20 @@ describe('deliver.mjs WebRTC transport scheduling', () => {
     await deliver.closeP2P();
   });
 
+  it('acknowledges a task.result that arrives over WebRTC', async () => {
+    const pool = fakePool({ ack: false });
+    const { deliver, frames } = makeDeliver(pool);
+    deliver.attachWebRtc();
+    pool.emit({
+      peer: 'machine-a',
+      payload: Buffer.from(JSON.stringify({ type: 'task.result', task_id: 'webrtc-result-1' })),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(frames.length, 1, 'the frame still goes to the shared handler');
+    assert.deepEqual(pool.sent[0].frame, { type: 'result.ack', task_id: 'webrtc-result-1' });
+    await deliver.closeP2P();
+  });
+
   it('routes a result.ack from WebRTC into the shared waiter', async () => {
     const pool = fakePool({ ack: false });
     // A loaded test machine can delay the 20 ms frame below past the default 80 ms ack window; this

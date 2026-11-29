@@ -233,6 +233,40 @@ describe('PlanA 服务层：分析→计划→审批门控→进度', () => {
 });
 
 describe('PlanB 服务层：P2P 收案/评分/汇总/最终计划', () => {
+  it('所有 invite 都失败时不留下可被列出的 collecting 假 round，失败尝试移入 aborted', async () => {
+    const nowRef = { value: 1_000 };
+    const bus = {
+      state: () => ({ ready: true, has_on_message: true, reason: null }),
+      attach: () => ({ ok: true }),
+      detach: () => ({ ok: true }),
+      broadcast: async ({ peers }) => ({
+        ok: false,
+        code: 'JOINT_P2P_ALL_FAILED',
+        sent: [],
+        failed: peers.map((peer) => ({ peer, code: 'JOINT_P2P_SEND_TIMEOUT', detail: null })),
+      }),
+    };
+    const { dir, store, service } = makeService({ nowRef, bus });
+    try {
+      const opened = await service.open({
+        mode: 'planB',
+        task: { title: '冷启动失败', brief: '四机都不在' },
+        participants: MACHINES,
+      });
+      assert.equal(opened.ok, false);
+      assert.equal(opened.code, 'JOINT_P2P_ALL_FAILED');
+      assert.equal(opened.round, undefined, 'no live round in the failure response');
+      assert.equal(opened.aborted, true, JSON.stringify(opened));
+      assert.equal(store.loadRound(opened.round_id).code, 'JOINT_ROUND_NOT_FOUND');
+      const listed = store.listRounds();
+      assert.equal(listed.rounds.length, 0, 'listRounds must not advertise the aborted round');
+      const abortedPath = join(dir, 'rounds', 'aborted', `${opened.round_id}.json`);
+      assert.equal(JSON.parse(readFileSync(abortedPath, 'utf8')).round.round_id, opened.round_id);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('发起机开窗、收四机方案、四机评分、汇总并只到 planned（仍需审批）', async () => {
     const nowRef = { value: 1_000 };
     const sentFrames = [];
@@ -269,6 +303,16 @@ describe('PlanB 服务层：P2P 收案/评分/汇总/最终计划', () => {
         sentFrames.filter((entry) => entry.frame.type === FRAME_TYPE.INVITE).length,
         1,
         'PlanB open must hand the task to every machine over P2P',
+      );
+      // A repeated propose is the repair path for a broadcast that reached only some peers: the
+      // stored proposal is reused, but it must go onto the wire again.
+      const repaired = await service.propose({ roundId, text: '## 架构\n统一状态机\n## 测试\n四机回归' });
+      assert.equal(repaired.ok, true, JSON.stringify(repaired));
+      assert.equal(repaired.reused, true);
+      assert.equal(
+        sentFrames.filter((entry) => entry.frame.type === FRAME_TYPE.PROPOSAL).length,
+        2,
+        'a repeated proposal must be rebroadcast, not silently swallowed',
       );
       const loaded = service.status({ roundId }).round;
       const spoofed = service.ingestFrame(
@@ -559,6 +603,70 @@ describe('PlanB 服务层：P2P 收案/评分/汇总/最终计划', () => {
     } finally {
       service.stopSupervisor();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('发起机在派发时下发 round 快照，执行机据此可以真实上报进度', async () => {
+    const nowRef = { value: 1_000 };
+    const delivered = [];
+    const bus = {
+      state: () => ({ ready: true, has_on_message: true, reason: null }),
+      attach: () => ({ ok: true }),
+      broadcast: async ({ peers, frame }) => {
+        delivered.push({ peers, frame });
+        return { ok: true, sent: peers, failed: [] };
+      },
+    };
+    const leader = makeService({ nowRef, bus });
+    const peer = makeService({ nowRef, bus, machine: MACHINES[1] });
+    try {
+      const opened = await leader.service.open({
+        mode: 'planA',
+        task: { title: '派发快照', brief: '执行机上报' },
+        participants: MACHINES,
+      });
+      assert.equal(opened.ok, true, JSON.stringify(opened));
+      const analyzed = await leader.service.analyze({
+        roundId: opened.round.round_id,
+        analysis: { summary: '四机并行' },
+        steps: planSteps(),
+      });
+      assert.equal(analyzed.ok, true, JSON.stringify(analyzed));
+      const raw = leader.store.loadRound(opened.round.round_id).round;
+      const snapshot = { ...raw, status: ROUND_STATUS.RUNNING, updated_at: nowRef.value + 10 };
+      const pushed = buildFrame({
+        round_id: opened.round.round_id,
+        from: 'm1',
+        type: FRAME_TYPE.ROUND_STATE,
+        body: { round: snapshot },
+        now: nowRef.value,
+      });
+      assert.equal(pushed.ok, true, JSON.stringify(pushed));
+      const adopted = peer.service.ingestFrame(pushed.frame, 'm1');
+      assert.equal(adopted.ok, true, JSON.stringify(adopted));
+      assert.equal(adopted.accepted, true);
+
+      const reported = await peer.service.report({
+        roundId: opened.round.round_id,
+        stepId: 's2',
+        status: 'done',
+        percent: 100,
+        summary: 'node --version ok',
+      });
+      assert.equal(reported.ok, true, JSON.stringify(reported));
+      assert.equal(reported.delivered.ok, true, JSON.stringify(reported.delivered));
+      const reportFrame = delivered.find((entry) => entry.frame.type === FRAME_TYPE.REPORT);
+      assert.ok(reportFrame, 'participant report must go to the initiator over P2P');
+      const received = leader.service.ingestFrame(reportFrame.frame, 'm2');
+      assert.equal(received.ok, true, JSON.stringify(received));
+      const progress = leader.service
+        .status({ roundId: opened.round.round_id })
+        .round.progress.find((entry) => entry.machine_id === 'm2');
+      assert.equal(progress.last_status, 'done');
+      assert.equal(progress.last_at, nowRef.value);
+    } finally {
+      rmSync(leader.dir, { recursive: true, force: true });
+      rmSync(peer.dir, { recursive: true, force: true });
     }
   });
 

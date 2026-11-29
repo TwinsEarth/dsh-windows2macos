@@ -609,6 +609,9 @@ describe('3.9.0 service P0', () => {
         state: 'partial',
       });
       assert.equal(partial.ok, true, JSON.stringify(partial));
+      assert.equal(partial.round.status, 'running');
+      assert.equal(service.findExecutionByTask({ taskId: 't_results' }).ok, true);
+      assert.equal(service.findExecutionByTask({ taskId: 't_results' }).round_id, opened.round.round_id);
       assert.equal(partial.scoring_topology.source, 'execution_results');
       assert.equal(partial.scoring_topology.result_complete, false);
       assert.equal(partial.scoring_topology.content_complete, false, 'a hash is not a delivered body');
@@ -629,6 +632,7 @@ describe('3.9.0 service P0', () => {
         state: 'divergent',
       });
       assert.equal(complete.ok, true, JSON.stringify(complete));
+      assert.equal(complete.round.status, 'verifying', 'all task results are step evidence, not only local reports');
       assert.equal(complete.scoring_topology.result_complete, true);
       assert.equal(complete.scoring_topology.content_complete, false, 'hash-only results stay body-incomplete');
       assert.equal(complete.execution.content_complete, false);
@@ -646,6 +650,12 @@ describe('3.9.0 service P0', () => {
       });
       assert.equal(unplanned.ok, false);
       assert.equal(unplanned.code, 'JOINT_EXECUTION_RESULTS_MACHINE_UNPLANNED');
+      const closed = service.closeout({
+        roundId: opened.round.round_id,
+        checks: { tests: true, real_machine: true, package: true, gate: true, deploy: true },
+      });
+      assert.equal(closed.ok, true, JSON.stringify(closed));
+      assert.notEqual(closed.code, 'JOINT_NOT_VERIFYING');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -6,6 +6,7 @@ import {
   buildFrame,
   createFleetJointP2PBus,
   FRAME_TYPE,
+  JOINT_P2P_DEFAULT_SEND_TIMEOUT_MS,
   parseFrame,
 } from '../src/plugin/fleet-joint/p2p-bus.mjs';
 
@@ -47,6 +48,13 @@ describe('P2P 提案帧', () => {
 });
 
 describe('P2P 提案总线', () => {
+  it('默认发送窗口覆盖 WebRTC 的 30s 连接窗口，不在建链完成前抢先判超时', () => {
+    assert.ok(
+      JOINT_P2P_DEFAULT_SEND_TIMEOUT_MS >= 45_000,
+      `default send timeout must exceed the 30s transport connect timeout, got ${JOINT_P2P_DEFAULT_SEND_TIMEOUT_MS}`,
+    );
+  });
+
   it('没有共享 pool 时 broadcast 返回 JOINT_P2P_UNAVAILABLE，绝不调用任何 relay/HTTP', async () => {
     const bus = createFleetJointP2PBus({ getPool: () => null, selfMachineId: 'm1' });
     const sent = await bus.broadcast({ peers: ['m2', 'm3'], frame: frame().frame });

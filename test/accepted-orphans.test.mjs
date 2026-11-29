@@ -21,9 +21,7 @@ const FIXTURE_ROOTS = [];
 
 /** A throwaway tree in the repo-local fixture dir, so no path gains a `tmp` segment. */
 function tree(files) {
-  const fixtures = join(process.cwd(), '.test-fixtures');
-  mkdirSync(fixtures, { recursive: true });
-  const root = mkdtempSync(join(fixtures, 'orphan-'));
+  const root = mkdtempSync(join(process.cwd(), '.test-fixtures', 'orphan-'));
   FIXTURE_ROOTS.push(root);
   for (const [rel, body] of Object.entries(files)) {
     const full = join(root, rel);

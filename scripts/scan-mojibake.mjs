@@ -38,6 +38,10 @@ const found = [];
 function walk(dir) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (SKIP.has(entry.name)) continue;
+    // `.release-*` are untracked local snapshots of earlier shops, not part of the release tree.
+    // Their repair tables legitimately contain the corrupt sequences, so scanning them would flag
+    // the archive rather than the source.
+    if (entry.name.startsWith('.release-')) continue;
     const path = join(dir, entry.name);
     if (entry.isDirectory()) {
       walk(path);

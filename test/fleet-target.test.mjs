@@ -795,6 +795,26 @@ describe('fleet-target: the selection routes w2m_run', () => {
     assert.match(detail, /not narrowed/, 'and the detail says what that reason means for this dispatch');
   });
 
+  it('pins an unqualified replicate to the online set when the roster also holds expired devices', async () => {
+    const fetchStub = installFetch([
+      { path: '/v1/devices', body: DEVICES_BODY },
+      { method: 'POST', path: '/v1/task', body: { task_id: 'T-AUTO', seq: 1, leases: [] } },
+    ]);
+    const previousVersion = process.env.W2M_PLUGIN_VERSION;
+    process.env.W2M_PLUGIN_VERSION = '3.8.0';
+    try {
+      const { tools } = await register(await runConfig());
+      const value = JSON.parse(await tools.get('w2m_run').execute(runArgs({ allowOutdated: true }), execFor('sess-1')));
+      const call = fetchStub.calls.find((entry) => entry.path === '/v1/task');
+      assert.deepEqual(call.body.target_machines, [LOCAL_MACHINE_ID, REMOTE_MACHINE_ID]);
+      assert.deepEqual(value.auto_targets, { sent: 2, total: 3, excluded: 1 });
+    } finally {
+      fetchStub.restore();
+      if (previousVersion === undefined) delete process.env.W2M_PLUGIN_VERSION;
+      else process.env.W2M_PLUGIN_VERSION = previousVersion;
+    }
+  });
+
   it('narrows a replicate dispatch to the selected machine and says which field did it', async () => {
     defaultSelectionStore.set('sess-1', { machine_id: REMOTE_MACHINE_ID, machine_name: 'macmini' }, {});
     const { body, value } = await dispatch({}, execFor('sess-1'));

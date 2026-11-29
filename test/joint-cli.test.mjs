@@ -15,7 +15,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { after, describe, it } from 'node:test';
 
-import { consumeApproval } from '../src/plugin/joint-dev/plan-store.mjs';
+import { consumeApproval, approvePlan } from '../src/plugin/joint-dev/plan-store.mjs';
+import { ensureOperatorKey, signApprovalPayload } from '../src/plugin/operator-key.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = join(ROOT, 'bin', 'w2m-joint.mjs');
@@ -24,6 +25,33 @@ const keyFile = join(state, 'operator-key.pem');
 const tokenFile = join(state, 'operator-token.txt');
 writeFileSync(tokenFile, 'op-token-test\n', 'utf8');
 const env = { ...process.env, W2M_JOINT_STATE: state, W2M_OPERATOR_KEY_FILE: keyFile };
+
+/**
+ * Seed the approval record a human would create at a TTY. The CLI gate itself is covered by the
+ * refusal test below; dispatch tests need a signed, human-confirmed approval and CI has no TTY.
+ */
+function approveInFixture(planSha) {
+  const key = ensureOperatorKey({ path: keyFile });
+  assert.equal(key.ok, true, key.code ?? 'operator key unavailable');
+  return approvePlan({
+    stateDir: state,
+    planSha,
+    approver: 'operator',
+    authority: 80,
+    humanConfirmation: {
+      method: 'tty',
+      tty: true,
+      challenge_sha256: 'a'.repeat(64),
+      confirmed_at: new Date().toISOString(),
+      plan_sha256: planSha,
+    },
+    signer: (body) => ({
+      sig: signApprovalPayload(body, key.privateKey),
+      key_id: key.key_id,
+      public_key_pem: key.publicKeyPem,
+    }),
+  });
+}
 let server = null;
 after(async () => {
   if (server === null) return;
@@ -92,9 +120,13 @@ describe('operator CLI dispatch', () => {
     const planSha = created.body?.plan_sha256;
     assert.match(planSha, /^[0-9a-f]{64}$/);
 
-    const approved = await run('approve', '--state', state, '--plan', planSha, '--approver', 'operator', '--authority', '80');
-    assert.equal(approved.status, 0, approved.stderr || approved.stdout);
-    assert.equal(approved.body?.signed, true);
+    const refused = await run('approve', '--state', state, '--plan', planSha, '--approver', 'operator', '--authority', '80');
+    assert.equal(refused.status, 1);
+    assert.equal(refused.body?.code, 'HUMAN_CONFIRMATION_REQUIRED');
+
+    const approved = approveInFixture(planSha);
+    assert.equal(approved.ok, true, approved.code ?? 'approval fixture failed');
+    assert.equal(approved.signed, true);
 
     const dry = await run('dispatch', '--state', state, '--plan', planSha, '--dry-run');
     assert.equal(dry.status, 0, dry.stderr || dry.stdout);
@@ -134,8 +166,8 @@ describe('operator CLI dispatch', () => {
     const created = await run('plan', 'create', '--state', state, '--steps', stepsFile, '--base-commit', 'c'.repeat(40));
     assert.equal(created.status, 0, created.stderr || created.stdout);
     const planSha = created.body?.plan_sha256;
-    const approved = await run('approve', '--state', state, '--plan', planSha, '--approver', 'operator', '--authority', '80');
-    assert.equal(approved.status, 0, approved.stderr || approved.stdout);
+    const approved = approveInFixture(planSha);
+    assert.equal(approved.ok, true, approved.code ?? 'approval fixture failed');
     const dry = await run('dispatch', '--state', state, '--plan', planSha, '--dry-run');
     assert.equal(dry.status, 0, dry.stderr || dry.stdout);
     assert.deepEqual(dry.body.control.map((envelope) => envelope.body.step_id), ['a', 'b']);
@@ -146,8 +178,9 @@ describe('operator CLI dispatch', () => {
     writeFileSync(stepsFile, JSON.stringify([{ step_id: 's1', machine_id: 'm-1', command_argv: ['node', '-v'] }]), 'utf8');
     const created = await run('plan', 'create', '--state', state, '--steps', stepsFile, '--base-commit', 'd'.repeat(40));
     const planSha = created.body?.plan_sha256;
-    const approved = await run('approve', '--state', state, '--plan', planSha, '--approver', 'operator', '--authority', '80');
-    const approvalSha = approved.body?.approval?.approval_sha256;
+    const approved = approveInFixture(planSha);
+    assert.equal(approved.ok, true, approved.code ?? 'approval fixture failed');
+    const approvalSha = approved.approval?.approval_sha256;
     assert.match(String(approvalSha ?? ''), /^[0-9a-f]{64}$/);
     assert.equal(consumeApproval({ stateDir: state, planSha, approvalSha }).ok, true);
     const dry = await run('dispatch', '--state', state, '--plan', planSha, '--dry-run');

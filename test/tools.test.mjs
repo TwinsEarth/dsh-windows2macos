@@ -123,7 +123,7 @@ async function register(config = {}) {
   // path itself is covered against real sockets in `test/p2p-plugin.test.mjs`.
   // autoStartAgent is pinned off here for the same reason p2pMode is: this suite asserts the exact HTTP call
   // list, and a started agent adds its own traffic. A test that wants the product default passes `undefined`.
-  await applyPinned(ctx, { p2pMode: 'relay', autoStartAgent: false, allowedCommands: [], ...config });
+  await applyPinned(ctx, { p2pMode: 'relay', autoStartAgent: false, allowedCommands: [], autoTargetOnline: false, ...config });
   return { tools, warnings };
 }
 
@@ -287,13 +287,13 @@ function finalTask(overrides = {}) {
 // ---------------------------------------------------------------------------------------------
 
 describe('registration shape', () => {
-  it('declares the tools service and registers exactly nineteen tools', async () => {
+  it('declares the tools service and registers exactly twenty-one tools', async () => {
     assert.deepEqual(plugin.inject, ['tools']);
     const { tools } = await register({ rabbitUrl: RABBIT, stateDir: await makeStateDir(PAIRED_DEVICE), operatorToken: OPERATOR_TOKEN });
-    assert.equal(tools.size, 19);
+    assert.equal(tools.size, 21);
     assert.deepEqual(
       [...tools.keys()].sort(),
-      ['w2m_approvals', 'w2m_cancel', 'w2m_chat', 'w2m_council', 'w2m_devices', 'w2m_history', 'w2m_intent', 'w2m_joint_plan', 'w2m_joint_round', 'w2m_joint_status', 'w2m_memory', 'w2m_reduce', 'w2m_report', 'w2m_run', 'w2m_stats', 'w2m_status', 'w2m_tasks', 'w2m_update', 'w2m_wait'],
+      ['w2m_approvals', 'w2m_cancel', 'w2m_chat', 'w2m_council', 'w2m_devices', 'w2m_history', 'w2m_intent', 'w2m_joint_plan', 'w2m_joint_round', 'w2m_joint_status', 'w2m_memory', 'w2m_reduce', 'w2m_report', 'w2m_run', 'w2m_show_me', 'w2m_skills', 'w2m_stats', 'w2m_status', 'w2m_tasks', 'w2m_update', 'w2m_wait'],
     );
   });
 
@@ -2484,8 +2484,8 @@ describe('bounds and cancellation', () => {
     // Reset first, so this asserts the resolution outcome rather than inheriting whichever path an
     // earlier test happened to populate the cache with.
     plugin.resetDefineToolCacheForTests();
-    const { tools, warnings } = await register({ rabbitUrl: RABBIT, stateDir: await makeStateDir(PAIRED_DEVICE) });
-    assert.equal(tools.size, 19, 'the plugin must register all nineteen tools on either path');
+    const { tools, warnings } = await register({ rabbitUrl: RABBIT });
+    assert.equal(tools.size, 21, 'the plugin must register all twenty-one tools on either path');
 
     /**
      * Match the warning this test is about, rather than counting warnings.

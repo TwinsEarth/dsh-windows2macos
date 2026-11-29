@@ -26,6 +26,7 @@ export const FRAME_TYPE = Object.freeze({
   CLOSE: 'close',
   TALLY: 'tally',
   REPORT: 'report',
+  ROUND_STATE: 'round_state',
   MEMORY: 'memory',
 });
 
@@ -85,6 +86,8 @@ export function parseFrame(payload) {
   return { ok: true, frame: parsed };
 }
 
+export const JOINT_P2P_DEFAULT_SEND_TIMEOUT_MS = 45_000;
+
 export class FleetJointP2PBus {
   /**
    * @param {{getPool: () => object|null, onFrame?: (frame: object, peer: string) => void, selfMachineId?: string,
@@ -95,7 +98,7 @@ export class FleetJointP2PBus {
     onFrame = null,
     selfMachineId = null,
     maxFrameBytes = JOINT_FRAME_MAX_BYTES,
-    sendTimeoutMs = 15_000,
+    sendTimeoutMs = JOINT_P2P_DEFAULT_SEND_TIMEOUT_MS,
   }) {
     if (typeof getPool !== 'function') throw new TypeError('FleetJointP2PBus requires getPool');
     this.getPool = getPool;

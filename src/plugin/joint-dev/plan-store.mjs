@@ -21,6 +21,23 @@ const PLAN_SHA = /^[0-9a-f]{64}$/;
 const APPROVAL_TTL_MIN_MS = 60_000;
 const APPROVAL_TTL_MAX_MS = 10 * 60 * 1000;
 
+/**
+ * D4: an approval may carry a human-presence record. The record is inside the signed body, so it
+ * cannot be added after signing, and dispatch can require it without trusting a separate file.
+ */
+function humanConfirmationProblem(value, planSha) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return 'APPROVAL_HUMAN_CONFIRMATION_INVALID';
+  if (value.method !== 'tty' || value.tty !== true) return 'APPROVAL_HUMAN_CONFIRMATION_INVALID';
+  if (value.plan_sha256 !== planSha) return 'APPROVAL_HUMAN_CONFIRMATION_INVALID';
+  if (typeof value.challenge_sha256 !== 'string' || !PLAN_SHA.test(value.challenge_sha256)) {
+    return 'APPROVAL_HUMAN_CONFIRMATION_INVALID';
+  }
+  if (typeof value.confirmed_at !== 'string' || !Number.isFinite(Date.parse(value.confirmed_at))) {
+    return 'APPROVAL_HUMAN_CONFIRMATION_INVALID';
+  }
+  return null;
+}
+
 const planDir = (stateDir) => join(stateDir, 'joint-dev', 'plans');
 const approvalDir = (stateDir) => join(stateDir, 'joint-dev', 'approvals');
 const consumedDir = (stateDir) => join(stateDir, 'joint-dev', 'consumed');
@@ -101,10 +118,11 @@ export function listPlans({ stateDir, limit = 50 }) {
  * signer 只被调用一次：签名覆盖最终要落盘的 body（不含 operator_key / sig / approval_sha256）。
  *
  * @param {{stateDir: string, planSha: string, approver: string, authority: number, note?: string, now?: number, ttlMs?: number,
+ *          humanConfirmation?: {method: 'tty', tty: true, challenge_sha256: string, confirmed_at: string, plan_sha256: string},
  *          signer?: (body: object) => {sig: string, key_id: string, public_key_pem: string}}} input
  */
 export function approvePlan(input) {
-  const { stateDir, planSha, approver, authority, note = '', now = Date.now(), ttlMs = APPROVAL_TTL_MAX_MS, signer } = input;
+  const { stateDir, planSha, approver, authority, note = '', now = Date.now(), ttlMs = APPROVAL_TTL_MAX_MS, humanConfirmation = null, signer } = input;
   if (!PLAN_SHA.test(String(planSha ?? ''))) return { ok: false, code: 'PLAN_SHA_INVALID' };
   if (typeof approver !== 'string' || approver.trim() === '') return { ok: false, code: 'APPROVER_REQUIRED' };
   if (!Number.isInteger(authority) || authority < 70 || authority > 100) {
@@ -112,6 +130,10 @@ export function approvePlan(input) {
   }
   if (!Number.isInteger(ttlMs) || ttlMs < APPROVAL_TTL_MIN_MS || ttlMs > APPROVAL_TTL_MAX_MS) {
     return { ok: false, code: 'APPROVAL_TTL_INVALID', detail: { ttlMs } };
+  }
+  if (humanConfirmation !== null) {
+    const problem = humanConfirmationProblem(humanConfirmation, planSha);
+    if (problem !== null) return { ok: false, code: problem };
   }
   const loaded = readPlanFile(stateDir, planSha);
   if (loaded.ok !== true) return loaded;
@@ -125,6 +147,7 @@ export function approvePlan(input) {
     note: String(note).slice(0, 200),
     approved_at: new Date(now).toISOString(),
     expires_at: new Date(now + ttlMs).toISOString(),
+    ...(humanConfirmation === null ? {} : { human_confirmation: humanConfirmation }),
   };
   let record = base;
   if (typeof signer === 'function') {
@@ -145,10 +168,10 @@ export function approvePlan(input) {
 }
 
 /**
- * @param {{stateDir: string, planSha: string, now?: number, trustedOperatorKeyIds?: string[]}} input
+ * @param {{stateDir: string, planSha: string, now?: number, trustedOperatorKeyIds?: string[], requireHuman?: boolean}} input
  */
 export function loadApproval(input) {
-  const { stateDir, planSha, now = Date.now(), trustedOperatorKeyIds } = input;
+  const { stateDir, planSha, now = Date.now(), trustedOperatorKeyIds, requireHuman = false } = input;
   if (!PLAN_SHA.test(String(planSha ?? ''))) return { ok: false, code: 'PLAN_SHA_INVALID' };
   const path = join(approvalDir(stateDir), planSha + '.json');
   if (!existsSync(path)) return { ok: false, code: 'APPROVAL_REQUIRED' };
@@ -183,7 +206,14 @@ export function loadApproval(input) {
     }
     strength = 'signature';
   }
-  return { ok: true, approval: record, strength };
+  const humanRecord = record.human_confirmation;
+  if (humanRecord === undefined) {
+    if (requireHuman === true) return { ok: false, code: 'APPROVAL_HUMAN_CONFIRMATION_REQUIRED' };
+  } else {
+    const problem = humanConfirmationProblem(humanRecord, planSha);
+    if (problem !== null) return { ok: false, code: problem };
+  }
+  return { ok: true, approval: record, strength, human_confirmed: humanRecord !== undefined };
 }
 
 /**
@@ -218,15 +248,16 @@ export function approvalWasConsumed({ stateDir, approvalSha }) {
   return existsSync(join(consumedDir(stateDir), approvalSha + '.json'));
 }
 
-/** dispatch 前置门：计划存在未篡改、审批有效且未过期；requireSignature 时必须是签名审批。 */
+/** dispatch 前置门：计划存在未篡改、审批有效且未过期；requireSignature 时必须是签名审批。
+ *  requireHuman 时还必须是交互 TTY 产生的、被签名覆盖的人类确认记录。 */
 export function assertDispatchAllowed(input) {
-  const { stateDir, planSha, now = Date.now(), requireSignature = false, trustedOperatorKeyIds } = input;
+  const { stateDir, planSha, now = Date.now(), requireSignature = false, requireHuman = false, trustedOperatorKeyIds } = input;
   const plan = loadPlan({ stateDir, planSha });
   if (plan.ok !== true) return { ok: false, code: plan.code ?? 'PLAN_NOT_FOUND' };
-  const approval = loadApproval({ stateDir, planSha, now, trustedOperatorKeyIds });
+  const approval = loadApproval({ stateDir, planSha, now, trustedOperatorKeyIds, requireHuman });
   if (approval.ok !== true) return { ok: false, code: approval.code ?? 'APPROVAL_REQUIRED' };
   if (requireSignature === true && approval.strength !== 'signature') {
     return { ok: false, code: 'APPROVAL_SIGNATURE_REQUIRED' };
   }
-  return { ok: true, plan: plan.plan, approval: approval.approval, strength: approval.strength };
+  return { ok: true, plan: plan.plan, approval: approval.approval, strength: approval.strength, human_confirmed: approval.human_confirmed === true };
 }

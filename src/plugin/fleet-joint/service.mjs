@@ -429,6 +429,23 @@ export class FleetJointService {
       const sent = await this.bus.broadcast({ peers, frame: built.frame });
       invite = { ok: sent.ok, code: sent.code ?? null, sent: sent.sent ?? [], failed: sent.failed ?? [] };
       if (sent.ok !== true) {
+        // No peer accepted the invite. Keeping a local `collecting` round would be a false state:
+        // nobody can propose into it and an operator listing rounds would see work that never
+        // started. Move the pre-saved file to rounds/aborted/ (audit keeps the attempt) and return
+        // only the failure.
+        if ((sent.sent ?? []).length === 0) {
+          const aborted = this.store.abortRound(created.round.round_id);
+          this.audit('round.open_aborted', created.round);
+          return {
+            ok: false,
+            code: sent.code,
+            detail: { sent: sent.sent ?? [], failed: sent.failed ?? [] },
+            round_id: created.round.round_id,
+            aborted: aborted.ok === true,
+            abort_error: aborted.ok === true ? null : aborted,
+            invite,
+          };
+        }
         return {
           ok: false,
           code: sent.code,
@@ -778,6 +795,34 @@ export class FleetJointService {
   }
 
   /**
+   * Locate the round this initiator bound a task to, without requiring the caller to remember
+   * `joint_round_id`. `w2m_wait` uses this so a completed task can still bind its result and
+   * advance the round; a task that was never a joint execution is simply not found.
+   */
+  findExecutionByTask({ taskId } = {}) {
+    if (typeof taskId !== 'string' || taskId === '') {
+      return { ok: false, code: 'JOINT_EXECUTION_RESULTS_TASK_ID_REQUIRED' };
+    }
+    try {
+      const listed = this.store.listRounds({ limit: 200 });
+      for (const summary of listed.rounds ?? []) {
+        const loaded = this.store.loadRound(summary.round_id);
+        if (loaded.ok !== true) continue;
+        if (loaded.round.initiator?.machine_id !== this.machineId) continue;
+        const execution = (Array.isArray(loaded.round.executions) ? loaded.round.executions : []).find(
+          (entry) => entry?.task_id === taskId,
+        );
+        if (execution !== undefined) {
+          return { ok: true, round_id: loaded.round.round_id, execution };
+        }
+      }
+    } catch {
+      /* a wait is not allowed to fail because the local round index was unreadable */
+    }
+    return { ok: false, code: 'JOINT_EXECUTION_TASK_NOT_BOUND', detail: { task_id: taskId } };
+  }
+
+  /**
    * Preflight for `w2m_wait --joint_round_id`. It runs before the first poll so a wait that
    * cannot be attributed to an execution fails before the caller spends another poll window.
    */
@@ -983,7 +1028,21 @@ export class FleetJointService {
       updated_at: Math.max(round.updated_at ?? 0, recordedAt),
     });
     if (saved.ok !== true) return saved;
-    this.audit('execution.results', saved.round, {
+    // A PlanA step dispatched as its own task has a relay result but no remote report. `stepDone`
+    // treats that result as evidence; tick once so the round reaches verifying without waiting for
+    // a report the remote machine cannot produce. A no-op for rounds that are not running.
+    const ticked = tickRound({ round: saved.round, now: this.now() });
+    let savedRound = saved.round;
+    let tickEvents = [];
+    if (ticked.ok === true && ticked.events.length > 0) {
+      const resaved = this.save(ticked.round);
+      if (resaved.ok === true) {
+        savedRound = resaved.round;
+        tickEvents = ticked.events;
+        for (const event of tickEvents) this.audit(event.type, savedRound, event);
+      }
+    }
+    this.audit('execution.results', savedRound, {
       task_id: taskId,
       reported: normalizedResults.length,
       candidates: candidates.length,
@@ -992,9 +1051,10 @@ export class FleetJointService {
     });
     return {
       ok: true,
-      round: publicRound(saved.round),
+      round: publicRound(savedRound),
       execution: updatedExecution,
       scoring_topology: topology,
+      ...(tickEvents.length === 0 ? {} : { events: tickEvents }),
     };
   }
 
@@ -1236,6 +1296,7 @@ export class FleetJointService {
     const saved = this.save(running.round);
     if (saved.ok !== true) return saved;
     this.audit('round.dispatched', running.round, { plan_sha256: planSha256 });
+    void this.broadcastRoundState(running.round);
     return { ok: true, round: publicRound(running.round), dispatch_allowed: true };
   }
 
@@ -1261,14 +1322,10 @@ export class FleetJointService {
     if (normalized.ok !== true) return normalized;
     const gate = addProposal({ round, proposal: normalized.proposal, now: this.now() });
     if (gate.ok !== true) return gate;
-    if (gate.reused === true)
-      return {
-        ok: true,
-        round: publicRound(gate.round),
-        proposal: normalized.proposal,
-        reused: true,
-        p2p: this.p2pState(),
-      };
+    // A repeated propose is an idempotent repair path: the first broadcast may have reached
+    // only some participants. Reuse the stored proposal, but still put it on the wire again
+    // so a receiver that missed the first frame can converge without operator state surgery.
+    const reused = gate.reused === true;
     const built = buildFrame({
       round_id: round.round_id,
       from: this.machineId,
@@ -1300,6 +1357,7 @@ export class FleetJointService {
         saved: true,
         round: publicRound(gate.round),
         proposal: normalized.proposal,
+        reused,
       };
     }
     this.audit('proposal.received', gate.round, { machine_id: this.machineId });
@@ -1307,7 +1365,7 @@ export class FleetJointService {
       ok: true,
       round: publicRound(gate.round),
       proposal: normalized.proposal,
-      reused: false,
+      reused,
       p2p: { ok: true, sent: sent.sent, failed: sent.failed },
     };
   }
@@ -1425,6 +1483,9 @@ export class FleetJointService {
     // Invite is the one frame that legitimately arrives before the round exists locally:
     // it is the leader handing the same task to every machine so each can propose.
     if (incoming.type === FRAME_TYPE.INVITE) return this.ingestInvite(incoming, peer);
+    // A dispatched PlanA round must exist on every executor before that executor can report
+    // progress: the leader sends a round snapshot at mark_dispatched, and executors adopt it.
+    if (incoming.type === FRAME_TYPE.ROUND_STATE) return this.ingestRoundState(incoming, peer);
     const loaded = this.requireRound(incoming.round_id);
     if (loaded.ok !== true) return loaded;
     const round = loaded.round;
@@ -2235,6 +2296,77 @@ export class FleetJointService {
       requires_operator_approval: true,
       path: savedPlan.path,
     };
+  }
+
+  /** Re-push the local round to every participant; the initiator's own copy is the source. */
+  async publishRoundState({ roundId }) {
+    const loaded = this.requireRound(roundId);
+    if (loaded.ok !== true) return loaded;
+    if (loaded.round.initiator.machine_id !== this.machineId)
+      return { ok: false, code: 'JOINT_ONLY_INITIATOR_CAN_SYNC_STATE' };
+    const pushed = await this.broadcastRoundState(loaded.round);
+    return { ok: pushed.ok === true, round_id: roundId, sent: pushed.sent ?? [], failed: pushed.failed ?? [] };
+  }
+
+  /**
+   * Publish the running round to every executor so a participant has the plan, its own
+   * step and the participant list locally. Without this a participant's `report` is
+   * refused with JOINT_ROUND_NOT_FOUND and progress stays `none` on the leader.
+   *
+   * Best effort: a failed push is logged and reported, never allowed to abort dispatch.
+   */
+  async broadcastRoundState(round) {
+    const peers = (round.participants ?? [])
+      .map((machine) => machine.machine_id)
+      .filter((machineId) => machineId !== this.machineId);
+    if (peers.length === 0) return { ok: true, sent: [], failed: [] };
+    if (this.bus === null)
+      return { ok: false, code: 'JOINT_P2P_UNAVAILABLE', sent: [], failed: [], delivered: false };
+    const built = buildFrame({
+      round_id: round.round_id,
+      from: this.machineId,
+      type: FRAME_TYPE.ROUND_STATE,
+      body: { round },
+      now: this.now(),
+    });
+    if (built.ok !== true) return built;
+    const result = await this.bus.broadcast({ peers, frame: built.frame });
+    if (result.ok !== true)
+      this.log(
+        `fleet-joint: round state push incomplete (${result.code ?? 'partial'}): ${JSON.stringify(result.failed ?? [])}`,
+      );
+    return { ok: result.ok === true, code: result.code ?? null, sent: result.sent ?? [], failed: result.failed ?? [] };
+  }
+
+  /**
+   * Adopt a round snapshot pushed by its initiator. Only the initiator's own copy is
+   * authoritative: a participant never overwrites a locally newer copy, and never adopts
+   * a snapshot whose initiator is itself.
+   */
+  ingestRoundState(incoming, peer) {
+    const snapshot = incoming.body?.round;
+    if (snapshot === null || typeof snapshot !== 'object' || snapshot.round_id !== incoming.round_id)
+      return { ok: false, code: 'JOINT_ROUND_STATE_INVALID' };
+    if (snapshot.initiator?.machine_id !== incoming.from)
+      return { ok: false, code: 'JOINT_ROUND_STATE_INITIATOR_MISMATCH', detail: { peer } };
+    if (
+      !Array.isArray(snapshot.participants) ||
+      !snapshot.participants.some((machine) => machine.machine_id === this.machineId)
+    )
+      return { ok: false, code: 'JOINT_ROUND_STATE_SELF_NOT_PARTICIPANT' };
+    if (snapshot.initiator.machine_id === this.machineId)
+      return { ok: false, code: 'JOINT_ROUND_STATE_LOCAL_INITIATOR' };
+    const existing = this.store.loadRound(incoming.round_id);
+    if (existing.ok === true) {
+      if (existing.round.initiator?.machine_id === this.machineId)
+        return { ok: true, ignored: true, reason: 'local_is_initiator', peer };
+      if (Number(existing.round.updated_at ?? 0) >= Number(snapshot.updated_at ?? 0))
+        return { ok: true, ignored: true, reason: 'local_newer', peer };
+    }
+    const saved = this.save(snapshot);
+    if (saved.ok !== true) return saved;
+    this.audit('round.state_synced', snapshot, { from: incoming.from, status: snapshot.status ?? null });
+    return { ok: true, round: publicRound(snapshot), accepted: true, peer };
   }
 
   async report({ roundId, stepId = null, status, percent = null, summary = null }) {

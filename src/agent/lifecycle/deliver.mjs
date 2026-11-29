@@ -1447,6 +1447,19 @@ export function createDeliverPhase(deps) {
     if (frame === null || typeof frame !== 'object' || Array.isArray(frame)) return;
     const taskId = typeof frame.task_id === 'string' && frame.task_id !== '' ? frame.task_id : null;
     const channel = webrtcChannelFor(peer, taskId);
+    // The executor announces a completed task with `task.result` before it builds the envelope, and
+    // waits for `result.ack` to decide whether the direct path carried the result. The shared
+    // dispatcher deliberately does not consume a direct `task.result` (the relay copy is the result),
+    // but the acknowledgement is still this side's half of that handshake: without it every WebRTC
+    // result path reports WEBRTC_ACK_TIMEOUT even though the channel delivered the frame.
+    if (frame.type === 'task.result' && taskId !== null) {
+      void Promise.resolve(channel.send(JSON.stringify({ type: 'result.ack', task_id: taskId }))).catch(
+        (error) => {
+          webrtcStats.last_error = `WEBRTC_RESULT_ACK_FAILED: ${error?.message ?? String(error)}`;
+          log('warn', 'webrtc: result.ack failed', { peer, task_id: taskId, error: webrtcStats.last_error });
+        },
+      );
+    }
     webrtcStats.last_at = new Date().toISOString();
     deps.heartbeat.handleP2PMessage({
       from: peer,

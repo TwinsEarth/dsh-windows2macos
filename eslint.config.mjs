@@ -17,6 +17,7 @@ import globals from 'globals';
 export default [
   {
     ignores: [
+      'scratch/**',
       'src/ops/**',
       'src/decision-center/index.mjs',
       'src/decision-center/lib/**',

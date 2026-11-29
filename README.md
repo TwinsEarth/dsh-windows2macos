@@ -30,9 +30,9 @@ English | [中文说明](#中文说明)
 
 2.Agent（每台机器上跑、执行白名单命令）
 
-3.Plugin（给 Agent 用的 38 个工具）
+3.Plugin（给 Agent 用的 39 个工具）
 
-## 八大核心功能
+## 九大核心功能
 
 ### 功能 1 · 同一账号的 PC，登录自动编队入队
 同一 DeepSeek 账号下的每台机器，登录即自动编队入队，无需手动配对、无需维护主机列表。从 v1.1.15 起 `autoStartAgent` 默认开启：新装的机器自行派生账号身份、加入该账号的编队，直接出现在 `w2m_devices` 中。身份以账号为键，而非手维护的 host 列表；每台机器用 Ed25519 密钥证明同一账号归属。
@@ -92,11 +92,27 @@ DSH 默认的权限模型是“限制 or 全开”，一旦放开就难以精细
 离线 CLI（`w2m-backup`）：`status` / `scan` / `list` / `run` / `restore` / `archive` / `verify` / `unlock` /
 `register` / `gc` / `old-backfill` / `old-restore` / `selftest`，与面板同一套协议与门禁。
 
+### 功能 9 · ShowMe：结果返回后自动选可视化（v3.8.x Skill 子插件）
+
+W2M 的 `w2m_wait` / `w2m_report` / `w2m_reduce` / `w2m_joint_status` 返回后，`skills/show-me` 自动调用
+`w2m_show_me`，由纯函数 `selectShowMe()` 按结果结构选择舰队状态表、评分矩阵、diff、步骤树、文件树、
+伪代码、Mermaid 时序/流程图或聚焦 HTML；不再把整段 JSON 当纯文本倾倒。
+
+- **结果驱动，不是 `/show-me` 驱动**：上游 HumanLayer 的 ShowMe 由用户显式触发；W2M 版本由结果自动触发。
+- **Teams 同样生效**：`w2m_team_status` 的 `roster.members` 会选舰队状态表，不再把 Teams JSON 当纯文本。
+- **可审计**：选择器不调用 LLM，同一结果每次选同一视图；工具返回 `visual_type` / `reason` / `markdown` / `html_sha256`。
+- **有边界**：failed/partial/unverifiable 不画装饰图；HTML 只写 `<stateDir>/show-me`，不承诺跨机同步；不输出凭据。
+- **可关闭**：设置页 `w2m` 组的 `showMe` JSON 字段可改 `enabled: false`，或配置 `showMe.enabled: false`。
+
+上游引用与差异：`THIRD_PARTY_NOTICES.md`、`docs/SHOW-ME.md`、`docs/SKILL-SUBPLUGIN.md`。上游仓库
+<https://github.com/humanlayer/skills>，技能 `plugins/show-me/skills/show-me/SKILL.md`，MIT，
+Copyright (c) 2026 HumanLayer。
+
 ## 安装
 
-Every install path below registers 19 tools in the fleet plugin; enabling the opt-in sub-plugins adds 19 more (38 across the package).
+Every install path below registers 21 tools in the fleet plugin; enabling the opt-in sub-plugins adds 19 more (40 across the package).
 
-五种方式，最终都会在你的 fleet agent 里注册 19 个工具；opt-in 子插件另加 19 个，整个包共 38 个。任选其一。
+五种方式，最终都会在你的 fleet agent 里注册 21 个工具；opt-in 子插件另加 19 个，整个包共 40 个。任选其一。
 
 ### 1. DSH 插件（推荐，零配置）
 
@@ -184,7 +200,7 @@ replicate 在每台在线机器上运行，只有所有机器返回相同结果�
 
 ## Tools
 
-`w2m_status` · `w2m_devices` · `w2m_run` · `w2m_wait` · `w2m_history` · `w2m_stats` · `w2m_report` · `w2m_memory` · `w2m_approvals` · `w2m_cancel` · `w2m_council` · `w2m_chat` · `w2m_update` · `w2m_tasks` · `w2m_reduce` · `w2m_joint_plan` · `w2m_joint_round` · `w2m_joint_status` · `w2m_intent`
+`w2m_status` · `w2m_devices` · `w2m_run` · `w2m_wait` · `w2m_history` · `w2m_stats` · `w2m_report` · `w2m_memory` · `w2m_approvals` · `w2m_cancel` · `w2m_council` · `w2m_chat` · `w2m_update` · `w2m_tasks` · `w2m_reduce` · `w2m_joint_plan` · `w2m_joint_round` · `w2m_joint_status` · `w2m_intent` · `w2m_show_me`
 
 `p2p_webrtc_status` · `p2p_webrtc_start` · `p2p_webrtc_stop` · `p2p_webrtc_probe`
 
@@ -228,7 +244,7 @@ Known gaps：
 
 一个 DeepSeek 账号。一句话。你自己的每一台机器跑同一个项目。
 
-### 八大核心功能
+### 九大核心功能
 
 1. **同一账号登录自动编队入队**：新机器自动派生身份、加入编队，出现在 `w2m_devices`，无需手动配对。
 2. **编队聊天框**：`w2m_chat` 打通编队内沟通，消息存储与配额已就绪；composer 面板与「编队群组」标签共享记录。
@@ -238,6 +254,8 @@ Known gaps：
 6. **全局文件夹读写黑白名单**：保护系统盘和个人/工作文件夹，把“限制 or 全开”变成可配置的精细边界。
 7. **远程桌面（仅查看，1 帧/秒）**：设置里打开「远程桌面」后可在远程桌面页选择在线目标并连接；只传画面，不发送鼠标/键盘。
 8. **备份&还原（v3.5.0）**：左侧边栏面板 + 每天 22:00 全会话自动备份；内容寻址仓库、`old/` 旧版本与密封整文件副本、按会话还原（doctor + 注册表协议 + 安装 Harness 的运行时终审）、`.tar.zst` 归档与全量校验；三种保护状态（默认不加密 / 账户 ID 比对 / 4-6 位 PIN）。
+9. **ShowMe（v3.8.x Skill 子插件）**：`w2m_wait` / `w2m_report` / `w2m_reduce` / `w2m_joint_status` / `w2m_team_status` 返回后，在支持 `presentResult` 的宿主中工具卡按结果结构自动展示舰队状态表、评分矩阵、diff、树、伪代码、Mermaid；需要落盘 HTML 时可调用 `w2m_show_me`；选择器是纯函数，可关闭，不输出凭据。
+10. **Skill 子插件注册表（v3.8.2）**：`skills/<name>/SKILL.md` 即一个技能；`w2m_skills` 只读列出/读取已校验技能，新增技能无需改代码。同一注册表通过 `ctx.inject(['skills'])` + `registerProvider` 挂进 DSH 原生 SkillRegistry（provider `w2m-plugin`，rank 500），原生技能目录与 `w2m_status.skills` 都能看到真实挂载结果。随包提供 `show-me`、`visual-pr`、`fleet-retro` 及四个既有技能；`node scripts/skill-check.mjs skills`、`test:skills` 与 `test/skill-provider.test.mjs` 守住目录与挂载契约。
 
 ### 安装（DSH 插件）
 

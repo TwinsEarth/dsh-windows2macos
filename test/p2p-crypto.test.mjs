@@ -1750,6 +1750,36 @@ describe('crypto: §7.8 rekey does not lose a frame that was in flight', () => {
     }
   });
 
+  it('does not retire the epoch the peer is still sending under', () => {
+    // Regression: a local rekey started a retention countdown on the peer's current epoch. The peer
+    // had not rekeyed, so every frame it sent after the window was dropped as STALE_EPOCH while the
+    // channel still reported `secure` and `ready` -- a silent, permanent one-way deafness.
+    let clock = 1_000_000;
+    const { initiator, responder } = sessionPair({
+      session: 0x94,
+      tuning: { rekeyMessages: 1_000_000, rekeyMs: 120_000, retentionMs: 5_000, nowMs: () => clock },
+    });
+    // Keep the initiator on epoch 0 so the responder's rekey really is the only one.
+    initiator.rekeyMs = 1_000_000_000;
+    initiator.epochStartedAt = clock;
+    responder.epochStartedAt = clock;
+
+    const first = initiator.encrypt(true, frameOf(KIND.DATA, 0x94, dataBody(1, 0, 1, Buffer.from('a'))));
+    assert.equal(responder.decrypt(false, first).ok, true);
+
+    clock += 130_000;
+    const rekeyed = responder.encrypt(false, frameOf(KIND.DATA, 0x94, dataBody(2, 0, 1, Buffer.from('b'))));
+    assert.equal(rekeyed.readUInt8(6), 1, 'the responder really rekeyed while the initiator did not');
+    assert.equal(initiator.decrypt(true, rekeyed).ok, true);
+
+    // Past the 5s retention of epoch 0, the initiator -- still on epoch 0 -- sends again.
+    clock += 60_000;
+    const late = initiator.encrypt(true, frameOf(KIND.DATA, 0x94, dataBody(3, 0, 1, Buffer.from('c'))));
+    assert.equal(late.readUInt8(6), 0, 'the initiator is still on epoch 0');
+    const opened = responder.decrypt(false, late);
+    assert.equal(opened.ok, true, `the peer's current epoch must stay usable: ${opened.reason ?? ''}`);
+  });
+
   it('drops an epoch it has retired, so the retention is a window and not a promise', () => {
     let clock = 1_000_000;
     const { initiator, responder } = sessionPair({

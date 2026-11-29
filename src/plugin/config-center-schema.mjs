@@ -41,6 +41,7 @@ export const CONFIG_GROUPS = Object.freeze([
       a('stunServers', 'STUN 服务器', []),
       s('stateDir', '状态目录', '', { note: '空 = <DSH_HOME>/xclient。' }),
       s('projectDir', '项目目录', '', { note: '空 = 宿主进程 cwd。' }),
+      j('showMe', 'ShowMe 结果可视化', { enabled: true, html: true, maxMarkdownChars: 20000, maxHtmlBytes: 262144, artifactDir: '' }, { note: 'JSON 对象；enabled=false 关闭自动可视化，html=false 不写 artifact，artifactDir 空 = <stateDir>/show-me。' }),
       sec('fleetKey', '编队 Key', '', { writable: false, note: '由「编队绑定」页写入独立 fleet-config.json，避免两处真源。' }),
       e('fleetKeyPolicy', '编队 Key 策略', 'home', ['home', 'account', 'config']),
     ],

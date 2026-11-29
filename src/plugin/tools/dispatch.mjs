@@ -1158,7 +1158,7 @@ export function registerRun(ctx, deps) {
           type: 'string',
           enum: ['replicate', 'split', 'broadcast', 'pipeline', 'mapreduce'],
           description:
-            'replicate: every machine runs the whole command. split: each machine takes its share by index. ' +
+            'replicate: every online machine runs the whole command; historical/offline devices are excluded unless include_offline is true. split: each online machine takes its share by index. ' +
             'broadcast: one machine runs it and every other machine is told the outcome without running anything ' +
             '(pair with executor_machine_id to choose which). pipeline: every machine runs the whole chain from ' +
             '`stages`, in order, stopping at the first stage that fails. Defaults to replicate.',
@@ -1958,7 +1958,16 @@ export function registerRun(ctx, deps) {
          * roster as "everything is current" -- an unreadable roster is not evidence of anything.
          */
         let roster = null;
-        if (narrowedTo !== null || versionGateActive) {
+        // D1: a default replicate/split/pipeline also needs the roster, to pin the online set.
+        // Reading it only for a narrowed target or an active version gate left the 268-lease
+        // behaviour intact whenever the fleet was already at the minimum version.
+        const needsRosterForAutoTarget =
+          cfg.autoTargetOnline !== false &&
+          narrowedTo === null &&
+          assignedTo === null &&
+          mode !== 'broadcast' &&
+          args?.include_offline !== true;
+        if (narrowedTo !== null || assignedTo !== null || versionGateActive || needsRosterForAutoTarget) {
           // F-4 (3.7.6): `GET /v1/devices` authenticates a *device*, not an operator. Reading the
           // roster with the operator token returned 401, so the gate degraded to UNVERIFIABLE on
           // every ordinary dispatch while joint-dev (which passes its device token) read the same
@@ -1998,6 +2007,43 @@ export function registerRun(ctx, deps) {
                 hint: 'pick another machine in the composer, or clear the selection to dispatch to the whole fleet',
               },
             );
+          }
+        }
+
+        /**
+         * D1: an unqualified replicate/split/pipeline must not inherit every historical device.
+         *
+         * The relay is the authority and should already filter by liveness, but a stale relay roster
+         * can still build a lease for a device that has not spoken for days. That is not a
+         * cosmetic count: one `w2m_run` against a 268-device registry produced 252 expired leases
+         * and diluted a four-machine success to `partial`. When the roster has a smaller online set
+         * than its total, pin the task to that online set. A fully online fleet is left to the relay
+         * so the wire stays byte-identical; an explicit `include_offline`, `assignee`, broadcast
+         * executor, or composer selection remains authoritative.
+         */
+        let autoTargetSummary = null;
+        if (
+          cfg.autoTargetOnline !== false &&
+          roster?.ok === true &&
+          narrowedTo === null &&
+          assignedTo === null &&
+          mode !== 'broadcast' &&
+          args?.include_offline !== true
+        ) {
+          const total = Array.isArray(roster.machines) ? roster.machines.length : 0;
+          const onlineIds = [...new Set(
+            (roster.machines ?? [])
+              .filter((machine) => machine?.online === true && typeof machine.machine_id === 'string')
+              .map((machine) => machine.machine_id)
+              .filter((machineId) => machineId !== ''),
+          )];
+          if (onlineIds.length > 0 && onlineIds.length < total) {
+            payload.target_machines = onlineIds;
+            autoTargetSummary = {
+              sent: onlineIds.length,
+              total,
+              excluded: total - onlineIds.length,
+            };
           }
         }
 
@@ -2363,6 +2409,7 @@ export function registerRun(ctx, deps) {
             task_id: result.json?.task_id ?? null,
             seq: result.json?.seq ?? null,
             transport_policy: transportPolicy,
+            ...(autoTargetSummary === null ? {} : { auto_targets: autoTargetSummary }),
             ...(taskTier === null ? {} : { task_tier: taskTier }),
             ...(jointBound === null ? {} : { joint_execution: jointBound }),
             leases: result.json?.leases ?? [],
@@ -2460,6 +2507,8 @@ export function registerWait(ctx, deps) {
         'divergence are all reported as values, not as tool failures. If the wait window elapses ' +
         'first, says so and leaves the task runnabl - call again to keep waiting. ' +
         'With joint_round_id, the terminal per-machine outputs are bound to the execution record; ' +
+        'when it is omitted, the tool locates the initiator round bound to this task and binds there ' +
+        'too (a task that was never a joint execution stays a plain wait). ' +
         'an optional stdout_ref is recorded as an ArtifactRef (metadata only), content_complete stays ' +
         'false when a candidate has no ref, and a hash alone is never a scoreable proposal.',
       parameters: {
@@ -2493,10 +2542,23 @@ export function registerWait(ctx, deps) {
         if (taskId === '') {
           throw new W2MError('W2M_BAD_TASK_ID', '`task_id` must be a non-empty string');
         }
-        const jointRoundId =
+        let jointRoundId =
           typeof args?.joint_round_id === 'string' && args.joint_round_id.trim() !== ''
             ? args.joint_round_id.trim()
             : null;
+        // The round id is recorded on the task by `w2m_run`, but a caller can wait without passing
+        // it. Locate the initiator's bound execution so the task's own result still closes the
+        // PlanA step; a plain task is simply not found and stays a plain wait.
+        if (
+          jointRoundId === null &&
+          fleetJointService !== null &&
+          typeof fleetJointService.findExecutionByTask === 'function'
+        ) {
+          const located = fleetJointService.findExecutionByTask({ taskId });
+          if (located?.ok === true && typeof located.round_id === 'string' && located.round_id !== '') {
+            jointRoundId = located.round_id;
+          }
+        }
         let jointResults = null;
         // The relay's broadcast aggregate can contain observer rows from machines that never
         // executed this task. Keep the execution binding authoritative instead of forwarding

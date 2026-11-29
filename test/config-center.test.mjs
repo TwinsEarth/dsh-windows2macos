@@ -68,11 +68,15 @@ describe('config-center: the catalogue is the page contract', () => {
     const body = await (await entry.fetch(new Request('http://host/api/w2m/config-center'))).json();
     assert.equal(body.ok, true);
     assert.equal(body.summary.groups, 10);
-    assert.equal(body.summary.fields, 117);
-    assert.equal(body.summary.writable, 116);
+    assert.equal(body.summary.fields, 118);
+    assert.equal(body.summary.writable, 117);
     assert.equal(body.groups.some((group) => group.id === 'dsh-p2p-webrtc'), true);
     assert.equal(body.groups.some((group) => group.id === 'dsh-backup'), true);
     assert.equal(body.groups.some((group) => group.id === 'dsh-backup-plugin'), true);
+    const showMe = body.groups.find((group) => group.id === 'w2m').fields.find((field) => field.key === 'showMe');
+    assert.equal(showMe.type, 'json');
+    assert.equal(showMe.value.enabled, true);
+    assert.equal(showMe.value.maxMarkdownChars, 20000);
 
     const desktop = body.groups.find((group) => group.id === 'dsh-desktop');
     assert.equal(desktop.disabled, true);
@@ -121,6 +125,24 @@ describe('config-center: line-preserving writes', () => {
     assert.match(text, /# a comment between rows/);
     assert.match(text, /machineName: 'lab-01'/);
     assert.match(text, /staleAfterMs: 90000/);
+  });
+
+  it('writes the ShowMe JSON field as a real w2m config object', async () => {
+    const dir = fixture('showme');
+    const file = join(dir, 'cordis.patch.yml');
+    const { entry } = mount(dir);
+    const response = await post(entry, {
+      action: 'save',
+      changes: [{ row: 'w2m', key: 'showMe', value: { enabled: false, html: false, maxMarkdownChars: 5000, maxHtmlBytes: 65536, artifactDir: '' } }],
+    });
+    assert.equal(response.status, 200, await response.clone().text());
+    const body = await response.json();
+    assert.equal(body.ok, true, JSON.stringify(body));
+    assert.match(readFileSync(file, 'utf8'), /showMe:/);
+    const after = await (await entry.fetch(new Request('http://host/api/w2m/config-center'))).json();
+    const field = after.groups.find((group) => group.id === 'w2m').fields.find((candidate) => candidate.key === 'showMe');
+    assert.equal(field.value.enabled, false);
+    assert.equal(field.value.maxMarkdownChars, 5000);
   });
 
   it('refuses an out-of-bounds value without touching the file', async () => {

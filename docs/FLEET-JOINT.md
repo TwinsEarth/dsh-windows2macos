@@ -17,7 +17,7 @@
 3. 普通任务单机执行并记录/复用；关键任务才按模式转 PlanB 多机重算与评分。
 4. 发起机用 `analyze(analysis_json, steps_json)` 调既有 `buildPlan`，生成计划写入 **joint-dev** 计划目录，round 进入 `planned`。
 5. 计划必须由 operator 用既有审批链签名；`mark_dispatched` 调 `assertDispatchAllowed`，没有有效审批返回 `JOINT_DISPATCH_NOT_APPROVED`。
-6. 审批通过后 round 进入 `running`；各机执行并 `report`；发起机汇总。
+6. 审批通过后 round 进入 `running`；各机执行并 `report`；发起机汇总。远端机没有本地 round、无法 `report` 时，`w2m_wait` 会按 task_id 找回绑定的 round，并用 relay 的逐机执行结果作为 `stepDone` 的第二证据；`w2m_run`/`w2m_wait` 都不要求调用方额外记住 round id。
 7. 超过 30 分钟没有进度，`tick` 标记 `progress.overdue`，不自动失败。
 8. 其余机器步骤全部 `done` 后，最后一台超过 1 小时无结果，标记弃权，生成 `reassignment`（`requires_operator_approval: true`），**不自动重派**。
 

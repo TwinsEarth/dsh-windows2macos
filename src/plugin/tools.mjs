@@ -133,6 +133,10 @@ import { createAskStore } from './ask-store.mjs';
 import { createDiscoverySource } from './mdns-discover.mjs';
 
 import { registerCancel, registerHistory, registerReduce, registerReport, registerRun, registerTasks, registerWait } from './tools/dispatch.mjs';
+import { registerShowMe } from './tools/show-me.mjs';
+import { registerSkills } from './tools/skills.mjs';
+import { registerSkillProvider } from './skill-provider.mjs';
+import { createJsonOutput, createShowMeToolOutput } from './show-me.mjs';
 import { registerDevices, registerStats, registerStatus, registerUpdate } from './tools/fleet.mjs';
 import { registerApprovals, registerCouncil } from './tools/governance.mjs';
 import { registerChat, registerIntent, registerMemory } from './tools/memory.mjs';
@@ -364,11 +368,9 @@ export async function apply(ctx, config = {}) {
   // one log line and an `available: false` block in the answer - never a failure of the tool.
   const discovery = createDiscoverySource({ logger: ctx.logger });
 
-  /** Text output: rendered as JSON, because every one of these tools answers with a structure. */
-  const jsonOutput = {
-    schema: { type: 'string' },
-    render: (_args, value) => [{ type: 'text', text: value }],
-  };
+  /** Text output: canonical JSON, with a result-driven ShowMe card for the UI. */
+  const jsonOutput = createJsonOutput(cfg.showMe);
+  const showMeOutput = createShowMeToolOutput(cfg.showMe);
 
   // -------------------------------------------------------------------------------------------
   // 1. w2m_device - read-only
@@ -468,7 +470,19 @@ export async function apply(ctx, config = {}) {
 
   registerReport(ctx, { cfg, defineTool, jsonOutput });
 
-  registerStatus(ctx, { currentApprovals: () => approvals, cfg, config, defineTool, jsonOutput, p2p, targetRoutes });
+  // ShowMe: result-driven presentation. It reads a finished result (task report, local joint round,
+  // or result_json) and writes an optional self-contained HTML artifact. It does not dispatch,
+  // cancel, or mutate a task.
+  registerShowMe(ctx, { cfg, defineTool, output: showMeOutput, fleetJointService });
+
+  // Skill sub-plugin registry: list/read validated `skills/<name>/SKILL.md` entries. This is a
+  // read-only window; the host still owns skill invocation, and adding a skill needs no code.
+  registerSkills(ctx, { defineTool, output: jsonOutput });
+  // The same `skills/` registry, mounted into the host's own catalog. This is what makes a W2M
+  // skill invocable by the host rather than merely readable through `w2m_skills`.
+  const skillMount = registerSkillProvider(ctx);
+
+  registerStatus(ctx, { currentApprovals: () => approvals, cfg, config, defineTool, jsonOutput, p2p, targetRoutes, skillMount });
 
   // -------------------------------------------------------------------------------------------
   // Optional: bring up relay + agent in this process

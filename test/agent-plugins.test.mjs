@@ -40,11 +40,11 @@ import {
 const SKILLS_DIR = fileURLToPath(new URL('../skills', import.meta.url));
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
-describe('the four shipped skills satisfy both hosts', () => {
+describe('the seven shipped skills satisfy both hosts', () => {
   const { names, problems } = checkSkills(SKILLS_DIR);
 
   it('finds every skill and reports no problem', () => {
-    assert.deepEqual(names, ['fleet-control', 'memory-sync', 'resource-schedule', 'session-ref']);
+    assert.deepEqual(names, ['fleet-control', 'fleet-retro', 'memory-sync', 'resource-schedule', 'session-ref', 'show-me', 'visual-pr']);
     assert.deepEqual(problems, []);
   });
 

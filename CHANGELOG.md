@@ -2,22 +2,126 @@
 
 All notable changes to this project are documented here.
 
-## [3.8.1] — 2026-11-29
+## [3.8.2] — 2026-11-29
 
-> 对外发布版本。3.8.0 是内部最终验收基线，未对外发布；3.8.1 在同一代码线上合入 `main` 的 v3.7.6–v3.7.8 修复后对外发布，功能面以 3.8.0 最终验收包为准，差异为版本号、主线修复与发布记录。
+> 3.8.2 是 3.8.0/3.8.1 之后的真机闭环与 Skill 子插件版本。发布前必须通过 `scripts/preflight.mjs` 与
+> `npm run test:all`；本节的“测试”数字以最终一次全量运行为准，不以单套件代替全量。
 
-### release: 四方发布
+### feat(skills): 可无限扩展的 Skill 子插件注册表
 
-- **发布通道**：Git tag `v3.8.1`、GitHub Release、GitHub Packages、npm 使用同一份 tarball；Release 资产为 `dist/twinsearth-w2m-dsh-plugin-3.8.1.tgz` 与 `dist/SHA256SUMS`。
-- **发布门禁**：Release workflow 在 tag 上重跑 `node scripts/preflight.mjs`、`npm run test:fleet-joint`、确定性打包断言、packed-tree 与 `verify-installed`，通过后才创建 Release 并向两个 npm registry 发布。
-- **继承 3.8.0 最终验收**：全量基线 4954 tests / 4918 pass / 0 fail / 36 skipped；四机真实物理机 headless 验收 `ok=4`、exit 0；联合 PlanA 四步全部 `ok`，详见 `docs/` 与验收报告。
-- **合入主线修复**：保留 `main` 的 v3.7.6–v3.7.8 修复，包括远程桌面传输回退与 P2P 诊断、WebRTC provider 缺失上报、GPW 扩展 UNC 前缀加固及对应回归测试。
-- **发布门禁修正**：tag 上首次 preflight 在空 `DSH_HOME` 的 runner 上暴露出四个发布阻塞：tool-surface 快照依赖 runner 是否配对、preflight 仍按 18 个工具断言、8 个 3.8.x 套件未接入 `scripts.test`、3.8.1 验收记录缺失。已用一次性设备 fixture 固定 19 工具快照、把 preflight 的 packed-tree 断言校准到 19、将 8 个套件接入 `test`/`test:all`，并补 `docs/acceptance/3.8.1/W2M-381-FOUR-WAY-RELEASE.json`。第二次 preflight 又发现 `accepted-orphans` 测试在干净 checkout 上假定 `.test-fixtures/` 已存在；该测试现在自行创建父目录。
+- **目录即注册表**：`skills/<name>/SKILL.md` 是唯一契约；新增技能只加目录和文件，不改代码、不改工具表。
+  `src/plugin/skill-registry.mjs` 零依赖解析标量 frontmatter，校验 slug、name/目录一致、description 上限、
+  200 字符正文下限、布尔 invocation 字段和未知字段；坏目录进入 `problems`，不阻断插件挂载。
+- **只读工具**：新增第 21 个工具 `w2m_skills`（`action=list|read`）。`list` 返回名称、描述、调用策略、
+  许可证、路径、正文 SHA-256，不返回正文；`read` 只接受 slug，先过正则再拼路径，`../` 无法逃出 `skills/`。
+- **技能二/三**：新增 `skills/visual-pr`（改编自 HumanLayer，只读展示 PR/变更，绝不调用 `gh`、推送或改远端）
+  和 `skills/fleet-retro`（W2M 原创，按 task/lease/round/report 记录做证据化复盘，不代关 round）。
+- **原生挂载**：`src/plugin/skill-provider.mjs` 通过 `ctx.inject(['skills'])` + `skills.registerProvider`
+  注册 provider `w2m-plugin`（rank 500），把同一 `skills/` 目录挂进 DSH 原生 SkillRegistry；`list()` 每次重扫，
+  `get()` 只按 slug 读取。`w2m_status.skills` 返回 `{supported,mounted,provider,count,names,problems,reason}`；
+  无 skills 服务或重复注册时 `mounted:false` 并给出原因。TOFUTURE 真机重启后原生目录从 7 项变为 14 项
+  （7 个 W2M + 7 个 bundled）。
+- **测试接入**：`test/skill-registry.test.mjs` 6 条、`test/skills-tool.test.mjs` 2 条、`test/skill-provider.test.mjs`
+  6 条；`test:skills` 与 `test` / `test:all` 已接入。`scripts/skill-check.mjs skills` 对 7 个技能输出
+  `problems: 0`；`test/agent-plugins.test.mjs` 的清单同步为 7 个。
+
+### feat(show-me): Teams 结果自动进入 ShowMe，不再只覆盖主插件
+
+- **roster 视图**：`looksLikeFleet()` 识别 `roster.members` / `members[].machine_id`；`fleetRows()` 把
+  `w2m_team_status` 的成员表映射为舰队表，保留 `online`/`stale`/`source`，不再落成纯文本 JSON。
+- **Teams 输出**：`teams-plugin.mjs` 默认使用 `createJsonOutput({enabled:true})`；`w2m_team_status` 的
+  `presentationMeta` 真实返回 `show_me.type=fleet_status`。调用方传入 `output` 仍优先；ShowMe 关闭时
+  `presentationMeta` 返回 `null`，安全降级为原始 JSON。
+- **测试**：`test/show-me-teams.test.mjs` 3 条，覆盖选择器、真实 `w2m_team_status` 元数据和关闭路径；
+  `test:show-me` 已纳入该套件。
+
+### fix(fleet-joint): 人类在场审批与跨机 stdout 投影（3.8.2 真机闭环）
+
+- **人类确认（D4）**：`plan-store` 校验 `humanConfirmation`（`method='tty'`、`tty=true`、plan/challenge
+  SHA-256、可解析 `confirmed_at`），并把 `human_confirmation` 纳入签名体；`loadApproval` / `assertDispatchAllowed`
+  新增 `requireHuman`，错误码 `APPROVAL_HUMAN_CONFIRMATION_REQUIRED` / `..._INVALID`。`w2m-joint approve`
+  先检查 `stdin.isTTY`，TTY 下生成 16-byte 随机挑战，要求人工输入 `APPROVE <plan前12位> <challenge>`；
+  `status` / `dispatch` 默认 `requireHuman:true`。真实旧审批已证明“签名有效但无人类记录”会被门禁拒绝。
+- **stdout 证据（D6）**：`projectArtifactRef` 对 `stdout_ref` / `stderr_ref` 做闭集投影，只保留
+  `v/object_id/task_id/step_id/machine_id/kind/sink.kind/cipher/plain/created_at/hmac` 等元数据，删除
+  `rel_path`/`path`/`sink_path`/正文；`v`、`sink.kind`、`cipher.bytes`、`plain.bytes`、`task_id`、`kind`
+  非法时整体丢弃并记 `stdout_ref_invalid`。top-level、nested envelope、report aggregate 三处生效；report
+  只保留 `stdout_ref` 元数据，删除 `stdout_head`；relay blob 端点继续 403。
+- **测试**：`test/operator-key-approval.test.mjs` 16/16、`test/joint-dev-plan-store.test.mjs` 11/11、
+  `test/relay-p0-projection.test.mjs` 10/10；D4+D6+tools-surface 合并 40/40。
+
+### fix(fleet): D1 replicate 在线集合、D2 PlanA 远端 report/closeout
+
+- **D1**：未指定 `assignee`、未选 composer 目标、未开 `include_offline` 的 `replicate/split/pipeline/mapreduce`，
+  在在线集合小于设备总数时显式发送 `target_machines=<online ids>`，返回 `auto_targets {sent,total,excluded}`；
+  `include_offline:true`、`assignee`、`broadcast` 与 composer 选择仍由调用方/relay 权威。
+- **D2**：`stepDone()` 先看本地 `reports`；无本地报告时，按 `plan_steps[].task_id` 找 `round.executions[].results`，
+  只有 `refusal_reason` 为空且 `exit_code===0` / 成功状态才算 done。`recordExecutionResults()` 保存后
+  `tickRound()`，产生事件时保存并审计；`findExecutionByTask({taskId})` 只在发起机最近 200 个 round 中定位；
+  `w2m_wait` 未显式传 `joint_round_id` 时自动绑定，普通任务保持普通 wait。
+- **边界**：D2 第二证据不伪造 `reports`、不替代评分/审批，也不改变 `JOINT_REPORT_STEP_NOT_YOURS` 的越权拒绝。
+
+### fix(release): 工具面与安装探针校准到 21 个主插件工具
+
+- **口径**：主插件 21 个工具，opt-in 子插件另加 19 个，整包 40 个；`w2m_show_me` 与 `w2m_skills` 都在主插件面。
+- **探针**：`scripts/verify-installed.mjs` 期望列表加入 `w2m_skills`，`scripts/preflight.mjs` 的 packed
+  tree 断言从 18 校准到 21；`test/tools-surface.test.mjs` 名称表与 canonical digest 同步更新，
+  `test/claims.test.mjs`、`test/tools.test.mjs`、`test/p2p-plugin.test.mjs` 计数同步。
+- **边界**：工具面摘要只证明注册面变化，不证明宿主 UI 已消费 `presentResult`；后者必须用真机 UI 证据，
+  不以 `presentationMeta` 返回值冒充。
+
+### fix(p2p): 冷启动配对、发送窗口与失败 round 的真实状态
+
+- **冷启动配对**：共享 pool 不在进程启动时预连所有 peer；WebRTC 房间要求两侧同时 `ensure`。单侧
+  `p2p_webrtc_start(peerMachineId=<peer>)` 会得到 `WEBRTC_SIGNAL_PEER_TIMEOUT`，两侧并发启动才能
+  `state=ready` / `secure`。PlanB 的 invite 仍只走 P2P，不因冷启动回落 relay。
+- **发送窗口**：`FleetJointP2PBus` 默认 `sendTimeoutMs` 从 15s 提到 45s，覆盖 transport 的 30s
+  `DEFAULT_CONNECT_TIMEOUT_MS`；旧值会在 DataChannel 建链完成前先报 `JOINT_P2P_SEND_TIMEOUT`。
+  `test/fleet-joint-p2p.test.mjs` 增加默认窗口断言。
+- **失败不落假 round**：PlanB `open` 在全部 invite 失败（`sent.length===0`）时把预写 round 移到
+  `rounds/aborted/<round_id>.json`，`listRounds()` 不再列出 `collecting` 假状态；响应只返回
+  `round_id/aborted/invite`，审计保留 `round.open_aborted`。部分失败仍保留本机 round，避免丢本地状态。
+- **状态不再假阴性**：`w2m_status.p2p.webrtc` 读取 `getSharedWebRtcPool()` 的实时 diagnostics；共享 pool
+  已 ready 时 `enabled/buildable=true`、`signal_url` 来自 pool，并新增 `shared_pool` 块。旧实现只看
+  `w2m` 行配置，会在 Teams/PlanB 已使用 pool 时错误报告 “signalUrl is not set”。
+- **测试**：`test/fleet-joint-service.test.mjs` 新增全失败回滚断言；定向 72/72 通过。
+
+### 真机证据（与发布同源）
+
+- D3 四台重启后 `dsh-teams` 真实加载：工具面 TOFUTURE 65 / HSD 46 / IM2A 49 / Mac 87；四台
+  `w2m_team_status` 均 `ok:true`、`roster.count=20`、`roster.online=4`、`data_plane.available=true`、
+  `pool.ok=true`。
+- D5 四台 WebRTC provider 均存在；TOFUTURE host + HSD client 同 room `w2m-pair-99539f84787fde9b5a252938`，
+  双方 `state=ready`、`secure`，TOFUTURE `path=direct`。单侧起会 `WEBRTC_SIGNAL_PEER_TIMEOUT`，这是配对
+  时序事实，不是 provider 缺失。
+- 3.8.2 的四机 replicate、PlanA 全流程、PlanB pool/API/SDK、Teams V2 五支柱和数据面结果以
+  `E:\DBH\W2M-3.8.2-真机跨网络测试报告-2026-11-29.md` 的最终章节为准；未通过项在该报告中如实标注。
+
+### 历史版本 3.8.1 与 3.8.0
+
+3.8.1 的四方发布记录见 `E:\DBH\W2M-3.8.1-四方发布报告.md`；3.8.0 的 D1/D2/ShowMe 切片见下节。
+本节保留 3.8.0 原文，不把 3.8.1 的发布资产或四机版本冒充 3.8.2 证据。
 
 ## [3.8.0] — 2026-11-28
 
 > 按用户指定的本轮发布口径，本节由 3.9.0 重编号为 3.8.0；`3.8.4` 及更早条目保留为历史记录，不据此推导发布顺序。
 > `3.8.1`–`3.8.4` 的旧段落保留原文，但降级为三级标题，不参与“最新版本/降序”判定；当前发布版本为 `3.8.0`。
+
+### fix(report §6): D1 replicate 在线集合与 D2 PlanA 闭环
+
+- **D1 replicate 扇出**：未指定 `assignee`、未选 composer 目标、未开 `include_offline` 的 `replicate` / `split` / `pipeline` / `mapreduce`，在 `GET /v1/devices` 的在线集合小于设备总数时，显式发送 `target_machines=<online ids>`，不再让历史静默设备各占一张租约。全在线时保持原 payload；`include_offline:true`、`assignee`、`broadcast` 与 composer 选择仍由调用方/relay 权威。返回新增 `auto_targets { sent, total, excluded }`，让“为什么只租了这几台”可审计。`tests/fleet-target.test.mjs` 55/55。
+- **D2 PlanA 闭环**：`stepDone` 先看本地 `reports`；没有 report 时，允许把已绑定 task 的 relay 逐机执行结果作为第二证据（`exit_code=0` 或成功的 `status`）。`recordExecutionResults` 写入后调用 `tickRound`，所有 step 都完成时自动进入 `verifying`；`w2m_wait` 在未传 `joint_round_id` 时通过 `findExecutionByTask(taskId)` 找回发起机已绑定的 round，远端机无需本地 report，发起机也不能代报。`tests/fleet-joint-p0-390-service.test.mjs` 11/11、`tests/w2m-wait-joint-entry-390.test.mjs` 5/5。
+- **边界**：D1 是对 relay 行为的上游 fail-safe，不改变 `include_offline` 语义；D2 的第二证据只用于 `stepDone`，不伪造 `reports`、不替代评分/审批，也不改变 `JOINT_REPORT_STEP_NOT_YOURS` 的越权拒绝。
+
+### feat(show-me): 结果驱动的 ShowMe Skill 子插件
+
+- **上游引用**：改编自 HumanLayer `skills` 的 `plugins/show-me/skills/show-me/SKILL.md`（MIT，Copyright (c) 2026 HumanLayer）；完整许可见 `THIRD_PARTY_NOTICES.md`，差异见 `docs/SHOW-ME.md`。
+- **触发语义**：上游由用户 `/show-me` 触发；W2M 在 `w2m_wait` / `w2m_report` / `w2m_reduce` / `w2m_joint_status` 结果返回后由 `skills/show-me` 自动触发，不要求用户再喊一次。
+- **选择器**：`src/plugin/show-me.mjs` 的 `selectShowMe()` 是纯函数，按结果结构选择 `fleet_status`、`score_matrix`、`diff`、`call_tree`、`file_tree_diff`、`component_tree_diff`、`pseudocode`、`mermaid_sequence`、`mermaid_flowchart`、`html_infographic`；没有结构时返回 `text_summary`，不强行画图。
+- **工具**：新增第 20 个工具 `w2m_show_me`，支持 `result_json` / `task_id` / `round_id`，可选强制 `kind` 与 `format`；HTML 只写 `<stateDir>/show-me`，文件名由 `safeId()` 生成，返回 `html_sha256` 与字节数。
+- **自动工具卡**：共享 `jsonOutput` 增加 `presentationMeta()` / `presentResult()`，模型仍收到原始 JSON；宿主不支持 `presentResult` 时安全降级为原始结果，不伪造“已可视化”。
+- **配置**：主插件 `w2m` 参数中心新增 `showMe` JSON 字段（`enabled` / `html` / `maxMarkdownChars` / `maxHtmlBytes` / `artifactDir`），默认 `enabled:true`。`enabled:false` 时 `w2m_show_me` 返回 `SHOW_ME_DISABLED`。
+- **测试**：`test/show-me.test.mjs` 14 条、`test/show-me-tool.test.mjs` 5 条；`test/tools-surface.test.mjs`、`test/tool-cards.test.mjs`、`test/config-center.test.mjs` 已同步 20 工具与 118 字段口径。
 
 ### fix(fleet-joint): 3.8.0 版本校正与执行/聚合链接口
 

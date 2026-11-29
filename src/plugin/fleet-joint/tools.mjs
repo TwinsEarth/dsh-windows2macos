@@ -41,6 +41,7 @@ export function registerFleetJointTools(ctx, { defineTool, service, output, mach
             'status',
             'analyze',
             'mark_dispatched',
+            'sync_state',
             'propose',
             'close_proposals',
             'score',
@@ -363,6 +364,9 @@ export function registerFleetJointTools(ctx, { defineTool, service, output, mach
               base_commit: args?.base_commit,
             }),
           );
+        }
+        if (action === 'sync_state') {
+          return json(await service.publishRoundState({ roundId }));
         }
         if (action === 'mark_dispatched') {
           const evidence = parseJson(args?.dispatch_evidence_json, null);

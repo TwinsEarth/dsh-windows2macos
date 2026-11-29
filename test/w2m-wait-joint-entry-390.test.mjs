@@ -88,6 +88,55 @@ describe('3.9.0 w2m_wait joint entry', () => {
     }
   });
 
+  it('locates a bound joint round when the caller waits without joint_round_id', async () => {
+    const calls = [];
+    const { dir, tools } = harness({
+      findExecutionByTask(input) {
+        calls.push({ located: input.taskId });
+        return { ok: true, round_id: 'jr_auto_located' };
+      },
+      prepareExecutionResults(input) {
+        calls.push(input);
+        return { ok: true, round: {}, execution: { task_id: input.taskId, executing_machine_ids: ['m1'] } };
+      },
+      recordExecutionResults(input) {
+        calls.push(input);
+        return {
+          ok: true,
+          scoring_topology: { state: 'ready', result_complete: true, content_complete: false },
+          execution: { result_complete: true, content_complete: false, results_recorded_at: 5 },
+        };
+      },
+    });
+    const previousFetch = globalThis.fetch;
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      arrayBuffer: async () =>
+        Buffer.from(
+          JSON.stringify({
+            task: { task_id: 't_auto' },
+            aggregate: {
+              status: 'consistent',
+              machines: [{ machine_id: 'm1', status: 'ok', outcome: 'ok', exit_code: 0 }],
+            },
+          }),
+        ),
+    });
+    try {
+      const value = JSON.parse(
+        await tools.get('w2m_wait').execute({ task_id: 't_auto', wait_ms: 100, poll_ms: 25 }, {}),
+      );
+      assert.deepEqual(calls[0], { located: 't_auto' });
+      assert.equal(calls[1].roundId, 'jr_auto_located');
+      assert.equal(value.joint_results.round_id, 'jr_auto_located');
+    } finally {
+      globalThis.fetch = previousFetch;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('drops broadcast observer rows before binding execution results', async () => {
     const calls = [];
     const { dir, tools } = harness({

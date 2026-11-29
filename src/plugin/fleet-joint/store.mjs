@@ -58,6 +58,32 @@ export class FleetJointStore {
     return { ok: true, path, bytes: Buffer.byteLength(body, 'utf8') };
   }
 
+  /**
+   * Move a round that never reached a deliverable peer out of the live list.
+   *
+   * `open` persists the round before inviting peers so the invite frame has a stable id. When
+   * every invite fails, keeping that file would advertise a `collecting` round nobody can ever
+   * join. The file is moved under `rounds/aborted/` (never deleted) so diagnostics keep the
+   * failed attempt while `listRounds()` stops treating it as live.
+   */
+  abortRound(roundId) {
+    const path = this.roundPath(roundId);
+    if (path === null) return { ok: false, code: 'JOINT_ROUND_ID_INVALID' };
+    const target = join(this.roundsDir, 'aborted', `${roundId}.json`);
+    try {
+      ensureDir(join(this.roundsDir, 'aborted'));
+      renameSync(path, target);
+      return { ok: true, path: target, missing: false };
+    } catch (error) {
+      if (error?.code === 'ENOENT') return { ok: true, path: target, missing: true };
+      return {
+        ok: false,
+        code: 'JOINT_ROUND_ABORT_FAILED',
+        detail: String(error?.message ?? error).slice(0, 120),
+      };
+    }
+  }
+
   loadRound(roundId) {
     const path = this.roundPath(roundId);
     if (path === null) return { ok: false, code: 'JOINT_ROUND_ID_INVALID' };

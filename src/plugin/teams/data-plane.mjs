@@ -473,7 +473,7 @@ export class TeamsDataPlane {
       digest,
       bytes.length,
       delivered.ok === true,
-      delivered.ok === true ? null : TEAMS_DATA_CODE.SINK_FAILED,
+      delivered.ok === true ? null : (nonEmpty(delivered.reason) ?? nonEmpty(delivered.code) ?? TEAMS_DATA_CODE.SINK_FAILED),
     );
   }
 

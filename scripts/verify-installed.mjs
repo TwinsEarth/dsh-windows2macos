@@ -29,7 +29,7 @@ if (!existsSync(entry)) {
 
 // The fleet-joint tool surface is mounted only when a device identity is readable.
 // A fresh CI checkout has none, and that used to make this probe report 18 tools while
-// the package legitimately ships 19 on a paired machine. Use a throwaway identity when
+// the package legitimately ships 21 on a paired machine. Use a throwaway identity when
 // the caller did not provide one, so the probe measures the installed artifact rather
 // than the runner's pairing state.
 let fixtureDir = null;
@@ -88,6 +88,8 @@ const expected = [
   'w2m_intent', 'w2m_council',
   'w2m_joint_plan', 'w2m_joint_status', 'w2m_joint_round',
   'w2m_reduce',
+  'w2m_show_me',
+  'w2m_skills',
 ];
 const ok = registered.length === expected.length && expected.every((e) => names.includes(e));
 process.stdout.write(

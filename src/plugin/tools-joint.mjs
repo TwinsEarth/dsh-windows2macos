@@ -163,7 +163,7 @@ export function registerJointTools(ctx, { defineTool, stateDir, machineName, out
       if (plan.ok !== true) return json(plan);
       const key = loadOperatorKey();
       const trusted = key.ok === true ? [key.key_id] : [];
-      const gate = assertDispatchAllowed({ stateDir: dir, planSha, requireSignature: true, trustedOperatorKeyIds: trusted });
+      const gate = assertDispatchAllowed({ stateDir: dir, planSha, requireSignature: true, requireHuman: true, trustedOperatorKeyIds: trusted });
       const approval = loadApproval({ stateDir: dir, planSha, trustedOperatorKeyIds: trusted });
       return json({
         ok: true,
@@ -175,10 +175,11 @@ export function registerJointTools(ctx, { defineTool, stateDir, machineName, out
         budget_hint: plan.plan.budget_hint ?? null,
         task_tree_nodes: Array.isArray(plan.plan.task_tree) ? plan.plan.task_tree.length : 0,
         approval: approval.ok === true
-          ? { strength: approval.strength, approver: approval.approval.approver, expires_at: approval.approval.expires_at, key_id: approval.approval.operator_key?.key_id ?? null }
+          ? { strength: approval.strength, approver: approval.approval.approver, expires_at: approval.approval.expires_at, key_id: approval.approval.operator_key?.key_id ?? null, human_confirmed: approval.human_confirmed === true }
           : { state: approval.code },
         dispatch_allowed: gate.ok === true,
         blocked_by: gate.ok === true ? null : gate.code,
+        human_confirmed: gate.human_confirmed === true,
       });
     },
     presentCall: () => ({ card: 'generic', title: 'joint status', kind: 'read', rawInput: {} }),

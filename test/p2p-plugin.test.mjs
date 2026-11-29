@@ -736,8 +736,8 @@ describe('v0.4.0 config: stunServers', () => {
       // Pin the identity this assertion depends on. `fleet-joint` tools mount only when a device
       // identity exists, and without a scratch `stateDir` this case read whatever `DSH_HOME` a
       // preceding suite happened to leave behind: alone it saw the developer's real device.json and
-      // counted 19 tools; in the full serial run that variable pointed at a scratch home and it
-      // counted 18. A suite must not pass or fail based on a neighbour's cleanup.
+      // counted 21 tools; in the full serial run that variable pointed at a scratch home and it
+      // counted 20. A suite must not pass or fail based on a neighbour's cleanup.
       const dir = await makeScratchDir();
       await fs.writeFile(
         path.join(dir, 'device.json'),
@@ -746,7 +746,7 @@ describe('v0.4.0 config: stunServers', () => {
       );
       const { ctx, tools } = makeCtx();
       await applyPinned(ctx, { ...bundled, stateDir: dir });
-      assert.equal(tools.size, 19);
+      assert.equal(tools.size, 21);
     });
   });
 
