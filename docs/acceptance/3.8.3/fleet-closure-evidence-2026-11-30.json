@@ -120,7 +120,7 @@
       "checks": {"tests": true, "real_machine": true, "package": true, "gate": true, "deploy": true, "release": false},
       "release_ready": false
     },
-    "ballot_source": "two real DSH UI sessions: IM2A session-c74c338c-f4aa-4051-9b0a-be5a7e14202e and the HSD DSH window session; each proposed and scored",
+    "ballot_source": "two real DSH UI sessions: IM2A session-c74c338c-f4aa-4051-9b0a-be5a7e14202e and HSD session-12ba6e67-b2b0-43d4-8f65-fde2a2aefa5e; each proposed and scored",
     "hsd_round_state": "tallied (initiator closed; peer closeout not yet pushed by process-level sync_state)"
   },
   "sync_state": {
