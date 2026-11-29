@@ -11,13 +11,16 @@
  *   node bin/w2m-joint.mjs plan create --state <dir> --steps <steps.json> [--base-commit <sha>] [--title <text>]
  *   node bin/w2m-joint.mjs plan list  --state <dir>
  *   node bin/w2m-joint.mjs plan get   --state <dir> --plan <sha>
- *   node bin/w2m-joint.mjs approve    --state <dir> --plan <sha> --approver <name> --authority <n> [--ttl-min <n>] [--note <text>]
- *   node bin/w2m-joint.mjs status     --state <dir> --plan <sha>
- *   node bin/w2m-joint.mjs dispatch   --state <dir> --plan <sha> --dry-run
+ *   node bin/w2m-joint.mjs approve    --state <dir> --plan <sha> --approver <name> --authority <n> [--stage plan|final] [--ttl-min <n>] [--note <text>]   (interactive TTY only)
+ *   node bin/w2m-joint.mjs approve    --state <dir> --plan <sha> --approver <name> --authority <n> --agent [--agent-id <id>] [--stage plan|final]          (signed agent confirmation; no TTY)
+ *   node bin/w2m-joint.mjs status     --state <dir> --plan <sha> [--stage plan|final] [--agent]
+ *   node bin/w2m-joint.mjs dispatch   --state <dir> --plan <sha> --dry-run [--agent]
  *
  * Exit codes: 0 ok, 1 refusal (named code), 2 usage error.
  */
+import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
+import { createInterface } from 'node:readline/promises';
 
 import { deviceFilePath } from '../src/agent/identity.mjs';
 import { resolveStateDir } from '../src/util/cli.mjs';
@@ -27,13 +30,15 @@ import { abortMerge, advanceTarget, mergePatches } from '../src/plugin/joint-dev
 import { consumeMergeApproval, createMergeApproval, loadMergeApproval } from '../src/plugin/joint-dev/merge-approval.mjs';
 import { resolve as resolvePath } from 'node:path';
 import { negotiateFeatures, readRelayCapabilities } from '../src/plugin/relay-capabilities.mjs';
-import { dispatchPlanToRelay } from '../src/plugin/joint-dev/relay-dispatch.mjs';
+import { dispatchPlanToRelay, orderSteps } from '../src/plugin/joint-dev/relay-dispatch.mjs';
+import { inspectControlMessage } from '../src/plugin/joint-dev/redline.mjs';
 import { deliverArtifact } from '../src/agent/artifact-delivery.mjs';
 import { createTeamsDataPlaneFromEnv } from '../src/plugin/teams/data-plane.mjs';
 import { readOperatorToken } from '../src/plugin/operator-token.mjs';
 import { ensureOperatorKey, signApprovalPayload } from '../src/plugin/operator-key.mjs';
 import {
   approvePlan,
+  approvalWasConsumed,
   assertDispatchAllowed,
   consumeApproval,
   listPlans,
@@ -62,7 +67,7 @@ const fail = (code, detail) => { print({ ok: false, code, detail: detail ?? null
 const args = parseArgs(process.argv.slice(2));
 const [command, action] = args._;
 if (args['allow-unsigned-approval'] === true) fail('UNKNOWN_FLAG', '--allow-unsigned-approval was removed: joint approvals must be signed');
-const stateDir = resolveStateDir(typeof args.state === 'string' ? args.state : (process.env.W2M_JOINT_STATE ?? null), 'joint-dev');
+const stateDir = resolveStateDir(typeof args.state === 'string' ? args.state : (process.env.W2M_JOINT_STATE ?? null), '');
 
 if (command === 'plan' && action === 'create') {
   if (typeof args.steps !== 'string') fail('STEPS_REQUIRED', 'pass --steps <steps.json>');
@@ -111,6 +116,53 @@ if (command === 'approve') {
   const authority = Number.parseInt(String(args.authority ?? ''), 10);
   if (!Number.isInteger(authority)) fail('AUTHORITY_REQUIRED', 'pass --authority <0..100>');
   const ttlMin = Number.parseInt(String(args['ttl-min'] ?? '10'), 10);
+  // PlanB's merged plan needs a second, separate decision. The stage is part of the signed body,
+  // and the typed phrase differs so an operator cannot approve the merged plan by muscle memory.
+  const stage = args.stage === undefined ? 'plan' : String(args.stage);
+  if (stage !== 'plan' && stage !== 'final') fail('APPROVAL_STAGE_INVALID', 'pass --stage plan or --stage final');
+  const agentMode = args.agent === true || args.agent === 'true';
+  // D4/D10: a human approval must be created only at an interactive terminal, but an unattended
+  // PlanA run needs a reproducible, auditable alternative. `--agent` records a signed agent
+  // confirmation; it never impersonates a human, and PlanB's final gate still requires an explicit
+  // opt-in before accepting it.
+  let humanConfirmation = null;
+  let agentConfirmation = null;
+  if (agentMode) {
+    agentConfirmation = {
+      method: 'agent',
+      agent: typeof args['agent-id'] === 'string' && args['agent-id'] !== '' ? args['agent-id'] : String(args.approver),
+      stage,
+      confirmed_at: new Date().toISOString(),
+      plan_sha256: args.plan,
+    };
+  } else {
+    if (process.stdin.isTTY !== true) {
+      fail('HUMAN_CONFIRMATION_REQUIRED', 'approve must be run at an interactive TTY; pass --agent for a signed agent approval');
+    }
+    const challenge = randomBytes(16).toString('hex');
+    const verb = stage === 'final' ? 'APPROVE-FINAL' : 'APPROVE';
+    const expectedPhrase = `${verb} ${args.plan.slice(0, 12)} ${challenge}`;
+    const rl = createInterface({ input: process.stdin, output: process.stderr });
+    let typed;
+    try {
+      typed = await rl.question(
+        `Human confirmation for ${stage} plan ${args.plan.slice(0, 12)}.\nType exactly: ${expectedPhrase}\n> `,
+      );
+    } finally {
+      rl.close();
+    }
+    if (typed.trim() !== expectedPhrase) {
+      fail('HUMAN_CONFIRMATION_MISMATCH', 'the typed challenge did not match; no approval was signed');
+    }
+    humanConfirmation = {
+      method: 'tty',
+      tty: true,
+      stage,
+      challenge_sha256: createHash('sha256').update(challenge, 'utf8').digest('hex'),
+      confirmed_at: new Date().toISOString(),
+      plan_sha256: args.plan,
+    };
+  }
   // decision 1/2: approvals are signed by the local operator Ed25519 key; the private key never
   // leaves this machine, and only its fingerprint is printed.
   const key = ensureOperatorKey();
@@ -121,7 +173,10 @@ if (command === 'approve') {
     approver: args.approver,
     authority,
     note: typeof args.note === 'string' ? args.note : '',
+    stage,
     ttlMs: (Number.isFinite(ttlMin) ? ttlMin : 10) * 60_000,
+    humanConfirmation,
+    agentConfirmation,
     signer: (body) => ({
       sig: signApprovalPayload(body, key.privateKey),
       key_id: key.key_id,
@@ -138,13 +193,20 @@ if (command === 'status') {
   const plan = loadPlan({ stateDir, planSha: args.plan });
   if (plan.ok !== true) fail(plan.code ?? 'PLAN_NOT_FOUND');
   const approval = loadApproval({ stateDir, planSha: args.plan });
-  const gate = assertDispatchAllowed({ stateDir, planSha: args.plan, requireSignature: true });
+  const stage = args.stage === undefined ? null : String(args.stage);
+  if (stage !== null && stage !== 'plan' && stage !== 'final') fail('APPROVAL_STAGE_INVALID', 'pass --stage plan or --stage final');
+  const gate = assertDispatchAllowed({ stateDir, planSha: args.plan, requireSignature: true, requireHuman: true, allowAgentApproval: args.agent === true || args.agent === 'true', expectedStage: stage ?? undefined });
   print({
     ok: true,
     plan_sha256: plan.plan.plan_sha256,
     steps: plan.plan.steps.map((step) => ({ step_id: step.step_id, machine_id: step.machine_id, command_hash: step.command_hash })),
-    approval: approval.ok ? { approver: approval.approval.approver, authority: approval.approval.authority, expires_at: approval.approval.expires_at } : { state: approval.code },
+    approval: approval.ok ? { approver: approval.approval.approver, authority: approval.approval.authority, stage: approval.stage, expires_at: approval.approval.expires_at, human_confirmed: approval.human_confirmed === true, agent_confirmed: approval.agent_confirmed === true, confirmation_method: approval.confirmation_method ?? 'digest' } : { state: approval.code },
+    approval_stage: gate.stage ?? null,
+    expected_stage: stage,
     approval_strength: gate.strength ?? null,
+    human_confirmed: gate.human_confirmed === true,
+    agent_confirmed: gate.agent_confirmed === true,
+    confirmation_method: gate.confirmation_method ?? null,
     dispatch_allowed: gate.ok === true,
     blocked_by: gate.ok === true ? null : gate.code,
   });
@@ -155,8 +217,13 @@ if (command === 'dispatch') {
   if (typeof args.plan !== 'string') fail('PLAN_REQUIRED', 'pass --plan <sha256>');
   const key = ensureOperatorKey();
   const trusted = key.ok === true ? [key.key_id] : [];
-  const gate = assertDispatchAllowed({ stateDir, planSha: args.plan, requireSignature: true, trustedOperatorKeyIds: trusted });
+  const gate = assertDispatchAllowed({ stateDir, planSha: args.plan, requireSignature: true, requireHuman: true, allowAgentApproval: args.agent === true || args.agent === 'true', trustedOperatorKeyIds: trusted });
   if (gate.ok !== true) fail(gate.code ?? 'APPROVAL_REQUIRED', 'dispatch refused before anything was sent');
+  // F-5 (3.7.6): a spent approval must not read as dispatchable in a dry run either. This is the
+  // same check the real path gets from `reserveApproval`, minus the write.
+  if (approvalWasConsumed({ stateDir, approvalSha: gate.approval.approval_sha256 })) {
+    fail('APPROVAL_ALREADY_USED', 'this approval has already authorised a dispatch; approve the plan again');
+  }
   const relayUrl = typeof args.relay === 'string' ? args.relay : null;
   if (args['dry-run'] !== true) {
     if (relayUrl === null) fail('RELAY_REQUIRED', 'real dispatch needs --relay <url>');
@@ -168,9 +235,6 @@ if (command === 'dispatch') {
       token = secure.configured === true ? secure.token : null;
     }
     if (token === null) fail('OPERATOR_TOKEN_MISSING', 'run w2m-operator set --file <token file>, or pass --token-file');
-    // decision 2: one approval authorises exactly one dispatch.
-    const consumed = consumeApproval({ stateDir, planSha: args.plan, approvalSha: gate.approval.approval_sha256 });
-    if (consumed.ok !== true) fail(consumed.code ?? 'APPROVAL_CONSUME_FAILED', consumed.detail ?? null);
       // D2/B5: the gate is on by default in warn mode; enforce is explicit.
       let deviceToken = '';
       if (typeof args['device-token-file'] === 'string') {
@@ -185,7 +249,20 @@ if (command === 'dispatch') {
         ? args['expect-version']
         : JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
       const versionGate = args['version-gate'] === 'off' || args['version-gate'] === 'enforce' ? args['version-gate'] : 'warn';
-      const sent = await dispatchPlanToRelay({ rabbitUrl: relayUrl, token, plan: gate.plan, approval: gate.approval, auditFile: stateDir + '/joint-dev/audit.jsonl', dispatchDir: stateDir + '/joint-dev/dispatches', deviceToken, expectedVersion, versionGate });
+      const sent = await dispatchPlanToRelay({
+        rabbitUrl: relayUrl,
+        token,
+        plan: gate.plan,
+        approval: gate.approval,
+        auditFile: stateDir + '/joint-dev/audit.jsonl',
+        dispatchDir: stateDir + '/joint-dev/dispatches',
+        deviceToken,
+        expectedVersion,
+        versionGate,
+        // F-1: one approval authorises exactly one dispatch, but only a dispatch that actually
+        // reaches its first POST. A gate refusal leaves this callback uncalled and the approval usable.
+        reserveApproval: () => consumeApproval({ stateDir, planSha: args.plan, approvalSha: gate.approval.approval_sha256 }),
+      });
     print({ ...sent, plan_sha256: gate.plan.plan_sha256, relay: relayUrl });
     process.exit(sent.ok === true ? 0 : 1);
   }
@@ -198,7 +275,15 @@ if (command === 'dispatch') {
       fail(negotiation.code ?? 'RELAY_CAPABILITIES_MISSING', { missing: negotiation.missing ?? null, relay: args.relay });
     }
   }
-  const envelopes = buildControlEnvelopes(gate.plan);
+  // F-5 (3.7.6): a dry run must be the same plan the real path would send — same Kahn order, same
+  // red-line check. Otherwise "dry run says fine" and "dispatch refuses" describe different objects.
+  const ordered = orderSteps(gate.plan.steps);
+  if (ordered.ok !== true) fail(ordered.code ?? 'PLAN_DEPENDENCY_CYCLE', ordered.detail ?? null);
+  const envelopes = buildControlEnvelopes({ ...gate.plan, steps: ordered.steps });
+  for (const envelope of envelopes) {
+    const check = inspectControlMessage(envelope);
+    if (check.ok !== true) fail(check.code ?? 'CONTROL_REFUSED', check.detail ?? null);
+  }
   print({
     ok: true,
     dry_run: true,

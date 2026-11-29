@@ -24,7 +24,7 @@ export const BODY_ALLOWED_KEYS = Object.freeze([
   'allow_scope_overlap', 'include_offline', 'plan_sha256', 'step_ids',
   'manifest_sha256', 'executor_machine_id', 'head_commit', 'verifier_machine_id',
   'command_argv', 'command_hash', 'cwd_rel', 'timeout_ms',
-  'step_id', 'step_ids', 'machine_id', 'write_scope', 'depends_on',
+  'step_id', 'step_ids', 'machine_id', 'write_scope', 'depends_on', 'side_effect',
   'task_id', 'mode', 'approval_sha256', 'write', 'target_machines',
 ]);
 

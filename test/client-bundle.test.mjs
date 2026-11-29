@@ -391,8 +391,8 @@ describe('client bundle: the activation contract', () => {
     );
     // v3.5.6/B1 + v3.5.7: the GPW, backup, desktop and queue-journal entries come from the surface book
     // (probe-driven), in one block right after the target control; the settings and composer entries follow.
-    assert.deepEqual(registry.announced, [SEAT, SEAT, 'main', 'sidebar.panellist', 'main', 'sidebar.panellist', 'main', SEAT, 'shell.overlay', 'settings.section', 'settings.section', 'plugins.bundle.config', SEAT, SEAT, 'conversation.session.header.actions', 'conversation.view', 'shell.bottom', SEAT, 'settings.section', SEAT], 'the entry still has to take its seat');
-    assert.equal(registry.registered.length, 20);
+    assert.deepEqual(registry.announced, [SEAT, SEAT, 'main', 'sidebar.panellist', 'main', 'sidebar.panellist', 'main', SEAT, 'shell.overlay', 'settings.section', 'settings.section', 'settings.section', 'plugins.bundle.config', SEAT, SEAT, 'conversation.session.header.actions', 'conversation.view', 'shell.bottom', SEAT, 'settings.section', SEAT], 'the entry still has to take its seat');
+    assert.equal(registry.registered.length, 21);
     assert.equal(locale.registered.has('w2m.target'), true, 'the dictionaries go to the locale service when there is one');
   });
 
@@ -525,8 +525,8 @@ describe('client bundle: the seat it registers into', () => {
     const { announced, registered } = applyTo();
     // The order is the mount order: the target control first, then the surface book (gpw, backup, desktop,
     // journal), then the settings/update sections, and finally the composer's own controls.
-    assert.deepEqual(announced, [SEAT, SEAT, 'main', 'sidebar.panellist', 'main', 'sidebar.panellist', 'main', SEAT, 'shell.overlay', 'settings.section', 'settings.section', 'plugins.bundle.config', SEAT, SEAT, 'conversation.session.header.actions', 'conversation.view', 'shell.bottom', SEAT, 'settings.section', SEAT]);
-    assert.equal(registered.length, 20);
+    assert.deepEqual(announced, [SEAT, SEAT, 'main', 'sidebar.panellist', 'main', 'sidebar.panellist', 'main', SEAT, 'shell.overlay', 'settings.section', 'settings.section', 'settings.section', 'plugins.bundle.config', SEAT, SEAT, 'conversation.session.header.actions', 'conversation.view', 'shell.bottom', SEAT, 'settings.section', SEAT]);
+    assert.equal(registered.length, 21);
     assert.equal(registered[0].options.name, SEAT);
   });
 
@@ -574,7 +574,7 @@ describe('client bundle: the seat it registers into', () => {
     };
     const { exports } = loadBundle();
     assert.doesNotThrow(() => exports.apply(ctx));
-    assert.equal(registered.length, 20);
+    assert.equal(registered.length, 21);
   });
 });
 
@@ -1111,6 +1111,13 @@ describe('client bundle: selecting a machine writes the @mention', () => {
     assert.deepEqual(posted, { session_id: 'sess-ui', machine_id: 'b', machine_name: 'beta' });
     assert.deepEqual(JSON.parse(JSON.stringify(edits)), [{ text: '@beta ', span: { start: 0, end: 0, draftRev: 1 } }]);
   });
+});
+
+it('remote view refreshes its target roster while the panel stays open (v3.7.8)', () => {
+  const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
+  assert.match(source, /const loadRoster = \(\) => fetch\('\/api\/w2m\/target\?session_id=__global__'/u);
+  assert.match(source, /setInterval\(loadRoster, 10_000\)/u);
+  assert.match(source, /list\.some\(\(machine\) => machine\.machine_id === current\)/u, 'a stale selection is replaced instead of shown as the current target');
 });
 it('queue journal only records the official dock and real sessions (v3.2.6)', () => {
   const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
@@ -4722,20 +4729,40 @@ describe('v3.5.6/A1: the 归档 tab inside the backup panel', () => {
 
 
 
-describe('client bundle: remote-view channel labels (P5)', () => {
+describe('client bundle: remote-view action controls', () => {
   const source = fs.readFileSync(BUNDLE_PATH, 'utf8');
 
-  it('names WebRTC and encrypted relay explicitly, with no ambiguous P2P fallback', () => {
-    assert.match(source, /if \(channel === 'webrtc'\) return 'WebRTC'/);
-    assert.match(source, /if \(channel === 'relay'\) return '加密 relay'/);
-    assert.match(source, /if \(channel === 'p2p'\) return '旧 P2P'/);
-    assert.equal(source.includes("'加密中继'"), false);
-  });
-
-  it('preflights pool availability and reads the diagnostics route', () => {
-    assert.match(source, /REMOTE_DIAGNOSTICS_URL = '\/api\/w2m\/remote\/diagnostics'/);
-    assert.match(source, /pool_available === true/);
-    assert.match(source, /WebRTC 未就绪/);
-    assert.match(source, /remoteDirectLabel\(session, diagnostics\)/);
+  it('renders the P2P/Relay switch, the one-click punch entry, and the top-right status', () => {
+    assert.match(source, /REMOTE_REPAIR_URL = '\/api\/w2m\/p2p-webrtc\/repair'/);
+    assert.match(source, /const remoteMode = \(config\) =>/);
+    assert.match(source, /const switchMode = async \(next\) =>/);
+    assert.match(source, /const punchP2P = async \(\) =>/);
+    assert.match(source, /'一键打通 P2P'/);
+    assert.match(source, /P2P_PUNCH_ATTEMPTS = 3/);
+    assert.match(source, /const p2pPunchAttempts = \(config\) =>/);
+    assert.match(source, /config\?\.punch_attempts/);
+    assert.match(source, /config\?\.punch_backoff_ms/);
+    assert.match(source, /const punchAttemptsLimit = p2pPunchAttempts\(remoteConfig\)/);
+    assert.match(source, /P2P_PUNCH_RETRYABLE = new Set\(\[[\s\S]*?'WEBRTC_SIGNAL_PEER_TIMEOUT'[\s\S]*?\]\)/u, 'a signalling timeout is retried instead of reported after one attempt');
+    assert.match(source, /const waitMs = punchBackoffMs \* attempt/);
+    assert.match(source, /data-w2m-remote-transport-warning/);
+    assert.match(source, /transportWarning\.configured/);
+    assert.match(source, /role: 'status'/);
+    assert.match(source, /'aria-live': 'polite'/);
+    assert.match(source, /'data-w2m-remote-status': status\.key/);
+    assert.match(source, /label: '已连接'.*state-success-primary/s);
+    assert.match(source, /label: '无法连接'.*state-error-primary/s);
+    assert.match(source, /label: '待连接'.*label-secondary/s);
+    assert.match(source, /switchMode\('p2p'\)/);
+    assert.match(source, /switchMode\('relay'\)/);
+    assert.match(source, /if \(!enabled \|\| !live \|\| session === null\) return undefined;/);
+    assert.match(source, /const ready = enabled && session !== null && frame\?\.data_base64;/);
+    assert.match(source, /const \[repairNote, setRepairNote\] = React\.useState\(null\);/);
+    assert.match(source, /setRepairNote\(\{ tone: 'pending', text: '1\/4 检查 WebRTC provider 与共享 pool…' \}\);/);
+    assert.match(source, /body\?\.provider\?\.source === 'auto'/);
+    assert.match(source, /'P2P 已打通：'/);
+    assert.match(source, /'WebRTC 未就绪：/);
+    assert.match(source, /'一键打通 P2P'/);
+    assert.match(source, /'data-w2m-remote-repair-note': repairNote\.tone/);
   });
 });

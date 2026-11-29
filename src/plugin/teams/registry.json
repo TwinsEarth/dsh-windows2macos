@@ -1,0 +1,60 @@
+{
+  "v": 1,
+  "upstream": "https://github.com/humanlayer/skills",
+  "license": "MIT",
+  "skills": [
+    {
+      "name": "teams",
+      "path": "teams/SKILL.md",
+      "invocation": "user_only",
+      "fleet_aware": true,
+      "applies_to": [
+        "w2m_team_status",
+        "w2m_joint_plan",
+        "w2m_joint_status",
+        "w2m_run",
+        "w2m_reduce",
+        "w2m_council"
+      ],
+      "actions": ["assemble", "dispatch", "sync", "review", "reconcile", "retro"]
+    },
+    {
+      "name": "team-dispatch",
+      "path": "team-dispatch/SKILL.md",
+      "invocation": "user_only",
+      "fleet_aware": true,
+      "applies_to": ["w2m_joint_plan", "w2m_joint_status", "w2m_run"]
+    },
+    {
+      "name": "team-review",
+      "path": "team-review/SKILL.md",
+      "invocation": "event_driven",
+      "fleet_aware": true,
+      "trigger_events": ["w2m_reduce.divergent", "w2m_reduce.divergent-platform"],
+      "applies_to": ["w2m_reduce"]
+    },
+    {
+      "name": "team-reconcile",
+      "path": "team-reconcile/SKILL.md",
+      "invocation": "event_driven",
+      "fleet_aware": true,
+      "trigger_events": ["w2m_council.requested", "task.reassigned", "merge.conflict"],
+      "applies_to": ["w2m_council", "w2m_reduce", "w2m_team_status"]
+    },
+    {
+      "name": "team-retro",
+      "path": "team-retro/SKILL.md",
+      "invocation": "user_only",
+      "fleet_aware": true,
+      "applies_to": ["w2m_joint_status", "w2m_reduce", "w2m_council"]
+    },
+    {
+      "name": "team-status",
+      "path": "team-status/SKILL.md",
+      "invocation": "event_driven",
+      "fleet_aware": true,
+      "trigger_events": ["fleet.status.requested", "w2m_devices.changed"],
+      "applies_to": ["w2m_team_status", "w2m_tasks", "w2m_joint_status"]
+    }
+  ]
+}

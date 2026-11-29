@@ -1491,6 +1491,14 @@ export class CryptoSession {
     this.epochStartedAt = this.nowMs();
     /** @type {number} Highest epoch this end has derived keys for, in either direction. */
     this.highestEpoch = 0;
+    /**
+     * Highest epoch the peer has actually sent under. Retention must never expire the epoch the
+     * peer is still using: a local rekey after an idle period used to start a 15s countdown on
+     * epoch 0 while the peer kept sending under it, turning every later frame into STALE_EPOCH
+     * and leaving the channel "ready" but permanently deaf.
+     * @type {number}
+     */
+    this.peerEpoch = 0;
     /** @type {Map<number, {initiator: Buffer, responder: Buffer, expiresAt: number}>} */
     this.epochs = new Map();
     this.epochs.set(0, {
@@ -1605,9 +1613,10 @@ export class CryptoSession {
       if (number >= epoch) continue;
       if (entry.expiresAt === Number.POSITIVE_INFINITY) entry.expiresAt = now + this.retentionMs;
     }
-    // Never below the previous epoch, and never below the newest epoch the peer has reached: a peer
-    // that rekeyed ahead of us must still be able to derive its next key here.
-    const floor = Math.max(epoch - 1, this.highestEpoch - 1, 0);
+    // Never below the previous epoch, never below the newest epoch the peer has reached, and never
+    // below the epoch the peer is still sending under: a peer that has not rekeyed must keep working
+    // indefinitely even after this end rekeys, which is exactly the case an idle session produces.
+    const floor = Math.max(epoch - 1, this.highestEpoch - 1, this.peerEpoch - 1, 0);
     for (let number = 0; number < floor; number += 1) {
       const entry = this.epochs.get(number);
       if (entry === undefined) break;
@@ -1689,7 +1698,9 @@ export class CryptoSession {
         // first is a frame from far in the future, the second one that arrived too late.
         return fail(epoch > this.highestEpoch ? CRYPTO_REASON.EPOCH_TOO_FAR : CRYPTO_REASON.STALE_EPOCH);
       }
-    } else if (known.expiresAt <= this.nowMs()) {
+    } else if (known.expiresAt <= this.nowMs() && epoch < this.peerEpoch) {
+      // A superseded epoch whose retention has run out. The epoch the peer is still sending under
+      // is never retired here: expiry is a bound on old epochs, not a deadline for the peer.
       this.epochs.delete(epoch);
       return fail(CRYPTO_REASON.STALE_EPOCH);
     }
@@ -1710,6 +1721,13 @@ export class CryptoSession {
       this.stats.replay_refusals += 1;
       return fail(CRYPTO_REASON.REPLAYED_FRAME);
     }
+
+    // The frame authenticated, so this epoch is demonstrably the peer's current one. Mark it as
+    // live (no expiry) and only then let retention act on the epochs below it.
+    if (epoch > this.peerEpoch) this.peerEpoch = epoch;
+    const live = this.epochs.get(epoch);
+    if (live !== undefined) live.expiresAt = Number.POSITIVE_INFINITY;
+    this.retireBelow(Math.max(this.sendEpoch, this.peerEpoch));
 
     // Adopt the peer's rekey without a round trip of our own: seeing a frame from epoch n+1 is the
     // notice that epoch n+1 exists, and the ratchet means it can be derived locally.

@@ -283,7 +283,7 @@ describe('findProfileDir (the branch ESLint found, not the tests)', () => {
     const made = await register({ rabbitUrl: 'http://127.0.0.1:1', profileDir });
     const out = await updateStatus(made.tools);
     assert.equal(out.update.profile_dir, profileDir);
-    assert.equal(made.tools.size, 18);
+    assert.equal(made.tools.size, 20);
   });
 });
 
@@ -540,7 +540,7 @@ describe('shared config reaches the wire (v0.3.3)', () => {
 
   it('sends the timeout from the shared config instead of the built-in default', async () => {
     const projectDir = projectWith({ defaultTimeoutMs: 12345 });
-    const { tools } = await register({ rabbitUrl: 'http://relay.test', projectDir, operatorToken: 'op' }, { withEffect: false });
+    const { tools } = await register({ rabbitUrl: 'http://relay.test', projectDir, operatorToken: 'op', allowedCommands: [] }, { withEffect: false });
     const stub = withRelay();
     try {
       await tools.get('w2m_run').execute({ command_argv: ['node', '--test'] }, {});
@@ -556,7 +556,7 @@ describe('shared config reaches the wire (v0.3.3)', () => {
 
   it('lets an explicit per-call timeout win over the shared config', async () => {
     const projectDir = projectWith({ defaultTimeoutMs: 12345 });
-    const { tools } = await register({ rabbitUrl: 'http://relay.test', projectDir, operatorToken: 'op' }, { withEffect: false });
+    const { tools } = await register({ rabbitUrl: 'http://relay.test', projectDir, operatorToken: 'op', allowedCommands: [] }, { withEffect: false });
     const stub = withRelay();
     try {
       await tools.get('w2m_run').execute({ command_argv: ['node', '--test'], timeout_ms: 999 }, {});
@@ -644,7 +644,7 @@ describe('the scheduled job is owned by ctx.effect', () => {
   it('does not require ctx.effect when the feature is off', async () => {
     // A host without `ctx.effect` must still be able to run the W2M tools.
     const { tools } = await register({ rabbitUrl: 'http://127.0.0.1:1' }, { withEffect: false });
-    assert.equal(tools.size, 18);
+    assert.equal(tools.size, 20);
     assert.equal((await updateStatus(tools)).update.enabled, false);
   });
 

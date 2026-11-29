@@ -326,17 +326,17 @@ describe('Teams V2 evolution', () => {
 });
 
 describe('Teams V2 tool surface', () => {
-  it('adds exactly five tools without a V2 service and eight with one', () => {
+  it('adds exactly four tools without a V2 service and nine with one', () => {
     const service = { config: { project_id: 'default' } };
     const legacy = buildTools({ service, defineTool: (definition) => definition });
-    assert.equal(legacy.length, 3);
+    assert.equal(legacy.length, 4);
     const v2 = createTeamsV2Service({ stateDir: tempState() });
     const full = buildTools({ service, defineTool: (definition) => definition, v2 });
     assert.deepEqual(
       full.map((definition) => definition.name),
       [...TOOL_NAMES],
     );
-    assert.equal(full.length, 8);
+    assert.equal(full.length, 9);
   });
 
   it('executes the five V2 tools through their JSON string boundary', async () => {

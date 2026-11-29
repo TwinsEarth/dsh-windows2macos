@@ -63,9 +63,14 @@ silently did nothing, and worth fixing for the same reason: a hint that lies is 
 ## What was not done, and why
 
 - **No new card types.** None exist to use.
-- **`presentResult` was not adopted either.** It is a second, equally unvalidated hook
+- **`presentResult` was not adopted by the original W2M card contract.** It is a second hook
   (`dsh-tools/lib/index.js:878`) whose result-side contract appears nowhere in the shipped bundle.
   Adopting it would be the same guess this file declines to make.
+- **Exception (ShowMe, v3.8.x):** `src/plugin/show-me.mjs` does provide `presentResult` on the shared
+  `jsonOutput`, because the result-driven view has a safe fallback: a host that ignores it still
+  renders the canonical JSON. This is an opt-in presentation layer, not a new card type; the command
+  surface remains `card: 'generic'`. See `docs/SHOW-ME.md` for the exact contract and the
+  "not verified against the real Web UI" caveat.
 
 To go further, the missing input is a **consumer**: the Web UI code that switches on `card`. It was not
 in the extracted bundle (`dsh-tools`, `dsh-plugin-manager`), and finding it would mean extracting

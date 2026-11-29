@@ -681,6 +681,7 @@ export class RabbitState {
           // and a replayed task with `null` for both is exactly a v0.3.9 task.
           origin_machine_id: t.origin_machine_id ?? null,
           p2p: t.p2p ?? null,
+          task_tier: t.task_tier ?? null,
           result_seqs: [],
         };
         for (const lease of entry.leases ?? []) {
@@ -1009,6 +1010,33 @@ export class RabbitState {
     const leaseForMachine = machineId ? task.leases.get(machineId) : null;
     if (leaseForMachine?.dedupe_key && dedupeKey && leaseForMachine.dedupe_key !== dedupeKey) {
       problems.push('dedupe_key does not match the §4.4 formula for this lease');
+    }
+    /**
+     * §4.3 generation guard: a task attempt is the relay's generation. A result from an older
+     * attempt must never settle the current lease, or an expired worker can come back after
+     * reassignment and make the new generation look done.
+     */
+    if (task.cancelled === true) {
+      throw new ProtocolError('TASK_CANCELLED', 'the task was cancelled; late results are not accepted', {
+        task_id: taskId,
+      });
+    }
+    const taskAttempt = Number.isInteger(task.attempt) && task.attempt >= 1 ? task.attempt : 1;
+    if (leaseForMachine !== null) {
+      const leaseAttempt =
+        Number.isInteger(leaseForMachine.attempt) && leaseForMachine.attempt >= 1
+          ? leaseForMachine.attempt
+          : 1;
+      // The lease attempt is authoritative for this machine's shard. `task.attempt` is
+      // task-wide and only advances when one index is retried; comparing it against every
+      // sibling lease would reject valid results from machines that did not retry.
+      if (attempt !== leaseAttempt) {
+        throw new ProtocolError(
+          'STALE_ATTEMPT',
+          'result attempt does not match the current lease generation',
+          { task_id: taskId, attempt, lease_attempt: leaseAttempt, task_attempt: taskAttempt },
+        );
+      }
     }
 
     if (this.results.has(instanceKey)) {

@@ -310,6 +310,28 @@ Security notes:
   machine's identity and peers that pinned the old key will refuse it.
 - `peerKeys` values are public keys; they are not secrets, but they are the trust anchors.
 
+## Residency across restarts
+
+3.8.3 adds a small peer-residency file so a node can come back to the same peers after a DSH restart
+without a manual start for every pair.
+
+- File: `<dsh_home>/p2p-residency.json` (override with `config.residency_file`). Structure:
+  `{v: 1, updated_at, peers: [{machine_id, pinned_at, last_ok_at, last_error}]}`. Atomic write
+  (temp + rename), mode `0600`, at most 32 peers, corrupt file degrades to an empty store with
+  `corrupt: true` rather than failing the plugin.
+- `p2p_webrtc_start` pins the peer by default (`pin: false` opts out). `p2p_webrtc_stop` unpins by
+  default (`unpin: false` opts out). `dispose` keeps pins so they survive a DSH restart; a pool stop
+  clears residency.
+- On `apply()`, after `autoStart` succeeds, the plugin starts `rehydrate()` in the background when
+  `auto_restore` is true (default). It does not block mount. Rehydrate runs at most 2 peers in
+  parallel, applies a per-peer timeout, records `last_error` and never throws.
+- `status()` exposes `residency` (the pinned peers plus corruption flag), `rehydrate` (last run
+  summary) and `active_peer`.
+
+This is a best-effort reconnect, not a claim that a broken transport heals itself: each pinned peer
+still goes through the normal `ensure()` path, and a peer whose engine or room is gone stays pinned
+with `last_error` until the next successful start.
+
 ## Tools
 
 | Tool                | Behavior                                                                                                          |

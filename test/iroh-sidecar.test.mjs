@@ -43,6 +43,7 @@ describe('W1: iroh sidecar contract (fake binary)', () => {
     const started = await created.transport.start();
     assert.equal(started.ok, false);
     assert.equal(started.code, 'IROH_SIDECAR_START_FAILED');
+    assert.equal(created.transport.diagnostics().closed, true, 'a start timeout must kill and close the silent child');
   });
 
   it('names a crashed sidecar on send', async () => {

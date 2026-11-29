@@ -1,0 +1,54 @@
+{
+  "version": "3.8.3",
+  "case": "W2M-383-TEAMS-FLEET-JOINT",
+  "kind": "positive",
+  "requirement": "v3.8.3 delivers the Teams six-skill collaboration layer (umbrella + dispatch/review/reconcile/retro/status, disable-model-invocation, event routing, read-only w2m_team_skills); PlanB final-plan second-stage approval (stage in signed body, APPROVE-FINAL challenge, dispatch stage gate); native langgraph adapter (nodes/edges/router/checkpoint/cycle guard, named failures); P2P peer residency (pin/unpin, <dsh_home>/p2p-residency.json, bounded rehydrate). It also folds the previously unreleased P0.5/P1/P2/P3 and P-1 slices into 3.8.3.",
+  "machines": [
+    "TOFUTURE"
+  ],
+  "executed_at": "2026-11-29T23:28:42+08:00",
+  "executor": "agent",
+  "task_id": "w2m-task-383-teams-fleet-2026-11-29",
+  "commands": [
+    [
+      "node",
+      "--test",
+      "--test-force-exit",
+      "test/teams-plugin.test.mjs",
+      "test/team-approval-stage.test.mjs",
+      "test/langgraph-adapter.test.mjs",
+      "test/p2p-residency.test.mjs",
+      "test/teams-skill-registry.test.mjs",
+      "test/teams-skills-tool.test.mjs"
+    ],
+    [
+      "npm",
+      "run",
+      "test:fleet-joint"
+    ],
+    [
+      "node",
+      "--test",
+      "--test-force-exit",
+      "test/claims.test.mjs",
+      "test/tools-surface.test.mjs"
+    ]
+  ],
+  "result": {
+    "outcome": "ok",
+    "assertions": {
+      "teams_planb_langgraph_residency_tests": 52,
+      "teams_planb_langgraph_residency_failed": 0,
+      "fleet_joint_tests": 115,
+      "fleet_joint_failed": 0,
+      "claims_and_tool_surface_tests": 52,
+      "claims_and_tool_surface_failed": 0
+    },
+    "runtime_blockers": [
+      "With the default PATH, DPAPI probes report spawnSync powershell.exe ENOENT. Re-running the same backup suites with C:\\Windows\\System32\\WindowsPowerShell\\v1.0 on PATH passed.",
+      "With the default PATH, the M3 merge workflow reports spawnSync git ENOENT. Re-running it with D:\\Program Files\\Git\\cmd on PATH passed.",
+      "Desktop DSH remains 3.7.7 and 3.8.3 is not installed on the four machines; real UI and four-machine PlanA/PlanB remain unverified."
+    ]
+  },
+  "notes": "Targeted suites are code-level evidence. The full declared suite ran 5045 tests / 1128 suites / 4998 pass / 11 fail / 36 skip with the default PATH; two failures were the stale tarball and the tool-surface pin, both fixed before the final pack. The other nine failures are PATH-only: re-running backup-access, backup-machine-key, backup-run, dsh-page-boot and m3-workflow with WindowsPowerShell and Git on PATH passed 92/92. No npm publish, git tag, GitHub Release or marketplace update was performed."
+}

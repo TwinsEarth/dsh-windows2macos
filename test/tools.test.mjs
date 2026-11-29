@@ -123,7 +123,7 @@ async function register(config = {}) {
   // path itself is covered against real sockets in `test/p2p-plugin.test.mjs`.
   // autoStartAgent is pinned off here for the same reason p2pMode is: this suite asserts the exact HTTP call
   // list, and a started agent adds its own traffic. A test that wants the product default passes `undefined`.
-  await applyPinned(ctx, { p2pMode: 'relay', autoStartAgent: false, ...config });
+  await applyPinned(ctx, { p2pMode: 'relay', autoStartAgent: false, allowedCommands: [], autoTargetOnline: false, ...config });
   return { tools, warnings };
 }
 
@@ -287,13 +287,13 @@ function finalTask(overrides = {}) {
 // ---------------------------------------------------------------------------------------------
 
 describe('registration shape', () => {
-  it('declares the tools service and registers exactly eighteen tools', async () => {
+  it('declares the tools service and registers exactly twenty-one tools', async () => {
     assert.deepEqual(plugin.inject, ['tools']);
     const { tools } = await register({ rabbitUrl: RABBIT, stateDir: await makeStateDir(PAIRED_DEVICE), operatorToken: OPERATOR_TOKEN });
-    assert.equal(tools.size, 18);
+    assert.equal(tools.size, 21);
     assert.deepEqual(
       [...tools.keys()].sort(),
-      ['w2m_approvals', 'w2m_cancel', 'w2m_chat', 'w2m_council', 'w2m_devices', 'w2m_history', 'w2m_intent', 'w2m_joint_plan', 'w2m_joint_status', 'w2m_memory', 'w2m_reduce', 'w2m_report', 'w2m_run', 'w2m_stats', 'w2m_status', 'w2m_tasks', 'w2m_update', 'w2m_wait'],
+      ['w2m_approvals', 'w2m_cancel', 'w2m_chat', 'w2m_council', 'w2m_devices', 'w2m_history', 'w2m_intent', 'w2m_joint_plan', 'w2m_joint_round', 'w2m_joint_status', 'w2m_memory', 'w2m_reduce', 'w2m_report', 'w2m_run', 'w2m_show_me', 'w2m_skills', 'w2m_stats', 'w2m_status', 'w2m_tasks', 'w2m_update', 'w2m_wait'],
     );
   });
 
@@ -1449,8 +1449,43 @@ describe('happy paths', () => {
     }
   });
 
-  it('w2m_run POSTs /v1/task with the protocol body and returns the leases', async () => {
+  it('w2m_run transport_policy=p2p_only cancels instead of degrading to relay', async () => {
     const fetchStub = installFetch([
+      {
+        method: 'POST',
+        path: '/v1/task',
+        body: { task_id: '01JP2P', leases: [{ machine_id: 'm2', state: 'queued', index: 0 }], seq: 2 },
+      },
+      { method: 'POST', path: '/v1/tasks/01JP2P/cancel', body: { ok: true } },
+    ]);
+    try {
+      const { tools } = await register({
+        rabbitUrl: RABBIT,
+        stateDir: await makeStateDir(PAIRED_DEVICE),
+        projectDir: await makeNonRepoDir(),
+        operatorToken: OPERATOR_TOKEN,
+        allowedCommands: ['node'],
+      });
+      await assert.rejects(
+        () => tools.get('w2m_run').execute(runArgs({ transport_policy: 'p2p_only' }), {}),
+        (error) => {
+          assert.equal(error.code, 'P2P_REQUIRED_UNAVAILABLE');
+          assert.equal(error.detail.policy, 'p2p_only');
+          assert.equal(error.detail.direct_pushes.attempted, 0);
+          assert.equal(error.detail.cancelled, true);
+          return true;
+        },
+      );
+      assert.equal(fetchStub.calls.length, 2);
+      assert.equal(fetchStub.calls[1].path, '/v1/tasks/01JP2P/cancel');
+      assert.equal(fetchStub.calls[1].body.reason, 'P2P_REQUIRED_UNAVAILABLE');
+      assert.equal(fetchStub.calls[0].body.p2p.transport_policy, 'p2p_only');
+    } finally {
+      fetchStub.restore();
+    }
+  });
+
+  it('w2m_run POSTs /v1/task with the protocol body and returns the leases', async () => {    const fetchStub = installFetch([
       {
         method: 'POST',
         path: '/v1/task',
@@ -1534,6 +1569,44 @@ describe('happy paths', () => {
         'the note must not promise a verdict: the relay decides that, and an unanchored dispatch is now '
           + 'aggregated normally',
       );
+    } finally {
+      fetchStub.restore();
+    }
+  });
+
+  it('w2m_run carries a complete task tier and rejects partial or invalid tiers', async () => {
+    const fetchStub = installFetch([
+      { method: 'POST', path: '/v1/task', body: { task_id: '01JTIER', seq: 7, leases: [] } },
+    ]);
+    try {
+      const nonRepo = await makeNonRepoDir();
+      const { tools } = await register({
+        rabbitUrl: RABBIT,
+        stateDir: await makeStateDir(PAIRED_DEVICE),
+        projectDir: nonRepo,
+        machineName: 'win-desktop',
+        operatorToken: OPERATOR_TOKEN,
+      });
+      const run = tools.get('w2m_run');
+      const tier = {
+        importance: 'critical',
+        merge_policy: 'manual_quality_gated',
+        cost_mode: 'professional',
+      };
+      const value = JSON.parse(await run.execute(runArgs(tier), {}));
+      assert.equal(value.ok, true);
+      assert.deepEqual(value.task_tier, tier);
+      assert.deepEqual(fetchStub.calls.at(-1).body.task_tier, tier, 'the tier must travel on the wire');
+
+      await assert.rejects(
+        () => run.execute(runArgs({ importance: 'critical' }), {}),
+        (error) => error.code === 'W2M_BAD_TASK_TIER',
+      );
+      await assert.rejects(
+        () => run.execute(runArgs({ ...tier, merge_policy: 'freeform' }), {}),
+        (error) => error.code === 'W2M_BAD_TASK_TIER',
+      );
+      assert.equal(fetchStub.calls.length, 1, 'a refused tier must not reach the relay');
     } finally {
       fetchStub.restore();
     }
@@ -2412,7 +2485,7 @@ describe('bounds and cancellation', () => {
     // earlier test happened to populate the cache with.
     plugin.resetDefineToolCacheForTests();
     const { tools, warnings } = await register({ rabbitUrl: RABBIT });
-    assert.equal(tools.size, 18, 'the plugin must register all sixteen tools on either path');
+    assert.equal(tools.size, 21, 'the plugin must register all twenty-one tools on either path');
 
     /**
      * Match the warning this test is about, rather than counting warnings.

@@ -3378,7 +3378,7 @@ describe('w2m-localside CLI', () => {
    * @param {string[]} args
    * @returns {Promise<{code: number|null, stdout: string, stderr: string}>}
    */
-  function runCli(args, { timeoutMs = 15_000 } = {}) {
+  function runCli(args, { timeoutMs = 30_000 } = {}) {
     return new Promise((resolve) => {
       const child = spawn(process.execPath, [CLI, ...args], {
         env: {

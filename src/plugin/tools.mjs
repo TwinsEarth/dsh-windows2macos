@@ -110,12 +110,19 @@ import { registerExecCapabilityRoutes } from './exec-capability-route.mjs';
 import { registerPluginUpdateRoutes } from './update-route.mjs';
 import { registerOperatorTokenRoute } from './operator-token-route.mjs';
 import { registerFleetConfigRoute } from './fleet-config-route.mjs';
+import { registerDefaultPresetRoute } from './default-preset-route.mjs';
+import { registerConfigCenterRoute } from './config-center-route.mjs';
 import { registerDataplaneSinkRoute } from './dataplane-sink-route.mjs';
 import { registerProjectStreamRoute } from './project-stream-route.mjs';
 // v3.4.6: the read-only backup substrate's two GET routes (`status`, `scan`). Nothing behind them writes.
 import { registerBackupRoutes } from '../backup/routes.mjs';
 import { planProgress } from './joint-dev/progress.mjs';
 import { registerJointTools } from './tools-joint.mjs';
+import { createFleetJointService } from './fleet-joint/service.mjs';
+import { createFleetJointP2PBus } from './fleet-joint/p2p-bus.mjs';
+import { createFleetJointStore } from './fleet-joint/store.mjs';
+import { registerFleetJointTools } from './fleet-joint/tools.mjs';
+import { getSharedWebRtcPool, subscribeSharedWebRtcPool } from './webrtc-pool-registry.mjs';
 import { registerCaptureRoutes } from './capture-route.mjs';
 import { registerDesktop } from './desktop.mjs';
 import { defaultExecCapabilityFile } from '../util/exec-capability.mjs';
@@ -126,6 +133,10 @@ import { createAskStore } from './ask-store.mjs';
 import { createDiscoverySource } from './mdns-discover.mjs';
 
 import { registerCancel, registerHistory, registerReduce, registerReport, registerRun, registerTasks, registerWait } from './tools/dispatch.mjs';
+import { registerShowMe } from './tools/show-me.mjs';
+import { registerSkills } from './tools/skills.mjs';
+import { registerSkillProvider } from './skill-provider.mjs';
+import { createJsonOutput, createShowMeToolOutput } from './show-me.mjs';
 import { registerDevices, registerStats, registerStatus, registerUpdate } from './tools/fleet.mjs';
 import { registerApprovals, registerCouncil } from './tools/governance.mjs';
 import { registerChat, registerIntent, registerMemory } from './tools/memory.mjs';
@@ -297,8 +308,15 @@ export async function apply(ctx, config = {}) {
     const _operatorTokenRoute = registerOperatorTokenRoute(ctx, { configuredToken: () => cfg.operatorToken });
   // v2.2.1: the settings page writes an independent fleet pin. It never edits cordis.patch.yml.
   const _fleetConfigRoute = registerFleetConfigRoute(ctx, { file: () => fleetConfigPathFor(cfg.stateDir) });
+  // v3.8.0: the composer's fleet toggle asks DSH for a `ptc` default on the next session, and
+  // unsets the override when the toggle returns to off. This writes the settings service's
+  // namespace, never cordis.patch.yml, and leaves the current session's preset untouched.
+  const _defaultPresetRoute = registerDefaultPresetRoute(ctx);
+  // The settings page's systematic parameter surface. It writes the profile patch directly, with a
+  // timestamped backup and a line-preserving editor, because the row is the actual source of truth.
+  const _configCenterRoute = registerConfigCenterRoute(ctx, { profileDir: () => cfg.profileDir });
   // A3/S4: local-user authorization of the artifact sink. Not reachable from any tool schema.
-  const _dataplaneSinkRoute = registerDataplaneSinkRoute(ctx, { stateDir: () => resolveStateDir(cfg.stateDir, 'joint-dev') });
+  const _dataplaneSinkRoute = registerDataplaneSinkRoute(ctx, { stateDir: () => cfg.stateDir });
   // A6: read-only project SSE proxy (device token stays in the host process).
   const _projectStreamRoute = registerProjectStreamRoute(ctx, { relayUrl: () => cfg.rabbitUrl, deviceToken: () => resolveToken(cfg) });
   // v3.4.6: the backup panel's read-only half (`GET /api/w2m/backup/status` and `/scan`). Mounted from the
@@ -321,6 +339,9 @@ export async function apply(ctx, config = {}) {
   }
   if (capabilityRoutes.mounted !== true) {
     ctx.logger?.warn?.('w2m: the execution-capability control is inactive — ' + capabilityRoutes.reason);
+  }
+  if (_defaultPresetRoute.mounted !== true) {
+    ctx.logger?.info?.('w2m: the fleet default-preset route is inactive — ' + _defaultPresetRoute.reason);
   }
 
   const chatRoutes = registerChatRoutes(ctx, {
@@ -347,39 +368,121 @@ export async function apply(ctx, config = {}) {
   // one log line and an `available: false` block in the answer - never a failure of the tool.
   const discovery = createDiscoverySource({ logger: ctx.logger });
 
-  /** Text output: rendered as JSON, because every one of these tools answers with a structure. */
-  const jsonOutput = {
-    schema: { type: 'string' },
-    render: (_args, value) => [{ type: 'text', text: value }],
-  };
+  /** Text output: canonical JSON, with a result-driven ShowMe card for the UI. */
+  const jsonOutput = createJsonOutput(cfg.showMe);
+  const showMeOutput = createShowMeToolOutput(cfg.showMe);
 
   // -------------------------------------------------------------------------------------------
   // 1. w2m_device - read-only
   // -------------------------------------------------------------------------------------------
   registerJointTools(ctx, {
     defineTool,
-    stateDir: resolveStateDir(cfg.stateDir, 'joint-dev'),
+    stateDir: cfg.stateDir,
     machineName: cfg.machineName,
     output: jsonOutput,
     progress: async ({ planSha }) => {
       try {
         const token = await resolveToken(cfg);
-        return await planProgress({ stateDir: resolveStateDir(cfg.stateDir, 'joint-dev'), planSha, relayUrl: cfg.rabbitUrl, deviceToken: token });
+        return await planProgress({ stateDir: cfg.stateDir, planSha, relayUrl: cfg.rabbitUrl, deviceToken: token });
       } catch {
         return { ok: false, code: 'PROGRESS_UNAVAILABLE' };
       }
     },
   });
 
+  // 联合编队（PlanA/PlanB）的工具面。它与上面的 joint-dev 计划/审批/派发共用同一个计划目录，
+  // 但 round 文件单独放在 fleet-joint；PlanB 只通过共享 WebRTC pool 收发，不碰 relay。
+  const fleetJointIdentity = await localIdentity();
+  let fleetJointService = null;
+  if (fleetJointIdentity.machine_id === null) {
+    ctx.logger?.warn?.('w2m: fleet-joint tools are not mounted — this machine has no readable device identity');
+  } else {
+    const fleetJointStateDir = resolveStateDir(cfg.stateDir, 'fleet-joint');
+    const fleetJointStore = createFleetJointStore({ stateDir: fleetJointStateDir });
+    const fleetJointBus = createFleetJointP2PBus({
+      getPool: () => getSharedWebRtcPool(),
+      selfMachineId: fleetJointIdentity.machine_id,
+    });
+    fleetJointService = createFleetJointService({
+      store: fleetJointStore,
+      machineId: fleetJointIdentity.machine_id,
+      machineName: fleetJointIdentity.machine_name ?? cfg.machineName,
+      bus: fleetJointBus,
+      planStateDir: cfg.stateDir,
+      logger: ctx.logger,
+    });
+    const fleetJointParticipants = async () => {
+      try {
+        const token = await resolveToken(cfg);
+        const response = await request({ rabbitUrl: cfg.rabbitUrl, token, pathname: '/v1/devices' });
+        if (response?.ok !== true || !Array.isArray(response.json?.devices)) return null;
+        const online = response.json.devices
+          .filter((device) => device?.online === true && typeof device.machine_id === 'string' && device.machine_id !== '')
+          .map((device) => ({
+            machine_id: device.machine_id,
+            name: device.machine_name ?? device.name ?? device.machine_id.slice(0, 24),
+          }));
+        online.sort((left, right) => left.machine_id.localeCompare(right.machine_id));
+        return online.length === 0 ? null : online;
+      } catch {
+        return null;
+      }
+    };
+    registerFleetJointTools(ctx, {
+      defineTool,
+      service: fleetJointService,
+      output: jsonOutput,
+      machineId: fleetJointIdentity.machine_id,
+      participants: fleetJointParticipants,
+    });
+    const attachFleetJoint = () => {
+      try {
+        const pool = getSharedWebRtcPool();
+        if (pool !== null && typeof pool.send === 'function') fleetJointBus.attach();
+      } catch { /* pool registry may not be ready */ }
+    };
+    attachFleetJoint();
+    if (typeof ctx.effect === 'function') {
+      ctx.effect(() => {
+        const unsubscribe = subscribeSharedWebRtcPool((snapshot) => {
+          if (snapshot?.ready === true) fleetJointBus.attach();
+        }, { immediate: true });
+        const supervisor = fleetJointService.startSupervisor();
+        void supervisor;
+        return () => {
+          try { unsubscribe(); } catch { /* registry may be gone */ }
+          fleetJointService.stopSupervisor();
+        };
+      });
+    } else {
+      subscribeSharedWebRtcPool((snapshot) => {
+        if (snapshot?.ready === true) fleetJointBus.attach();
+      }, { immediate: true });
+      fleetJointService.startSupervisor();
+    }
+  }
+
   registerDevices(ctx, { cfg, defineTool, discovery, jsonOutput, localIdentity, pluginVersion: PLUGIN_VERSION });
 
-  registerRun(ctx, { approvalGate, approvalQueue, cfg, defineTool, jsonOutput, p2p, pluginVersion: PLUGIN_VERSION });
+  registerRun(ctx, { approvalGate, approvalQueue, cfg, defineTool, jsonOutput, p2p, pluginVersion: PLUGIN_VERSION, fleetJointService });
 
-  registerWait(ctx, { cfg, defineTool, jsonOutput });
+  registerWait(ctx, { cfg, defineTool, jsonOutput, fleetJointService });
 
   registerReport(ctx, { cfg, defineTool, jsonOutput });
 
-  registerStatus(ctx, { currentApprovals: () => approvals, cfg, config, defineTool, jsonOutput, p2p, targetRoutes });
+  // ShowMe: result-driven presentation. It reads a finished result (task report, local joint round,
+  // or result_json) and writes an optional self-contained HTML artifact. It does not dispatch,
+  // cancel, or mutate a task.
+  registerShowMe(ctx, { cfg, defineTool, output: showMeOutput, fleetJointService });
+
+  // Skill sub-plugin registry: list/read validated `skills/<name>/SKILL.md` entries. This is a
+  // read-only window; the host still owns skill invocation, and adding a skill needs no code.
+  registerSkills(ctx, { defineTool, output: jsonOutput });
+  // The same `skills/` registry, mounted into the host's own catalog. This is what makes a W2M
+  // skill invocable by the host rather than merely readable through `w2m_skills`.
+  const skillMount = registerSkillProvider(ctx);
+
+  registerStatus(ctx, { currentApprovals: () => approvals, cfg, config, defineTool, jsonOutput, p2p, targetRoutes, skillMount });
 
   // -------------------------------------------------------------------------------------------
   // Optional: bring up relay + agent in this process

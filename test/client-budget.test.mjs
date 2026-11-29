@@ -48,8 +48,17 @@ const BUDGET = Object.freeze({
   // 616,521 bytes / 10,166 lines, so this left 479 bytes / 34 lines of reviewed headroom.
   // The opt-in GPW sidebar row then added 3,777 bytes / 74 lines (preference, handler, mount/unmount and
   // the pin control): measured 620,298 bytes / 10,240 lines, leaving 702 bytes / 10 lines of headroom.
-  bytes: 621_000,
-  lines: 10_250,
+  // v3.7.8 P2P one-click adds the repair/start retry loop and diagnostics labels: measured 633,108 bytes /
+  // 10,475 lines, so this leaves 2,892 bytes / 45 lines of reviewed headroom. The release candidate
+  // tracks the same 636,000 / 10,520 ceiling.
+  // v3.7.9 adds the parameter centre (117 fields, ten row cards, dirty tracking, save/reset/toggle):
+  // measured 653,958 bytes / 10,810 lines. This raises the ceiling by 21,000 bytes / 340 lines,
+  // leaving 3,042 bytes / 50 lines of reviewed headroom rather than an unbounded page.
+  // v3.8.0 adds the fleet-mode default-preset handoff (`DEFAULT_PRESET_ROUTE`, the one helper and
+  // the toggle's two calls): measured 657,528 bytes / 10,882 lines, so this raises the ceilings to
+  // 659,000 bytes / 10,910 lines, leaving 1,472 bytes / 28 lines of reviewed headroom.
+  bytes: 659_000,
+  lines: 10_910,
   largestFunctionLines: 1_200, // current largest is 832 (BackupPanelView); rule: max(largest + 100, 1_200)
 });
 

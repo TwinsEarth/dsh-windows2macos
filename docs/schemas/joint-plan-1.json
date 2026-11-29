@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://twinsearth.dev/schemas/w2m/joint-plan-1.json",
+  "title": "W2M joint plan",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "v",
+    "title",
+    "base_commit",
+    "steps",
+    "plan_sha256"
+  ],
+  "properties": {
+    "v": {
+      "type": "integer",
+      "const": 1
+    },
+    "title": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "base_commit": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "acceptance_criteria": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 400
+      }
+    },
+    "tier": {
+      "type": "string",
+      "maxLength": 40
+    },
+    "merge_policy": {
+      "type": "string",
+      "maxLength": 80
+    },
+    "budget_hint": {
+      "type": "object"
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "step_id",
+          "machine_id",
+          "command_argv",
+          "cwd_rel",
+          "command_hash",
+          "write_scope",
+          "side_effect",
+          "depends_on",
+          "timeout_ms"
+        ],
+        "properties": {
+          "step_id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+          },
+          "machine_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "command_argv": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 32,
+            "items": {
+              "type": "string"
+            }
+          },
+          "cwd_rel": {
+            "type": "string"
+          },
+          "command_hash": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "write_scope": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "string"
+            }
+          },
+          "side_effect": {
+            "type": "string",
+            "enum": [
+              "read_only",
+              "mutating",
+              "unknown"
+            ]
+          },
+          "side_effect_reason": {
+            "type": "string"
+          },
+          "depends_on": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "string"
+            }
+          },
+          "timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          }
+        }
+      }
+    },
+    "plan_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    }
+  }
+}

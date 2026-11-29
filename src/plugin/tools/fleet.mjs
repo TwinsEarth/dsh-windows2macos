@@ -27,6 +27,7 @@ import { fingerprintOf } from '../operator-token.mjs';
 import { describeSharedConfig } from '../shared-config.mjs';
 
 import { AGENT_STATE_FILES, devicePathFor, inProcessAgentStatus, inProcessWebRtcPool, PROTOCOL_VERSION, readDevice, relayFailoverStatus, request, requestFleetJoin, requireRabbit, resolvedFleetKey, resolveGitAnchors, resolveToken, round, throwIfAborted, W2MError } from './shared.mjs';
+import { getSharedWebRtcPool } from '../webrtc-pool-registry.mjs';
 
 /** How long `w2m_status`'s reachability probe may take, in milliseconds. */
 const PROBE_TIMEOUT_MS = 3_000;
@@ -83,9 +84,21 @@ async function countInbox(dir) {
  *   different number than the block above it.
  * @returns {Promise<object>}
  */
-async function readP2PStatus(cfg, runtime, peersAnnounced = null) {
+export async function readP2PStatus(cfg, runtime, peersAnnounced = null) {
   const status = runtime.node === null ? null : runtime.node.status;
   const inboxDepth = runtime.inboxDir === null ? 0 : await countInbox(runtime.inboxDir);
+  // The WebRTC pool is owned by `dsh-p2p-webrtc`, not by the `w2m` row. Reading only
+  // `cfg.webrtc` reports `buildable: false` while Teams and the joint bus are using a ready pool
+  // in the same process. Read the shared registry as the source of truth and keep the configured
+  // block as a fallback for an unmounted or single-mode row.
+  let sharedWebRtcPool = null;
+  try {
+    const pool = getSharedWebRtcPool();
+    if (pool !== null && typeof pool.diagnostics === 'function') sharedWebRtcPool = pool.diagnostics();
+  } catch {
+    /* registry not ready: the configured block still describes the intent */
+  }
+  const sharedReady = sharedWebRtcPool?.ok === true;
 
   return {
     mode: status?.mode ?? cfg.p2pMode,
@@ -147,12 +160,14 @@ async function readP2PStatus(cfg, runtime, peersAnnounced = null) {
     // `deliver.mjs` implements; `relay` is always the ledger. A null pool with a named `reason` is
     // an honest "configured but not running", never indistinguishable from "not configured".
     webrtc: {
-      enabled: cfg.webrtc?.enabled === true,
-      buildable: cfg.webrtc?.buildable === true,
-      reason: cfg.webrtc?.reason ?? null,
+      enabled: cfg.webrtc?.enabled === true || sharedReady,
+      buildable: cfg.webrtc?.buildable === true || sharedReady,
+      reason: sharedReady ? null : (cfg.webrtc?.reason ?? 'no shared WebRTC pool and the w2m row is not buildable'),
       signal_url: typeof cfg.webrtc?.signal_url === 'string' && cfg.webrtc.signal_url !== ''
         ? cfg.webrtc.signal_url.replace(/token=[^&]*/, 'token=<redacted>')
-        : null,
+        : typeof sharedWebRtcPool?.signal_url === 'string' && sharedWebRtcPool.signal_url !== ''
+          ? sharedWebRtcPool.signal_url.replace(/token=[^&]*/, 'token=<redacted>')
+          : null,
       provider_command: cfg.webrtc?.provider_command || null,
       data_max_attempts: cfg.webrtc?.data_max_attempts ?? null,
       result_budget_ms: cfg.webrtc?.result_budget_ms ?? null,
@@ -160,6 +175,7 @@ async function readP2PStatus(cfg, runtime, peersAnnounced = null) {
       fallback: 'udp-v1',
       relay_role: 'ledger-and-final-fallback',
       pool: typeof inProcessWebRtcPool?.diagnostics === 'function' ? inProcessWebRtcPool.diagnostics() : null,
+      shared_pool: sharedWebRtcPool,
     },
     // Whether the node has been started in this process yet. `running` alone cannot say: a node that
     // has not been asked to start and a node that failed to start both report `false`.
@@ -558,7 +574,7 @@ export function registerDevices(ctx, deps) {
   // 5. w2m_statu - read-only, and the only tool that works without rabbitUrl
   // -------------------------------------------------------------------------------------------
 export function registerStatus(ctx, deps) {
-  const { currentApprovals, cfg, config, defineTool, jsonOutput, p2p, targetRoutes } = deps;
+  const { currentApprovals, cfg, config, defineTool, jsonOutput, p2p, targetRoutes, skillMount } = deps;
   ctx.tools.register(defineTool({
     name: 'w2m_status',
     description:
@@ -830,6 +846,23 @@ export function registerStatus(ctx, deps) {
               ? 'the composer control reads and writes its selection through this route'
               : targetRoutes.reason,
             sessions_with_a_target: defaultSelectionStore.list().length,
+          },
+          /**
+           * The host's own skill catalog, and whether W2M's `skills/` directory reached it.
+           *
+           * `w2m_skills` can list the directory without this mount succeeding; that is exactly the
+           * half-wired state a reader must be able to tell from a mounted one.
+           */
+          skills: {
+            supported: skillMount?.supported === true,
+            mounted: skillMount?.mounted === true,
+            provider: skillMount?.provider ?? null,
+            count: skillMount?.count ?? 0,
+            names: skillMount?.names ?? [],
+            problems: skillMount?.problems ?? [],
+            detail: skillMount?.mounted === true
+              ? 'the host skill catalog exposes the W2M skills'
+              : (skillMount?.reason ?? 'the skill mount status is unavailable'),
           },
           /**
            * v0.33.0: how the authority level was resolved, and why it failed when it did.

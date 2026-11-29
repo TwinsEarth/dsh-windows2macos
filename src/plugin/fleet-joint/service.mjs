@@ -1,0 +1,2611 @@
+/**
+ * 联合编队服务层：把纯协议接到本地存储、既有计划/审批门禁和 P2P-only 传输。
+ *
+ * 这个类不调用模型，不生成命令，不签名审批，也不执行发布。它只编排状态：
+ * - PlanA：open → analyze（buildPlan/savePlan）→ markDispatched（必须已有签名审批）→ report/tick；
+ * - PlanB：open → propose（P2P 广播）→ 收案/评分 → tally（选优+补全）→ finalize（buildPlan）→ 同一门禁；
+ * - 两种模式共用进度、弃权重派建议、closeout 和记忆。
+ */
+import { createHash } from 'node:crypto';
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { buildPlan } from '../joint-dev/dispatch.mjs';
+import { assertDispatchAllowed, loadPlan, savePlan } from '../joint-dev/plan-store.mjs';
+import { blendDocuments, resolveDocumentConflicts } from '../joint-dev/blend.mjs';
+import { materializeStdoutRef } from '../joint-dev/result-documents.mjs';
+import { verifyArtifactRef } from '../../util/artifact-ref.mjs';
+import { loadOperatorKey } from '../operator-key.mjs';
+import {
+  computeCommandHash,
+  computePipelineCommandHash,
+  normalizeCwdRel,
+  SHELL_ID_DIRECT,
+} from '../../relay/state.mjs';
+import {
+  addBallot,
+  addMemory,
+  addProposal,
+  addReport,
+  applyReceivedRefineOpen,
+  applyReceivedRefineTally,
+  applyReceivedTally,
+  addRefineBallot,
+  buildRefineCandidates,
+  openRefinement,
+  tallyRefinement,
+  hasMemorySecret,
+  closeProposalWindow,
+  HEARTBEAT_INTERVAL_MS,
+  createRound,
+  evaluateSixStateGate,
+  FLEET_JOINT_VERSION,
+  markRunning,
+  normalizeProposal,
+  publicRound,
+  proposalSetSha256,
+  proposalSetSummary,
+  usesNPlusOneRefine,
+  proposalExpectationMet,
+  recordHeartbeat,
+  setProposalExpectation,
+  recordCloseout,
+  recordPlan,
+  ROUND_STATUS,
+  tallyRound,
+  tickRound,
+  abandonmentCandidates,
+  validateReceivedProposal,
+} from './protocol.mjs';
+import { buildFrame, FRAME_TYPE, parseFrame } from './p2p-bus.mjs';
+import { resolveCollabPolicy, negotiateRoute } from './collab-policy.mjs';
+
+function fingerprintRound(round) {
+  return publicRound(round);
+}
+
+function toFiniteNumber(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+/**
+ * A result may carry an ArtifactRef for the body, but the ref is metadata only. It must belong
+ * to this round's task, this executing machine and the same plan; otherwise the caller is citing
+ * an artifact from another execution, and that is a refusal rather than a warning.
+ */
+function verifyResultRef(ref, { kind, taskId, machineId, planSha256 }) {
+  if (ref === undefined || ref === null) return { ok: true, ref: null };
+  const verified = verifyArtifactRef(ref);
+  if (verified.ok !== true) {
+    return {
+      ok: false,
+      code: 'JOINT_EXECUTION_RESULTS_REF_INVALID',
+      detail: { kind, reason: verified.code },
+    };
+  }
+  if (ref.kind !== kind) {
+    return {
+      ok: false,
+      code: 'JOINT_EXECUTION_RESULTS_REF_INVALID',
+      detail: { kind, actual_kind: ref.kind ?? null },
+    };
+  }
+  if (typeof ref.task_id !== 'string' || ref.task_id !== taskId) {
+    return {
+      ok: false,
+      code: 'JOINT_EXECUTION_RESULTS_REF_TASK_MISMATCH',
+      detail: { kind, ref_task_id: ref.task_id ?? null },
+    };
+  }
+  if (typeof ref.machine_id !== 'string' || ref.machine_id !== machineId) {
+    return {
+      ok: false,
+      code: 'JOINT_EXECUTION_RESULTS_REF_MACHINE_MISMATCH',
+      detail: { kind, ref_machine_id: ref.machine_id ?? null },
+    };
+  }
+  if (typeof ref.plan_sha256 === 'string' && ref.plan_sha256 !== '' && ref.plan_sha256 !== planSha256) {
+    return {
+      ok: false,
+      code: 'JOINT_EXECUTION_RESULTS_REF_PLAN_MISMATCH',
+      detail: { kind, ref_plan_sha256: ref.plan_sha256 },
+    };
+  }
+  return { ok: true, ref };
+}
+
+export class FleetJointService {
+  /**
+   * @param {{store: object, machineId: string, machineName?: string, bus?: object|null,
+   *   now?: () => number, buildPlanFn?: Function, savePlanFn?: Function, loadPlanFn?: Function,
+   *   approvalGateFn?: Function, operatorKeyFn?: Function, logger?: object|null}} options
+   */
+  constructor(options) {
+    if (options?.store === null || typeof options?.store !== 'object')
+      throw new TypeError('FleetJointService requires store');
+    if (typeof options.machineId !== 'string' || options.machineId === '')
+      throw new TypeError('FleetJointService requires machineId');
+    this.store = options.store;
+    this.machineId = options.machineId;
+    this.machineName =
+      typeof options.machineName === 'string' && options.machineName !== ''
+        ? options.machineName
+        : options.machineId.slice(0, 24);
+    this.bus = options.bus ?? null;
+    this.now = typeof options.now === 'function' ? options.now : () => Date.now();
+    this.buildPlanFn = options.buildPlanFn ?? buildPlan;
+    this.savePlanFn = options.savePlanFn ?? savePlan;
+    this.loadPlanFn = options.loadPlanFn ?? loadPlan;
+    this.approvalGateFn = options.approvalGateFn ?? assertDispatchAllowed;
+    this.operatorKeyFn = options.operatorKeyFn ?? loadOperatorKey;
+    this.planStateDirOverride = typeof options.planStateDir === 'string' ? options.planStateDir : null;
+    this.logger = options.logger ?? null;
+    this.supervisor = null;
+    this.lastP2PState = null;
+    if (this.bus !== null) {
+      this.bus.onFrame = (frame, peer) => {
+        try {
+          this.ingestFrame(frame, peer);
+        } catch (error) {
+          this.log?.(`fleet-joint: inbound frame failed: ${String(error?.message ?? error)}`);
+        }
+      };
+      this.bus.attach();
+      this.lastP2PState = this.p2pState();
+    }
+  }
+
+  log(line) {
+    try {
+      this.logger?.warn?.(line);
+    } catch {
+      /* logging must never break the state machine */
+    }
+  }
+
+  p2pState() {
+    if (this.bus === null || typeof this.bus.state !== 'function') return { ready: false, reason: 'no_bus' };
+    try {
+      return this.bus.state();
+    } catch {
+      return { ready: false, reason: 'state_failed' };
+    }
+  }
+
+  /**
+   * Liveness heartbeat independent of the command executor. The service timer runs on the
+   * plugin's event loop while `child_process` is executing, so a long command cannot suppress it.
+   * It is recorded separately from `reports` and never satisfies the 30-minute progress gate.
+   */
+  heartbeatRound(round) {
+    if (
+      ![ROUND_STATUS.RUNNING, ROUND_STATUS.REASSIGNMENT_REQUIRED, ROUND_STATUS.VERIFYING].includes(
+        round.status,
+      )
+    )
+      return null;
+    const ownSteps = round.plan_steps.filter((step) => step.machine_id === this.machineId);
+    if (ownSteps.length === 0 && !round.assignments?.[this.machineId]) return null;
+    const doneIds = new Set(
+      round.reports.filter((report) => report.status === 'done').map((report) => report.step_id),
+    );
+    const pending = ownSteps.filter((step) => !doneIds.has(step.step_id));
+    if (pending.length === 0 && ownSteps.length > 0) return null;
+    const last = round.heartbeats?.[this.machineId]?.at ?? null;
+    if (last !== null && this.now() - last < HEARTBEAT_INTERVAL_MS) return null;
+    const stepIds = pending.map((step) => step.step_id);
+    if (round.initiator.machine_id === this.machineId) {
+      const recorded = recordHeartbeat({
+        round,
+        machine_id: this.machineId,
+        state: round.status,
+        step_ids: stepIds,
+        now: this.now(),
+      });
+      if (recorded.ok !== true) return recorded;
+      this.save(recorded.round);
+      return { ok: true, local: true, heartbeat: recorded.heartbeat };
+    }
+    if (this.bus === null || typeof this.bus.sendTo !== 'function')
+      return { ok: false, code: 'JOINT_P2P_UNAVAILABLE' };
+    const built = buildFrame({
+      round_id: round.round_id,
+      from: this.machineId,
+      type: FRAME_TYPE.HEARTBEAT,
+      body: { state: round.status, step_ids: stepIds },
+      now: this.now(),
+    });
+    if (built.ok !== true) return built;
+    void this.bus.sendTo(round.initiator.machine_id, built.frame).catch(() => {});
+    return { ok: true, local: false };
+  }
+
+  startSupervisor({ intervalMs = 60_000 } = {}) {
+    if (this.supervisor !== null) return { ok: true, reused: true };
+    if (this.bus !== null && typeof this.bus.attach === 'function') this.bus.attach();
+    const tick = () => {
+      try {
+        const listed = this.store.listRounds({ limit: 200 });
+        for (const summary of listed.rounds ?? []) {
+          if (
+            ![ROUND_STATUS.RUNNING, ROUND_STATUS.REASSIGNMENT_REQUIRED, ROUND_STATUS.COLLECTING].includes(
+              summary.status,
+            )
+          )
+            continue;
+          const loaded = this.store.loadRound(summary.round_id);
+          if (loaded.ok !== true) continue;
+          // Liveness is sent by every participant, not just the initiator; the initiator owns
+          // the report clock, but a participant's own process is the one that must prove it is
+          // alive while its command runs.
+          this.heartbeatRound(loaded.round);
+          // Only the initiator owns the clock for a round: overdue markers, abandonment and
+          // reassignment are global decisions. A participant ticking its invited copy would
+          // create a divergent local history that no peer can reconcile.
+          if (loaded.round.initiator.machine_id !== this.machineId) continue;
+          // PlanB 收案窗口到点后由发起机自动关窗并广播；否则 round 会停在 collecting，
+          // 方案被截止时间拒绝、评分却永远不开始。
+          if (
+            loaded.round.mode === 'planB' &&
+            loaded.round.status === ROUND_STATUS.COLLECTING &&
+            this.now() >= loaded.round.proposal_deadline_at
+          ) {
+            void this.closeProposals({ roundId: loaded.round.round_id }).catch((error) =>
+              this.log(`fleet-joint: auto-close failed: ${String(error?.message ?? error)}`),
+            );
+            continue;
+          }
+          const result = tickRound({ round: loaded.round, now: this.now() });
+          if (result.ok === true && result.events.length > 0) {
+            this.store.saveRound(result.round);
+            for (const event of result.events) this.audit(event.type, result.round, event);
+          }
+        }
+      } catch (error) {
+        this.log(`fleet-joint: supervisor tick failed: ${String(error?.message ?? error)}`);
+      }
+    };
+    this.supervisor = setInterval(tick, intervalMs);
+    if (typeof this.supervisor.unref === 'function') this.supervisor.unref();
+    return { ok: true, reused: false, interval_ms: intervalMs };
+  }
+
+  stopSupervisor() {
+    if (this.supervisor !== null) clearInterval(this.supervisor);
+    this.supervisor = null;
+    if (this.bus !== null && typeof this.bus.detach === 'function') this.bus.detach();
+    return { ok: true };
+  }
+
+  audit(event, round, detail = {}) {
+    try {
+      this.store.appendAudit({
+        round_id: round?.round_id,
+        mode: round?.mode,
+        event,
+        status: round?.status,
+        plan_sha256: round?.plan_sha256 ?? null,
+        proposals: round?.proposals?.length ?? 0,
+        ballots: Object.keys(round?.ballots ?? {}).length,
+        ...detail,
+      });
+    } catch {
+      /* audit is important but not a reason to lose a round */
+    }
+  }
+
+  save(round) {
+    const saved = this.store.saveRound(round);
+    if (saved.ok !== true) return saved;
+    return { ok: true, round, path: saved.path };
+  }
+
+  requireRound(roundId) {
+    const loaded = this.store.loadRound(String(roundId ?? ''));
+    if (loaded.ok !== true) return loaded;
+    return { ok: true, round: loaded.round };
+  }
+
+  async open({
+    mode,
+    task,
+    participants,
+    collab_mode,
+    importance,
+    strategy,
+    scope,
+    server,
+    project_id,
+    sync_url,
+    bandwidth_class,
+    token_budget_remaining,
+    history_samples,
+    history_divergence_rate,
+    history_quality_gain,
+    history_rework_rate,
+    judge_machine_id = null,
+    merge_policy = null,
+  }) {
+    let effectiveMode = mode;
+    let effectiveStrategy = strategy;
+    if (mode === 'auto') {
+      const preview = resolveCollabPolicy({
+        mode: collab_mode,
+        importance,
+        priority: task?.priority,
+        strategy,
+        scope,
+        server,
+        project_id,
+        sync_url,
+      });
+      if (preview.ok !== true) return preview;
+      if (preview.policy.strategy === 'multi') {
+        // 专业模式下“关键任务”仍要先过 Agent 路由协商；预算耗尽/带宽差时自动落回单机 PlanA，
+        // 不是先把四台机器叫起来再发现没预算。
+        const route =
+          preview.policy.mode === 'professional' && (strategy === undefined || strategy === 'auto')
+            ? negotiateRoute({
+                mode: preview.policy.mode,
+                importance: preview.policy.importance,
+                token_budget_remaining:
+                  toFiniteNumber(token_budget_remaining) ?? toFiniteNumber(task?.token_budget),
+                bandwidth_class,
+                history_samples,
+                history_divergence_rate,
+                history_quality_gain,
+                history_rework_rate,
+              })
+            : { ok: true, route: 'multi' };
+        if (route.route === 'single') {
+          effectiveMode = 'planA';
+          effectiveStrategy = 'single';
+        } else {
+          effectiveMode = 'planB';
+        }
+      } else {
+        effectiveMode = 'planA';
+      }
+    }
+    const created = createRound({
+      mode: effectiveMode,
+      task,
+      initiator: { machine_id: this.machineId, name: this.machineName },
+      participants,
+      now: this.now(),
+      collab_mode,
+      importance,
+      strategy: effectiveStrategy,
+      scope,
+      server,
+      project_id,
+      sync_url,
+      judge_machine_id,
+      merge_policy,
+    });
+    if (created.ok !== true) return created;
+    if (
+      created.round.mode === 'planB' &&
+      (this.p2pState().ready !== true || this.p2pState().has_on_message !== true)
+    ) {
+      return {
+        ok: false,
+        code: 'JOINT_P2P_UNAVAILABLE',
+        detail: this.p2pState().reason ?? 'shared WebRTC pool has no inbound subscription',
+      };
+    }
+    const saved = this.save(created.round);
+    if (saved.ok !== true) return saved;
+    this.audit('round.opened', created.round);
+    let invite = null;
+    if (created.round.mode === 'planB') {
+      // The task must reach every machine before anyone can compete on it. This invite is
+      // P2P-only (a failure is reported, never routed through the relay).
+      const built = buildFrame({
+        round_id: created.round.round_id,
+        from: this.machineId,
+        type: FRAME_TYPE.INVITE,
+        body: {
+          v: created.round.v,
+          initiator: created.round.initiator,
+          participants: created.round.participants,
+          task: created.round.task,
+          opened_at: created.round.opened_at,
+          collab: created.round.collab,
+          judge_machine_id: created.round.judge_machine_id,
+          merge_policy: created.round.merge_policy,
+          proposal_window_ms: created.round.proposal_window_ms,
+          score_window_ms: created.round.score_window_ms,
+          proposal_deadline_at: created.round.proposal_deadline_at,
+        },
+        now: this.now(),
+      });
+      if (built.ok !== true) return { ...built, round: publicRound(created.round) };
+      const peers = created.round.participants.map((machine) => machine.machine_id);
+      const sent = await this.bus.broadcast({ peers, frame: built.frame });
+      invite = { ok: sent.ok, code: sent.code ?? null, sent: sent.sent ?? [], failed: sent.failed ?? [] };
+      if (sent.ok !== true) {
+        // No peer accepted the invite. Keeping a local `collecting` round would be a false state:
+        // nobody can propose into it and an operator listing rounds would see work that never
+        // started. Move the pre-saved file to rounds/aborted/ (audit keeps the attempt) and return
+        // only the failure.
+        if ((sent.sent ?? []).length === 0) {
+          const aborted = this.store.abortRound(created.round.round_id);
+          this.audit('round.open_aborted', created.round);
+          return {
+            ok: false,
+            code: sent.code,
+            detail: { sent: sent.sent ?? [], failed: sent.failed ?? [] },
+            round_id: created.round.round_id,
+            aborted: aborted.ok === true,
+            abort_error: aborted.ok === true ? null : aborted,
+            invite,
+          };
+        }
+        return {
+          ok: false,
+          code: sent.code,
+          detail: { sent: sent.sent ?? [], failed: sent.failed ?? [] },
+          round: publicRound(created.round),
+          invite,
+        };
+      }
+    }
+    return {
+      ok: true,
+      round: publicRound(created.round),
+      p2p: this.p2pState(),
+      invite,
+      next:
+        created.round.mode === 'planA'
+          ? 'analyze with analysis_json and steps_json'
+          : `wait for proposals until ${new Date(created.round.proposal_deadline_at).toISOString()}`,
+    };
+  }
+
+  analyze({
+    roundId,
+    analysis,
+    steps,
+    task_tree,
+    tier,
+    importance,
+    merge_policy,
+    budget_hint,
+    judge_machine_id = null,
+    base_commit,
+  }) {
+    const loaded = this.requireRound(roundId);
+    if (loaded.ok !== true) return loaded;
+    if (loaded.round.mode !== 'planA') return { ok: false, code: 'JOINT_MODE_NOT_PLAN_A' };
+    if (loaded.round.initiator.machine_id !== this.machineId)
+      return { ok: false, code: 'JOINT_ONLY_INITIATOR_CAN_ANALYZE' };
+    let inputRound = loaded.round;
+    if (judge_machine_id !== null && judge_machine_id !== undefined) {
+      if (!loaded.round.participants.some((machine) => machine.machine_id === judge_machine_id))
+        return { ok: false, code: 'JOINT_JUDGE_NOT_PARTICIPANT', detail: { machine_id: judge_machine_id } };
+      inputRound = { ...inputRound, judge_machine_id };
+    }
+    const built = this.buildPlanFn({
+      base_commit: typeof base_commit === 'string' ? base_commit : undefined,
+      ...(Array.isArray(steps) ? { steps } : {}),
+      ...(task_tree === undefined || task_tree === null ? {} : { task_tree }),
+      ...(tier === undefined || tier === null ? {} : { tier }),
+      ...(importance === undefined || importance === null ? {} : { importance }),
+      ...(merge_policy === undefined || merge_policy === null ? {} : { merge_policy }),
+      ...(budget_hint === undefined || budget_hint === null ? {} : { budget_hint }),
+    });
+    if (built.ok !== true) return built;
+    const savedPlan = this.savePlanFn({ stateDir: this.planStateDir(), plan: built.plan });
+    if (savedPlan.ok !== true) return savedPlan;
+    const recorded = recordPlan({ round: inputRound, analysis, plan: built.plan, steps, now: this.now() });
+    if (recorded.ok !== true) return recorded;
+    const saved = this.save(recorded.round);
+    if (saved.ok !== true) return saved;
+    this.audit('plan.created', recorded.round, { plan_sha256: built.plan.plan_sha256 });
+    return {
+      ok: true,
+      round: publicRound(recorded.round),
+      plan_sha256: built.plan.plan_sha256,
+      steps: built.plan.steps.length,
+      task_tree: built.plan.task_tree ?? null,
+      merge_policy: built.plan.merge_policy ?? null,
+      machines: [...new Set(built.plan.steps.map((step) => step.machine_id))],
+      requires_operator_approval: true,
+      path: savedPlan.path,
+      initiator: this.machineId,
+    };
+  }
+
+  planStateDir() {
+    return this.planStateDirOverride ?? this.store.stateDir;
+  }
+
+  /**
+   * v3.8.3: bind `w2m_run` to the approved plan before it dispatches anything.
+   *
+   * The round owns the command hash and the machine assignment; `w2m_run` only owns the
+   * relay task. Matching the command against a planned step is what stops an approved plan
+   * from being bypassed by an unplanned command, and it names the machines whose outputs
+   * may enter the scoring chain. This method does not approve or dispatch: the round must
+   * already be in RUNNING (i.e. markDispatched passed the signature gate).
+   */
+  prepareExecution({ roundId, command_argv, stages = null, cwd_rel = '.', mode = null } = {}) {
+    const loaded = this.requireRound(roundId);
+    if (loaded.ok !== true) return loaded;
+    const round = loaded.round;
+    if (round.initiator.machine_id !== this.machineId)
+      return { ok: false, code: 'JOINT_EXECUTION_ONLY_INITIATOR' };
+    if (round.status !== ROUND_STATUS.RUNNING)
+      return { ok: false, code: 'JOINT_EXECUTION_ROUND_NOT_RUNNING', detail: { status: round.status } };
+    if (round.plan_sha256 === null || round.plan_steps.length === 0)
+      return { ok: false, code: 'JOINT_EXECUTION_PLAN_MISSING' };
+    if (
+      mode !== null &&
+      !['replicate', 'split', 'broadcast', 'pipeline', 'mapreduce'].includes(mode)
+    ) {
+      return { ok: false, code: 'JOINT_EXECUTION_MODE_UNSUPPORTED', detail: { mode } };
+    }
+    let cwd;
+    try {
+      cwd = normalizeCwdRel(cwd_rel ?? '.');
+    } catch {
+      return { ok: false, code: 'JOINT_EXECUTION_COMMAND_INVALID' };
+    }
+
+    /**
+     * A pipeline is one relay task whose offer carries the whole chain. The plan still names
+     * each stage as its own step, so binding means "all stage command hashes are planned, and
+     * every stage belongs to the same machine set". It is not enough for the first stage to
+     * match: a task that runs stage 2 on a machine the plan did not assign it to has already
+     * escaped the approval gate.
+     */
+    if (mode === 'pipeline') {
+      if (!Array.isArray(stages) || stages.length === 0) {
+        return { ok: false, code: 'JOINT_EXECUTION_COMMAND_INVALID', detail: { stage_index: null } };
+      }
+      const stageMachines = [];
+      const matchedStepIds = new Set();
+      const stageHashes = [];
+      for (let index = 0; index < stages.length; index += 1) {
+        const stage = stages[index];
+        const argv = stage?.command_argv;
+        if (
+          !Array.isArray(argv) ||
+          argv.length === 0 ||
+          argv.some((part) => typeof part !== 'string' || part === '')
+        ) {
+          return { ok: false, code: 'JOINT_EXECUTION_COMMAND_INVALID', detail: { stage_index: index } };
+        }
+        let stageCwd;
+        let commandHash;
+        try {
+          stageCwd = normalizeCwdRel(stage?.cwd_rel ?? cwd);
+          commandHash = computeCommandHash(argv, SHELL_ID_DIRECT, stageCwd);
+        } catch {
+          return { ok: false, code: 'JOINT_EXECUTION_COMMAND_INVALID', detail: { stage_index: index } };
+        }
+        const matches = round.plan_steps.filter((step) => step.command_hash === commandHash);
+        if (matches.length === 0) {
+          return {
+            ok: false,
+            code: 'JOINT_EXECUTION_STEP_NOT_FOUND',
+            detail: {
+              stage_index: index,
+              command_hash: commandHash,
+              planned: round.plan_steps.map((step) => step.command_hash),
+            },
+          };
+        }
+        stageHashes.push(commandHash);
+        stageMachines.push([...new Set(matches.map((step) => step.machine_id))]);
+        for (const step of matches) matchedStepIds.add(step.step_id);
+      }
+      const sameMachines = (left, right) =>
+        left.length === right.length && left.every((machineId) => right.includes(machineId));
+      if (!stageMachines.every((machines) => sameMachines(machines, stageMachines[0]))) {
+        return {
+          ok: false,
+          code: 'JOINT_EXECUTION_TOPOLOGY_MISMATCH',
+          detail: {
+            reason: 'pipeline stages are assigned to different machine sets',
+            stage_machine_ids: stageMachines,
+          },
+        };
+      }
+      const plannedMachineIds = [...new Set(stageMachines.flat())];
+      const steps = round.plan_steps.filter((step) => matchedStepIds.has(step.step_id));
+      const judgeMachineId = round.judge_machine_id ?? null;
+      return {
+        ok: true,
+        round_id: round.round_id,
+        command_hash: computePipelineCommandHash(
+          stages.map((stage) => ({
+            command_argv: stage.command_argv,
+            cwd_rel: normalizeCwdRel(stage?.cwd_rel ?? cwd),
+            continue_on_failure: stage?.continue_on_failure === true,
+          })),
+          SHELL_ID_DIRECT,
+        ),
+        stage_hashes: stageHashes,
+        cwd_rel: cwd,
+        step_ids: steps.map((step) => step.step_id),
+        planned_machine_ids: plannedMachineIds,
+        judge_machine_id: judgeMachineId,
+        scoring_eligible_machine_ids: plannedMachineIds.filter((machineId) => machineId !== judgeMachineId),
+      };
+    }
+
+    if (
+      !Array.isArray(command_argv) ||
+      command_argv.length === 0 ||
+      command_argv.some((part) => typeof part !== 'string' || part === '')
+    ) {
+      return { ok: false, code: 'JOINT_EXECUTION_COMMAND_INVALID' };
+    }
+    let commandHash;
+    try {
+      commandHash = computeCommandHash(command_argv, SHELL_ID_DIRECT, cwd);
+    } catch {
+      return { ok: false, code: 'JOINT_EXECUTION_COMMAND_INVALID' };
+    }
+    const steps = round.plan_steps.filter((step) => step.command_hash === commandHash);
+    if (steps.length === 0) {
+      return {
+        ok: false,
+        code: 'JOINT_EXECUTION_STEP_NOT_FOUND',
+        detail: { command_hash: commandHash, planned: round.plan_steps.map((step) => step.command_hash) },
+      };
+    }
+    const plannedMachineIds = [...new Set(steps.map((step) => step.machine_id))];
+    const judgeMachineId = round.judge_machine_id ?? null;
+    return {
+      ok: true,
+      round_id: round.round_id,
+      command_hash: commandHash,
+      cwd_rel: cwd,
+      step_ids: steps.map((step) => step.step_id),
+      planned_machine_ids: plannedMachineIds,
+      judge_machine_id: judgeMachineId,
+      scoring_eligible_machine_ids: plannedMachineIds.filter((machineId) => machineId !== judgeMachineId),
+    };
+  }
+
+  /**
+   * Record the relay task created for a prepared execution. Execution topology (who ran
+   * the command, who only observed) and scoring topology (who may be a scored candidate,
+   * never the judge) are kept apart here rather than inferred later from leases in prose.
+   */
+  recordExecution({
+    roundId,
+    taskId,
+    command_argv,
+    stages = null,
+    cwd_rel = '.',
+    mode,
+    leases = [],
+    transport_policy = null,
+  } = {}) {
+    const loaded = this.requireRound(roundId);
+    if (loaded.ok !== true) return loaded;
+    const round = loaded.round;
+    if (round.initiator.machine_id !== this.machineId)
+      return { ok: false, code: 'JOINT_EXECUTION_ONLY_INITIATOR' };
+    if (round.status !== ROUND_STATUS.RUNNING)
+      return { ok: false, code: 'JOINT_EXECUTION_ROUND_NOT_RUNNING', detail: { status: round.status } };
+    if (typeof taskId !== 'string' || taskId === '')
+      return { ok: false, code: 'JOINT_EXECUTION_TASK_ID_REQUIRED' };
+    const prepared = this.prepareExecution({ roundId, command_argv, stages, cwd_rel, mode });
+    if (prepared.ok !== true) return prepared;
+    const executing = [];
+    const observing = [];
+    for (const lease of Array.isArray(leases) ? leases : []) {
+      const machineId = typeof lease?.machine_id === 'string' ? lease.machine_id : '';
+      if (machineId === '') continue;
+      const list = lease?.state === 'observing' ? observing : executing;
+      if (!list.includes(machineId)) list.push(machineId);
+    }
+    const foreign = executing.filter((machineId) => !prepared.planned_machine_ids.includes(machineId));
+    if (foreign.length > 0) {
+      return {
+        ok: false,
+        code: 'JOINT_EXECUTION_TOPOLOGY_MISMATCH',
+        detail: {
+          planned: prepared.planned_machine_ids,
+          executing: foreign,
+          note: 'the relay leased a machine the approved plan did not assign this command to',
+        },
+      };
+    }
+    const missing = prepared.planned_machine_ids.filter((machineId) => !executing.includes(machineId));
+    const judgeMachineId = prepared.judge_machine_id;
+    // Execution topology answers "who ran it"; scoring topology answers "whose output may be
+    // scored, and who may submit the final ballot". They are deliberately separate objects:
+    // an observer can be a scorer without ever being a candidate, and the judge can execute
+    // without its output becoming a candidate.
+    const candidateMachineIds = executing.filter((machineId) => machineId !== judgeMachineId);
+    const advisoryScorerIds = round.participants
+      .map((machine) => machine.machine_id)
+      .filter((machineId) => machineId !== judgeMachineId);
+    const finalScorerIds = judgeMachineId === null ? [] : [judgeMachineId];
+    const record = {
+      round_id: round.round_id,
+      task_id: taskId,
+      mode,
+      command_hash: prepared.command_hash,
+      cwd_rel: prepared.cwd_rel,
+      step_ids: prepared.step_ids,
+      planned_machine_ids: prepared.planned_machine_ids,
+      executing_machine_ids: executing,
+      observer_machine_ids: observing,
+      missing_machine_ids: missing,
+      execution_topology: {
+        planned_machine_ids: prepared.planned_machine_ids,
+        executing_machine_ids: executing,
+        observer_machine_ids: observing,
+        missing_machine_ids: missing,
+        complete: missing.length === 0,
+      },
+      judge_machine_id: judgeMachineId,
+      scoring_topology: {
+        source: 'execution_binding',
+        state: 'pending_results',
+        candidate_machine_ids: candidateMachineIds,
+        excluded_machine_ids: [],
+        final_scorer_machine_ids: finalScorerIds,
+        advisory_scorer_machine_ids: advisoryScorerIds,
+        result_complete: false,
+        result_state: null,
+      },
+      // Compatibility alias for callers that only need the candidate list. It is derived from
+      // scoring_topology, never independently maintained.
+      scoring_eligible_machine_ids: candidateMachineIds,
+      transport_policy: transport_policy ?? null,
+      bound_at: Math.floor(this.now()),
+    };
+    const stepIdsToBind = round.plan_steps
+      .filter((step) => prepared.step_ids.includes(step.step_id) && executing.includes(step.machine_id))
+      .map((step) => step.step_id);
+    const already = new Set(stepIdsToBind);
+    const boundSteps = round.plan_steps.map((step) =>
+      already.has(step.step_id) ? { ...step, task_id: taskId } : step,
+    );
+    const previous = Array.isArray(round.executions) ? round.executions : [];
+    const executions = [...previous.filter((entry) => entry?.task_id !== taskId), record];
+    const saved = this.save({ ...round, plan_steps: boundSteps, execution: record, executions });
+    if (saved.ok !== true) return saved;
+    this.audit('execution.bound', saved.round, {
+      task_id: taskId,
+      mode,
+      step_ids: stepIdsToBind,
+      executing: executing.length,
+      observers: observing.length,
+    });
+    return {
+      ok: true,
+      round: publicRound(saved.round),
+      execution: record,
+      scoring_eligible_machine_ids: candidateMachineIds,
+      step_ids: stepIdsToBind,
+    };
+  }
+
+  /**
+   * Locate the round this initiator bound a task to, without requiring the caller to remember
+   * `joint_round_id`. `w2m_wait` uses this so a completed task can still bind its result and
+   * advance the round; a task that was never a joint execution is simply not found.
+   */
+  findExecutionByTask({ taskId } = {}) {
+    if (typeof taskId !== 'string' || taskId === '') {
+      return { ok: false, code: 'JOINT_EXECUTION_RESULTS_TASK_ID_REQUIRED' };
+    }
+    try {
+      const listed = this.store.listRounds({ limit: 200 });
+      for (const summary of listed.rounds ?? []) {
+        const loaded = this.store.loadRound(summary.round_id);
+        if (loaded.ok !== true) continue;
+        if (loaded.round.initiator?.machine_id !== this.machineId) continue;
+        const execution = (Array.isArray(loaded.round.executions) ? loaded.round.executions : []).find(
+          (entry) => entry?.task_id === taskId,
+        );
+        if (execution !== undefined) {
+          return { ok: true, round_id: loaded.round.round_id, execution };
+        }
+      }
+    } catch {
+      /* a wait is not allowed to fail because the local round index was unreadable */
+    }
+    return { ok: false, code: 'JOINT_EXECUTION_TASK_NOT_BOUND', detail: { task_id: taskId } };
+  }
+
+  /**
+   * Preflight for `w2m_wait --joint_round_id`. It runs before the first poll so a wait that
+   * cannot be attributed to an execution fails before the caller spends another poll window.
+   */
+  prepareExecutionResults({ roundId, taskId } = {}) {
+    const loaded = this.requireRound(roundId);
+    if (loaded.ok !== true) return loaded;
+    const round = loaded.round;
+    if (round.initiator.machine_id !== this.machineId)
+      return { ok: false, code: 'JOINT_EXECUTION_RESULTS_ONLY_INITIATOR' };
+    if (typeof taskId !== 'string' || taskId === '')
+      return { ok: false, code: 'JOINT_EXECUTION_RESULTS_TASK_ID_REQUIRED' };
+    if (round.status !== ROUND_STATUS.RUNNING && round.status !== ROUND_STATUS.VERIFYING)
+      return {
+        ok: false,
+        code: 'JOINT_EXECUTION_RESULTS_ROUND_NOT_RUNNING',
+        detail: { status: round.status },
+      };
+    const executions = Array.isArray(round.executions) ? round.executions : [];
+    const execution = executions.find((entry) => entry?.task_id === taskId) ?? null;
+    if (execution === null) {
+      return {
+        ok: false,
+        code: 'JOINT_EXECUTION_RESULTS_TASK_NOT_BOUND',
+        detail: { task_id: taskId, bound_task_ids: executions.map((entry) => entry?.task_id ?? null) },
+      };
+    }
+    return { ok: true, round, execution };
+  }
+
+  /**
+   * Record the per-machine outputs of a dispatched task into the execution record, and derive
+   * the scoring topology from those results.
+   *
+   * A machine becomes a scored candidate only when it actually executed, was not the judge,
+   * reported a successful exit, and supplied a stdout sha256. Everything else is kept in
+   * `excluded_machine_ids` with a reason, so "missing" never silently becomes "consistent".
+   * An optional `stdout_ref` / `stderr_ref` ArtifactRef records where the body lives, but it is
+   * metadata only: `content_complete` is true only when every candidate has a stdout_ref, and a
+   * hash or a ref is never turned into a proposal here.
+   */
+  recordExecutionResults({ roundId, taskId, results = [], state = null } = {}) {
+    const prepared = this.prepareExecutionResults({ roundId, taskId });
+    if (prepared.ok !== true) return prepared;
+    const { round, execution } = prepared;
+    const planSha256 = round.plan_sha256 ?? null;
+    if (!Array.isArray(results))
+      return {
+        ok: false,
+        code: 'JOINT_EXECUTION_RESULTS_INVALID',
+        detail: { reason: 'results must be an array' },
+      };
+    const expected = Array.isArray(execution.executing_machine_ids) ? execution.executing_machine_ids : [];
+    const judgeMachineId = execution.judge_machine_id ?? null;
+    const byMachine = new Map();
+    for (const result of results) {
+      if (result === null || typeof result !== 'object' || Array.isArray(result)) {
+        return {
+          ok: false,
+          code: 'JOINT_EXECUTION_RESULTS_INVALID',
+          detail: { reason: 'result must be an object' },
+        };
+      }
+      const machineId = typeof result.machine_id === 'string' ? result.machine_id.trim() : '';
+      if (machineId === '')
+        return {
+          ok: false,
+          code: 'JOINT_EXECUTION_RESULTS_INVALID',
+          detail: { reason: 'machine_id required' },
+        };
+      if (!expected.includes(machineId))
+        return {
+          ok: false,
+          code: 'JOINT_EXECUTION_RESULTS_MACHINE_UNPLANNED',
+          detail: { machine_id: machineId, expected },
+        };
+      if (byMachine.has(machineId))
+        return {
+          ok: false,
+          code: 'JOINT_EXECUTION_RESULTS_DUPLICATE_MACHINE',
+          detail: { machine_id: machineId },
+        };
+      byMachine.set(machineId, result);
+    }
+
+    const normalizedResults = [];
+    const candidates = [];
+    const excluded = [];
+    for (const machineId of expected) {
+      const result = byMachine.get(machineId) ?? null;
+      const refusal =
+        typeof result?.refusal_reason === 'string' && result.refusal_reason !== ''
+          ? result.refusal_reason
+          : null;
+      const status =
+        typeof result?.status === 'string' && result.status !== ''
+          ? result.status.toLowerCase()
+          : typeof result?.outcome === 'string' && result.outcome !== ''
+            ? result.outcome.toLowerCase()
+            : null;
+      const exitCode = Number.isInteger(result?.exit_code) ? result.exit_code : null;
+      const stdoutSha256 =
+        typeof result?.stdout_sha256 === 'string' && /^[a-f0-9]{64}$/i.test(result.stdout_sha256)
+          ? result.stdout_sha256.toLowerCase()
+          : null;
+      const stdoutBytes = Number.isFinite(result?.stdout_bytes) ? result.stdout_bytes : null;
+      const stdoutRefCheck = verifyResultRef(result?.stdout_ref ?? null, {
+        kind: 'stdout',
+        taskId,
+        machineId,
+        planSha256,
+      });
+      if (stdoutRefCheck.ok !== true) {
+        return {
+          ok: false,
+          code: stdoutRefCheck.code,
+          detail: { ...stdoutRefCheck.detail, machine_id: machineId },
+        };
+      }
+      const stderrRefCheck = verifyResultRef(result?.stderr_ref ?? null, {
+        kind: 'stderr',
+        taskId,
+        machineId,
+        planSha256,
+      });
+      if (stderrRefCheck.ok !== true) {
+        return {
+          ok: false,
+          code: stderrRefCheck.code,
+          detail: { ...stderrRefCheck.detail, machine_id: machineId },
+        };
+      }
+      const success =
+        refusal === null &&
+        (exitCode === 0 ||
+          (exitCode === null &&
+            (status === 'ok' || status === 'success' || status === 'done' || status === 'completed')));
+      let reason = null;
+      if (result === null) reason = 'missing_result';
+      else if (machineId === judgeMachineId) reason = 'judge';
+      else if (!success) reason = refusal === null ? `status:${status ?? 'unknown'}` : `refusal:${refusal}`;
+      else if (stdoutSha256 === null) reason = 'stdout_sha256_missing';
+      const candidate = reason === null;
+      if (candidate) candidates.push(machineId);
+      else excluded.push({ machine_id: machineId, reason });
+      normalizedResults.push({
+        machine_id: machineId,
+        status,
+        outcome: typeof result?.outcome === 'string' ? result.outcome : null,
+        exit_code: exitCode,
+        stdout_sha256: stdoutSha256,
+        stdout_bytes: stdoutBytes,
+        stdout_ref: stdoutRefCheck.ref,
+        stderr_ref: stderrRefCheck.ref,
+        content_available: stdoutRefCheck.ref !== null,
+        refusal_reason: refusal,
+        candidate,
+        exclusion_reason: reason,
+      });
+    }
+
+    const resultComplete = expected.every((machineId) => byMachine.has(machineId));
+    const contentComplete =
+      resultComplete &&
+      candidates.length > 0 &&
+      candidates.every((machineId) => {
+        const result = normalizedResults.find((entry) => entry.machine_id === machineId);
+        return result?.stdout_ref !== null && result?.stdout_ref !== undefined;
+      });
+    const finalScorerIds = judgeMachineId === null ? [] : [judgeMachineId];
+    const advisoryScorerIds = round.participants
+      .map((machine) => machine.machine_id)
+      .filter((machineId) => machineId !== judgeMachineId);
+    const topology = {
+      source: 'execution_results',
+      state: resultComplete ? 'ready' : 'partial',
+      candidate_machine_ids: candidates,
+      excluded_machine_ids: excluded,
+      final_scorer_machine_ids: finalScorerIds,
+      advisory_scorer_machine_ids: advisoryScorerIds,
+      result_complete: resultComplete,
+      content_complete: contentComplete,
+      content_ref_count: normalizedResults.filter((entry) => entry.stdout_ref !== null).length,
+      result_state: state === null || state === undefined ? null : String(state),
+    };
+    const recordedAt = Math.floor(this.now());
+    const updatedExecution = {
+      ...execution,
+      results: normalizedResults,
+      result_state: topology.result_state,
+      result_complete: resultComplete,
+      content_complete: contentComplete,
+      results_recorded_at: recordedAt,
+      scoring_eligible_machine_ids: candidates,
+      scoring_topology: topology,
+    };
+    const executions = (Array.isArray(round.executions) ? round.executions : []).map((entry) =>
+      entry?.task_id === taskId ? updatedExecution : entry,
+    );
+    const saved = this.save({
+      ...round,
+      executions,
+      execution: updatedExecution,
+      updated_at: Math.max(round.updated_at ?? 0, recordedAt),
+    });
+    if (saved.ok !== true) return saved;
+    // A PlanA step dispatched as its own task has a relay result but no remote report. `stepDone`
+    // treats that result as evidence; tick once so the round reaches verifying without waiting for
+    // a report the remote machine cannot produce. A no-op for rounds that are not running.
+    const ticked = tickRound({ round: saved.round, now: this.now() });
+    let savedRound = saved.round;
+    let tickEvents = [];
+    if (ticked.ok === true && ticked.events.length > 0) {
+      const resaved = this.save(ticked.round);
+      if (resaved.ok === true) {
+        savedRound = resaved.round;
+        tickEvents = ticked.events;
+        for (const event of tickEvents) this.audit(event.type, savedRound, event);
+      }
+    }
+    this.audit('execution.results', savedRound, {
+      task_id: taskId,
+      reported: normalizedResults.length,
+      candidates: candidates.length,
+      excluded: excluded.length,
+      complete: resultComplete,
+    });
+    return {
+      ok: true,
+      round: publicRound(savedRound),
+      execution: updatedExecution,
+      scoring_topology: topology,
+      ...(tickEvents.length === 0 ? {} : { events: tickEvents }),
+    };
+  }
+
+  /**
+   * Build a whole-document blend from artifacts that a real execution already recorded.
+   *
+   * The service never accepts raw caller text here: every source is a `{task_id, machine_id}`
+   * pair that must already have a recorded stdout ArtifactRef for this round, and the body is
+   * read back from the local dir sink with sha256/bytes verification. The blend itself is
+   * line-based (`joint-dev/blend.mjs`); a conflict is never guessed away.
+   *
+   * `conflictPolicy: 'markers'` without `resolutions` returns the marker document with
+   * `complete:false` and does not save it as a final deliverable. With `resolutions` keyed by
+   * conflict id (text or `{variant_id}`), the resolved full text is saved under
+   * `<stateDir>/blends/` and recorded in the round.
+   */
+  blendExecutionDocuments({
+    roundId,
+    base,
+    variants = [],
+    sinkRoot,
+    conflictPolicy = 'fail',
+    resolutions = {},
+  } = {}) {
+    const loaded = this.requireRound(roundId);
+    if (loaded.ok !== true) return loaded;
+    const round = loaded.round;
+    if (!Array.isArray(variants) || variants.length < 2)
+      return { ok: false, code: 'JOINT_BLEND_VARIANTS_REQUIRED', detail: { variants } };
+    if (typeof sinkRoot !== 'string' || sinkRoot === '')
+      return { ok: false, code: 'JOINT_BLEND_SINK_REQUIRED' };
+
+    const sourceOf = (entry, role) => {
+      const taskId = typeof entry?.task_id === 'string' ? entry.task_id : '';
+      const machineId = typeof entry?.machine_id === 'string' ? entry.machine_id : '';
+      if (taskId === '' || machineId === '')
+        return { ok: false, code: 'JOINT_BLEND_SOURCE_INCOMPLETE', detail: { role, entry } };
+      const execution = (Array.isArray(round.executions) ? round.executions : []).find(
+        (candidate) => candidate?.task_id === taskId,
+      );
+      if (execution === undefined)
+        return { ok: false, code: 'JOINT_BLEND_EXECUTION_NOT_FOUND', detail: { role, task_id: taskId } };
+      const result = (Array.isArray(execution.results) ? execution.results : []).find(
+        (candidate) => candidate?.machine_id === machineId,
+      );
+      if (result === undefined)
+        return {
+          ok: false,
+          code: 'JOINT_BLEND_RESULT_NOT_FOUND',
+          detail: { role, task_id: taskId, machine_id: machineId },
+        };
+      if (result.stdout_ref === null || result.stdout_ref === undefined)
+        return {
+          ok: false,
+          code: 'JOINT_BLEND_RESULT_REF_MISSING',
+          detail: { role, task_id: taskId, machine_id: machineId },
+        };
+      const checked = verifyResultRef(result.stdout_ref, {
+        kind: 'stdout',
+        taskId,
+        machineId,
+        planSha256: round.plan_sha256 ?? null,
+      });
+      if (checked.ok !== true) return { ok: false, code: checked.code, detail: { role, ...checked.detail } };
+      const materialized = materializeStdoutRef(result.stdout_ref, { sinkRoot });
+      if (materialized.ok !== true)
+        return {
+          ok: false,
+          code: materialized.code,
+          detail: { role, task_id: taskId, machine_id: machineId, ...materialized.detail },
+        };
+      return {
+        ok: true,
+        task_id: taskId,
+        machine_id: machineId,
+        ref: result.stdout_ref,
+        sha256: materialized.sha256,
+        bytes: materialized.bytes,
+        text: materialized.text,
+      };
+    };
+
+    const baseDoc = sourceOf(base, 'base');
+    if (baseDoc.ok !== true) return baseDoc;
+    const variantDocs = [];
+    for (const variant of variants) {
+      const doc = sourceOf(variant, 'variant');
+      if (doc.ok !== true) return doc;
+      variantDocs.push(doc);
+    }
+    const publicSource = (doc) => ({
+      task_id: doc.task_id,
+      machine_id: doc.machine_id,
+      object_id: doc.ref.object_id,
+      sha256: doc.sha256,
+      bytes: doc.bytes,
+    });
+
+    // A task can execute on more than one machine (replicate/split/broadcast). The task id alone
+    // is therefore not a unique variant id: two machines under one task would collide and the
+    // blend would refuse itself as BLEND_VARIANT_DUPLICATE. Keep the task id for the ordinary
+    // one-machine case, and qualify it with the machine only when the same task appears twice.
+    const variantTaskCounts = new Map();
+    for (const doc of variantDocs)
+      variantTaskCounts.set(doc.task_id, (variantTaskCounts.get(doc.task_id) ?? 0) + 1);
+    const variantId = (doc) =>
+      variantTaskCounts.get(doc.task_id) > 1 ? `${doc.task_id}:${doc.machine_id}` : doc.task_id;
+    const variantIds = variantDocs.map(variantId);
+
+    const blended = blendDocuments({
+      base: baseDoc.text,
+      variants: variantDocs.map((doc, index) => ({ id: variantIds[index], text: doc.text })),
+      conflictPolicy: conflictPolicy === 'markers' ? 'markers' : 'fail',
+    });
+    if (blended.ok !== true) {
+      return {
+        ok: false,
+        code: blended.code ?? 'JOINT_BLEND_FAILED',
+        detail: {
+          ...(blended.detail ?? {}),
+          base: publicSource(baseDoc),
+          variants: variantDocs.map(publicSource),
+        },
+      };
+    }
+
+    let finalText = blended.merged_text;
+    let complete = blended.complete === true;
+    let conflicts = blended.conflicts ?? [];
+    if (!complete && Object.keys(resolutions ?? {}).length > 0) {
+      const resolved = resolveDocumentConflicts({ blend: blended, resolutions });
+      if (resolved.ok !== true) {
+        return {
+          ok: false,
+          code: resolved.code ?? 'JOINT_BLEND_RESOLUTION_FAILED',
+          detail: {
+            ...(resolved.detail ?? {}),
+            conflicts,
+            base: publicSource(baseDoc),
+            variants: variantDocs.map(publicSource),
+          },
+        };
+      }
+      finalText = resolved.merged_text;
+      complete = true;
+      conflicts = resolved.conflicts ?? [];
+    }
+
+    const sourceRefs = [publicSource(baseDoc), ...variantDocs.map(publicSource)];
+    if (!complete) {
+      return {
+        ok: true,
+        complete: false,
+        merged_text: finalText,
+        conflicts,
+        merged_sha256: createHash('sha256').update(finalText, 'utf8').digest('hex'),
+        source_refs: sourceRefs,
+        saved: false,
+      };
+    }
+
+    const sha = createHash('sha256').update(finalText, 'utf8').digest('hex');
+    const dir = join(this.store.stateDir, 'blends');
+    mkdirSync(dir, { recursive: true });
+    const baseName = `${String(roundId).replace(/[^a-zA-Z0-9_-]/g, '_')}-${String(baseDoc.task_id).replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+    const path = join(dir, baseName + '.txt');
+    const tmp = path + '.tmp-' + process.pid + '-' + Date.now().toString(36);
+    writeFileSync(tmp, finalText, 'utf8');
+    renameSync(tmp, path);
+
+    const record = {
+      round_id: roundId,
+      task_id: baseDoc.task_id,
+      variant_task_ids: [...new Set(variantDocs.map((doc) => doc.task_id))],
+      variant_machine_ids: variantDocs.map((doc) => doc.machine_id),
+      complete: true,
+      conflict_policy: conflictPolicy === 'markers' ? 'markers' : 'fail',
+      resolved_conflict_count: Array.isArray(conflicts) ? conflicts.length : 0,
+      sha256: sha,
+      bytes: Buffer.byteLength(finalText, 'utf8'),
+      path,
+      source_refs: sourceRefs,
+      created_at: Math.floor(this.now()),
+    };
+    const saved = this.save({
+      ...round,
+      blends: [...(Array.isArray(round.blends) ? round.blends : []), record],
+      updated_at: Math.max(round.updated_at ?? 0, record.created_at),
+    });
+    if (saved.ok !== true) return saved;
+    this.audit('blend.document', saved.round, {
+      task_id: baseDoc.task_id,
+      variants: record.variant_machine_ids.length,
+      sha256: sha,
+      conflicts_resolved: record.resolved_conflict_count,
+    });
+    return {
+      ok: true,
+      complete: true,
+      merged_text: finalText,
+      merged_sha256: sha,
+      conflicts,
+      source_refs: sourceRefs,
+      saved: true,
+      path,
+      round: publicRound(saved.round),
+    };
+  }
+
+  markDispatched({ roundId, planSha256, dispatchEvidence = null, allowAgentApproval = false }) {
+    const loaded = this.requireRound(roundId);
+    if (loaded.ok !== true) return loaded;
+    if (loaded.round.initiator.machine_id !== this.machineId)
+      return { ok: false, code: 'JOINT_ONLY_INITIATOR_CAN_MARK_DISPATCHED' };
+    if (typeof planSha256 !== 'string' || loaded.round.plan_sha256 !== planSha256)
+      return { ok: false, code: 'JOINT_PLAN_MISMATCH' };
+    const plan = this.loadPlanFn({ stateDir: this.planStateDir(), planSha: planSha256 });
+    if (plan.ok !== true) return plan;
+    let trusted = [];
+    try {
+      const key = this.operatorKeyFn();
+      if (key.ok === true) trusted = [key.key_id];
+    } catch {
+      /* no operator key: gate below stays closed */
+    }
+    // A PlanB round dispatches the merged final plan, which is a second human decision: the
+    // approval that released the analysis plan is not enough. PlanA keeps stage=plan.
+    const expectedStage = loaded.round.mode === 'planB' ? 'final' : 'plan';
+    const gate = this.approvalGateFn({
+      stateDir: this.planStateDir(),
+      planSha: planSha256,
+      requireSignature: true,
+      requireHuman: expectedStage === 'final',
+      allowAgentApproval: allowAgentApproval === true,
+      expectedStage,
+      trustedOperatorKeyIds: trusted,
+    });
+    if (gate.ok !== true) {
+      return {
+        ok: false,
+        code: 'JOINT_DISPATCH_NOT_APPROVED',
+        detail: gate.code,
+        approval_detail: gate.detail ?? null,
+        expected_stage: expectedStage,
+      };
+    }
+    const running = markRunning({
+      round: loaded.round,
+      now: this.now(),
+      dispatch_evidence: dispatchEvidence,
+    });
+    if (running.ok !== true) return running;
+    const saved = this.save(running.round);
+    if (saved.ok !== true) return saved;
+    this.audit('round.dispatched', running.round, { plan_sha256: planSha256, approval_stage: expectedStage });
+    void this.broadcastRoundState(running.round);
+    return { ok: true, round: publicRound(running.round), dispatch_allowed: true };
+  }
+
+  async propose({ roundId, text: body, sections, platform = null, state = null, verification = null }) {
+    const loaded = this.requireRound(roundId);
+    if (loaded.ok !== true) return loaded;
+    const round = loaded.round;
+    if (round.mode !== 'planB') return { ok: false, code: 'JOINT_MODE_NOT_PLAN_B' };
+    if (!round.participants.some((machine) => machine.machine_id === this.machineId))
+      return { ok: false, code: 'JOINT_NOT_PARTICIPANT' };
+    if (round.judge_machine_id !== null && round.judge_machine_id === this.machineId)
+      return { ok: false, code: 'JOINT_JUDGE_CANNOT_PROPOSE', detail: { machine_id: this.machineId } };
+    const normalized = normalizeProposal({
+      round_id: round.round_id,
+      machine_id: this.machineId,
+      text: body,
+      sections,
+      now: this.now(),
+      platform,
+      state,
+      verification,
+    });
+    if (normalized.ok !== true) return normalized;
+    const gate = addProposal({ round, proposal: normalized.proposal, now: this.now() });
+    if (gate.ok !== true) return gate;
+    // A repeated propose is an idempotent repair path: the first broadcast may have reached
+    // only some participants. Reuse the stored proposal, but still put it on the wire again
+    // so a receiver that missed the first frame can converge without operator state surgery.
+    const reused = gate.reused === true;
+    const built = buildFrame({
+      round_id: round.round_id,
+      from: this.machineId,
+      type: FRAME_TYPE.PROPOSAL,
+      body: { proposal: normalized.proposal },
+      now: this.now(),
+    });
+    if (built.ok !== true) return built;
+    // Persist the proposal before it leaves this machine. A partial P2P failure must not
+    // leave the sender as the only machine that does not remember what it just proposed.
+    const saved = this.save(gate.round);
+    if (saved.ok !== true) return saved;
+    if (this.bus === null || typeof this.bus.broadcast !== 'function')
+      return {
+        ok: false,
+        code: 'JOINT_P2P_UNAVAILABLE',
+        round: publicRound(gate.round),
+        proposal: normalized.proposal,
+        saved: true,
+      };
+    const peers = round.participants.map((machine) => machine.machine_id);
+    const sent = await this.bus.broadcast({ peers, frame: built.frame });
+    if (sent.ok !== true) {
+      this.audit('proposal.p2p_failed', gate.round, { count: gate.round.proposals.length });
+      return {
+        ok: false,
+        code: sent.code,
+        detail: { sent: sent.sent ?? [], failed: sent.failed ?? [] },
+        saved: true,
+        round: publicRound(gate.round),
+        proposal: normalized.proposal,
+        reused,
+      };
+    }
+    this.audit('proposal.received', gate.round, { machine_id: this.machineId });
+    return {
+      ok: true,
+      round: publicRound(gate.round),
+      proposal: normalized.proposal,
+      reused,
+      p2p: { ok: true, sent: sent.sent, failed: sent.failed },
+    };
+  }
+
+  ingestInvite(incoming, peer = null) {
+    const existing = this.requireRound(incoming.round_id);
+    if (existing.ok === true) return { ok: true, ignored: true, reason: 'round_exists', peer };
+    if (existing.code !== 'JOINT_ROUND_NOT_FOUND') return existing;
+    const body = incoming.body ?? {};
+    // Invite is the version handshake: a 3.8.1 initiator has no `v` here and must not be
+    // silently half-understood by a 3.8.2 peer. Refuse the whole round instead.
+    if (body.v !== FLEET_JOINT_VERSION)
+      return {
+        ok: false,
+        code: 'JOINT_PROTOCOL_VERSION_MISMATCH',
+        detail: { expected: FLEET_JOINT_VERSION, received: body.v ?? null },
+      };
+    if (body.mode !== undefined && body.mode !== 'planB') return { ok: false, code: 'JOINT_MODE_NOT_PLAN_B' };
+    if (!body.initiator || body.initiator.machine_id !== incoming.from)
+      return { ok: false, code: 'JOINT_INVITE_INITIATOR_MISMATCH' };
+    if (
+      !Array.isArray(body.participants) ||
+      !body.participants.some((machine) => machine?.machine_id === this.machineId)
+    )
+      return { ok: false, code: 'JOINT_INVITE_NOT_FOR_ME' };
+    const openedAt = Number.isFinite(body.opened_at) ? Math.floor(body.opened_at) : null;
+    if (openedAt === null || openedAt > this.now() + 60_000)
+      return { ok: false, code: 'JOINT_INVITE_TIME_INVALID' };
+    const created = createRound({
+      mode: 'planB',
+      task: body.task,
+      initiator: body.initiator,
+      participants: body.participants,
+      now: openedAt,
+      collab_mode: body.collab?.mode,
+      importance: body.collab?.importance,
+      strategy: body.collab?.strategy,
+      scope: body.collab?.sync?.scope,
+      server: body.collab?.sync?.server,
+      project_id: body.collab?.sync?.project_id,
+      sync_url: body.collab?.sync?.sync_url,
+      proposal_window_ms: body.proposal_window_ms,
+      score_window_ms: body.score_window_ms,
+      judge_machine_id: body.judge_machine_id ?? null,
+      merge_policy: body.merge_policy ?? null,
+    });
+    if (created.ok !== true) return created;
+    if (created.round.round_id !== incoming.round_id)
+      return { ok: false, code: 'JOINT_INVITE_ROUND_MISMATCH' };
+    if (body.proposal_deadline_at !== created.round.proposal_deadline_at)
+      return { ok: false, code: 'JOINT_INVITE_DEADLINE_MISMATCH' };
+    const saved = this.save(created.round);
+    if (saved.ok !== true) return saved;
+    this.audit('round.invited', created.round, { initiator: incoming.from });
+    return { ok: true, round: publicRound(created.round), accepted: true, peer };
+  }
+
+  /**
+   * 方案池补拉：只把摘要发给发起机，不把本地缺口的正文再绕一圈。
+   *
+   * 这条链路完全在 fleet-joint P2P 总线上；relay 的结果通道仍然不承载方案正文。
+   */
+  requestProposalSync(round, expectation = round.proposal_expectation) {
+    if (this.bus === null || typeof this.bus.sendTo !== 'function') return;
+    const initiator = round?.initiator?.machine_id;
+    if (typeof initiator !== 'string' || initiator === '' || initiator === this.machineId) return;
+    const built = buildFrame({
+      round_id: round.round_id,
+      from: this.machineId,
+      type: FRAME_TYPE.PROPOSAL_SYNC_REQUEST,
+      body: {
+        proposal_set_sha256: expectation?.proposal_set_sha256 ?? null,
+        have_proposal_ids: round.proposals.map((proposal) => proposal.proposal_id),
+        proposal_pool_seq: round.proposal_pool_seq ?? 0,
+      },
+      now: this.now(),
+    });
+    if (built.ok !== true) return;
+    void this.bus.sendTo(initiator, built.frame).catch(() => {});
+  }
+
+  /** 发起机响应补拉：逐份发送，单帧不叠加，避免 4×256KiB 撞 1MiB 上限。 */
+  async serveProposalSync(round, requester, haveProposalIds = []) {
+    if (round.initiator.machine_id !== this.machineId) return { ok: false, code: 'JOINT_SYNC_NOT_INITIATOR' };
+    if (this.bus === null || typeof this.bus.sendTo !== 'function')
+      return { ok: false, code: 'JOINT_P2P_UNAVAILABLE' };
+    const have = new Set(Array.isArray(haveProposalIds) ? haveProposalIds : []);
+    const sent = [];
+    for (const proposal of round.proposals) {
+      if (have.has(proposal.proposal_id)) continue;
+      const built = buildFrame({
+        round_id: round.round_id,
+        from: this.machineId,
+        type: FRAME_TYPE.PROPOSAL,
+        body: { proposal },
+        now: this.now(),
+      });
+      if (built.ok !== true) return built;
+      const result = await this.bus.sendTo(requester, built.frame);
+      sent.push({ proposal_id: proposal.proposal_id, ok: result.ok, code: result.code ?? null });
+    }
+    return { ok: sent.every((entry) => entry.ok), sent };
+  }
+
+  ingestFrame(frame, peer = null) {
+    const raw = Buffer.isBuffer(frame) || typeof frame === 'string' ? frame : JSON.stringify(frame ?? {});
+    const parsed = parseFrame(raw);
+    if (parsed.ok !== true) return parsed;
+    const incoming = parsed.frame;
+    // The transport authenticates the peer key; the frame's `from` must be that peer, not
+    // merely a name that happens to be in participants[]. No peer identity = no accepted frame.
+    if (typeof peer !== 'string' || peer === '') return { ok: false, code: 'JOINT_FRAME_PEER_REQUIRED' };
+    if (peer !== incoming.from)
+      return { ok: false, code: 'JOINT_FRAME_PEER_MISMATCH', detail: { peer, from: incoming.from } };
+    // Invite is the one frame that legitimately arrives before the round exists locally:
+    // it is the leader handing the same task to every machine so each can propose.
+    if (incoming.type === FRAME_TYPE.INVITE) return this.ingestInvite(incoming, peer);
+    // A dispatched PlanA round must exist on every executor before that executor can report
+    // progress: the leader sends a round snapshot at mark_dispatched, and executors adopt it.
+    if (incoming.type === FRAME_TYPE.ROUND_STATE) return this.ingestRoundState(incoming, peer);
+    const loaded = this.requireRound(incoming.round_id);
+    if (loaded.ok !== true) return loaded;
+    const round = loaded.round;
+    if (!round.participants.some((machine) => machine.machine_id === incoming.from))
+      return { ok: false, code: 'JOINT_FRAME_SENDER_NOT_PARTICIPANT' };
+    if (incoming.from === this.machineId) return { ok: true, ignored: true, reason: 'self' };
+    let next = round;
+    if (incoming.type === FRAME_TYPE.SCORING_OPEN) {
+      if (incoming.from !== round.initiator.machine_id)
+        return { ok: false, code: 'JOINT_ONLY_INITIATOR_CAN_CLOSE' };
+      const expectedDigest =
+        typeof incoming.body?.proposal_set_sha256 === 'string' ? incoming.body.proposal_set_sha256 : null;
+      const localDigest = proposalSetSha256(round.proposals);
+      if (expectedDigest !== null && expectedDigest !== localDigest) {
+        // 方案池不完整：先记下发起机的摘要，向发起机请求缺口，不进入评分。
+        const expected = setProposalExpectation({
+          round,
+          from: incoming.from,
+          summary: incoming.body,
+          now: this.now(),
+        });
+        if (expected.ok !== true) return expected;
+        const savedExpected = this.save(expected.round);
+        if (savedExpected.ok !== true) return savedExpected;
+        this.audit('proposal.sync_required', expected.round, {
+          expected: expectedDigest,
+          local: localDigest,
+          expected_count: incoming.body?.proposals ?? null,
+          local_count: round.proposals.length,
+        });
+        this.requestProposalSync(expected.round);
+        return {
+          ok: true,
+          round: publicRound(expected.round),
+          accepted: false,
+          sync_required: true,
+          peer,
+        };
+      }
+      const expectation =
+        expectedDigest === null
+          ? round
+          : (setProposalExpectation({ round, from: incoming.from, summary: incoming.body, now: this.now() })
+              .round ?? round);
+      const closed = closeProposalWindow({ round: expectation, now: this.now(), force: true });
+      if (closed.ok !== true) return closed;
+      const rawGate = incoming.body?.gate;
+      const incomingGate =
+        rawGate !== null &&
+        typeof rawGate === 'object' &&
+        typeof rawGate.state === 'string' &&
+        Array.isArray(rawGate.platform_groups) &&
+        Array.isArray(rawGate.valid_proposal_ids)
+          ? rawGate
+          : evaluateSixStateGate({
+              round: closed.round,
+              state: incoming.body?.gate?.state ?? null,
+              candidate_states: incoming.body?.candidate_states ?? null,
+            });
+      let nextRound = closed.round;
+      if (incomingGate !== null) {
+        nextRound = {
+          ...nextRound,
+          six_state: incomingGate.state,
+          six_state_gate: incomingGate,
+          ...(incomingGate.excluded_all === true ? { status: ROUND_STATUS.FAILED } : {}),
+        };
+      }
+      const saved = this.save(nextRound);
+      if (saved.ok !== true) return saved;
+      this.audit('proposal.window_closed', nextRound, {
+        proposals: nextRound.proposals.length,
+        via: 'p2p',
+        proposal_set_sha256: nextRound.proposal_set_sha256 ?? null,
+      });
+      return { ok: true, round: publicRound(nextRound), accepted: true, gate: incomingGate, peer };
+    }
+    if (incoming.type === FRAME_TYPE.MEMORY) {
+      const entry = incoming.body?.entry;
+      if (entry === null || typeof entry !== 'object' || entry.scope !== 'fleet')
+        return { ok: false, code: 'JOINT_MEMORY_SCOPE_INVALID' };
+      if (entry.round_id !== round.round_id) return { ok: false, code: 'JOINT_MEMORY_ROUND_MISMATCH' };
+      if (typeof entry.text !== 'string' || entry.text.trim() === '' || entry.text.length > 8000)
+        return { ok: false, code: 'JOINT_MEMORY_TEXT_INVALID' };
+      if (hasMemorySecret(entry.text)) return { ok: false, code: 'JOINT_MEMORY_SECRET_REJECTED' };
+      const savedMemory = this.store.appendMemory({
+        ...entry,
+        scope: 'fleet',
+        sync: 'synced',
+        synced_at: this.now(),
+        from: incoming.from,
+      });
+      if (savedMemory.ok !== true) return savedMemory;
+      this.audit('memory.received', round, { machine_id: incoming.from });
+      return { ok: true, round: publicRound(round), accepted: true, peer };
+    }
+    if (incoming.type === FRAME_TYPE.PROPOSAL_SYNC_REQUEST) {
+      if (round.initiator.machine_id !== this.machineId)
+        return { ok: false, code: 'JOINT_SYNC_NOT_INITIATOR' };
+      void this.serveProposalSync(round, incoming.from, incoming.body?.have_proposal_ids).catch((error) =>
+        this.log(`fleet-joint: proposal sync failed: ${String(error?.message ?? error)}`),
+      );
+      return { ok: true, accepted: false, sync_served: true, peer };
+    }
+    if (incoming.type === FRAME_TYPE.HEARTBEAT) {
+      // Heartbeats are only meaningful at the initiator: it owns the round clock. They are
+      // recorded separately from reports and never move the abandonment clock.
+      if (round.initiator.machine_id !== this.machineId)
+        return { ok: true, ignored: true, reason: 'not_initiator', peer };
+      const recorded = recordHeartbeat({
+        round,
+        machine_id: incoming.from,
+        state: incoming.body?.state,
+        step_ids: incoming.body?.step_ids,
+        now: this.now(),
+      });
+      if (recorded.ok !== true) return recorded;
+      const savedHeartbeat = this.save(recorded.round);
+      if (savedHeartbeat.ok !== true) return savedHeartbeat;
+      return { ok: true, round: publicRound(recorded.round), accepted: true, peer };
+    }
+    if (incoming.type === FRAME_TYPE.PROPOSAL) {
+      const rawProposal = incoming.body?.proposal;
+      const validated = validateReceivedProposal({ round, proposal: rawProposal, now: this.now() });
+      if (validated.ok !== true) return validated;
+      if (validated.proposal.machine_id !== incoming.from)
+        return { ok: false, code: 'JOINT_FRAME_PROPOSAL_MISMATCH' };
+      const added = addProposal({
+        round: next,
+        proposal: validated.proposal,
+        now: this.now(),
+        // 补拉帧可能晚于 scoring_open 到达；只有已登记 expectation 的缺口才允许补入。
+        allowClosed: round.proposal_expectation !== null && round.status === ROUND_STATUS.SCORING,
+      });
+      if (added.ok !== true) {
+        if (added.code === 'JOINT_PROPOSAL_DUPLICATE_MACHINE')
+          return { ok: true, ignored: true, reason: 'duplicate_machine' };
+        return added;
+      }
+      next = added.round;
+      if (added.reused !== true) this.audit('proposal.received', next, { machine_id: incoming.from });
+      const savedProposal = this.save(next);
+      if (savedProposal.ok !== true) return savedProposal;
+      // 补拉完成后本地 digest 与发起机一致，才真正进入评分。
+      if (next.status === ROUND_STATUS.SCORING && proposalExpectationMet(next) === true) {
+        const closed = closeProposalWindow({ round: next, now: this.now(), force: true });
+        if (closed.ok !== true) return closed;
+        const savedClosed = this.save(closed.round);
+        if (savedClosed.ok !== true) return savedClosed;
+        this.audit('proposal.sync_complete', closed.round, {
+          proposals: closed.round.proposals.length,
+          proposal_set_sha256: closed.round.proposal_set_sha256 ?? null,
+        });
+        return { ok: true, round: publicRound(closed.round), accepted: true, sync_complete: true, peer };
+      }
+      // 发起机收到非本机方案后，向其他机器补播一次；收件方按 proposal_id 幂等去重。
+      if (next.initiator.machine_id === this.machineId && this.bus !== null) {
+        const built = buildFrame({
+          round_id: next.round_id,
+          from: this.machineId,
+          type: FRAME_TYPE.PROPOSAL,
+          body: { proposal: added.proposal },
+          now: this.now(),
+        });
+        if (built.ok === true) {
+          const peers = next.participants
+            .map((machine) => machine.machine_id)
+            .filter((id) => id !== this.machineId && id !== incoming.from);
+          if (peers.length > 0) void this.bus.broadcast({ peers, frame: built.frame }).catch(() => {});
+        }
+      }
+      return { ok: true, round: publicRound(next), accepted: added.reused !== true, peer };
+    }
+    if (incoming.type === FRAME_TYPE.REFINE_OPEN) {
+      if (incoming.from !== round.initiator.machine_id)
+        return { ok: false, code: 'JOINT_ONLY_INITIATOR_CAN_REFINE' };
+      const opened = applyReceivedRefineOpen({
+        round,
+        from: incoming.from,
+        candidates: incoming.body?.candidates,
+        now: this.now(),
+      });
+      if (opened.ok !== true) return opened;
+      const saved = this.save(opened.round);
+      if (saved.ok !== true) return saved;
+      this.audit('refine.open.received', opened.round, { candidates: opened.round.refine_candidates.length });
+      return { ok: true, round: publicRound(opened.round), accepted: true, peer };
+    }
+    if (incoming.type === FRAME_TYPE.REFINE_BALLOT) {
+      const added = addRefineBallot({
+        round,
+        machine_id: incoming.from,
+        scores: incoming.body?.scores,
+        now: this.now(),
+        advisory: incoming.body?.advisory === true ? true : null,
+      });
+      if (added.ok !== true) {
+        if (added.code === 'JOINT_BALLOT_DUPLICATE_CHANGED')
+          return { ok: true, ignored: true, reason: 'duplicate_changed' };
+        return added;
+      }
+      if (added.reused !== true)
+        this.audit('refine.ballot.received', added.round, { machine_id: incoming.from });
+      const saved = this.save(added.round);
+      if (saved.ok !== true) return saved;
+      return { ok: true, round: publicRound(added.round), accepted: added.reused !== true, peer };
+    }
+    if (incoming.type === FRAME_TYPE.REFINE_TALLY) {
+      const applied = applyReceivedRefineTally({
+        round,
+        from: incoming.from,
+        refine_tally: incoming.body?.refine_tally,
+        refined_final_plan: incoming.body?.refined_final_plan,
+        now: this.now(),
+      });
+      if (applied.ok !== true) return applied;
+      if (applied.reused === true)
+        return {
+          ok: true,
+          round: publicRound(applied.round),
+          accepted: false,
+          reason: 'duplicate_refine',
+          peer,
+        };
+      const saved = this.save(applied.round);
+      if (saved.ok !== true) return saved;
+      this.audit('refine.tally.received', applied.round, {
+        candidate_id: incoming.body?.refine_tally?.winner_candidate_id,
+      });
+      return { ok: true, round: publicRound(applied.round), accepted: true, peer };
+    }
+    if (incoming.type === FRAME_TYPE.TALLY) {
+      const applied = applyReceivedTally({
+        round,
+        from: incoming.from,
+        final_plan: incoming.body?.final_plan,
+        tally: incoming.body?.tally,
+        now: this.now(),
+      });
+      if (applied.ok !== true) return applied;
+      if (applied.reused === true)
+        return {
+          ok: true,
+          round: publicRound(applied.round),
+          accepted: false,
+          reason: 'duplicate_tally',
+          peer,
+        };
+      const saved = this.save(applied.round);
+      if (saved.ok !== true) return saved;
+      this.audit('tally.received', applied.round, { machine_id: incoming.from });
+      return { ok: true, round: publicRound(applied.round), accepted: true, peer };
+    }
+    if (incoming.type === FRAME_TYPE.BALLOT) {
+      const added = addBallot({
+        round: next,
+        machine_id: incoming.from,
+        scores: incoming.body?.scores,
+        now: this.now(),
+        advisory: incoming.body?.advisory === true ? true : null,
+      });
+      if (added.ok !== true) {
+        if (added.code === 'JOINT_BALLOT_DUPLICATE_CHANGED')
+          return { ok: true, ignored: true, reason: 'duplicate_changed' };
+        return added;
+      }
+      if (added.reused !== true) this.audit('ballot.received', added.round, { machine_id: incoming.from });
+      const saved = this.save(added.round);
+      if (saved.ok !== true) return saved;
+      return { ok: true, round: publicRound(added.round), accepted: added.reused !== true, peer };
+    }
+    if (incoming.type === FRAME_TYPE.REPORT) {
+      const added = addReport({
+        round: next,
+        machine_id: incoming.from,
+        step_id: incoming.body?.step_id ?? null,
+        status: incoming.body?.status,
+        percent: incoming.body?.percent ?? null,
+        summary: incoming.body?.summary ?? null,
+        now: this.now(),
+      });
+      if (added.ok !== true) return added;
+      const saved = this.save(added.round);
+      if (saved.ok !== true) return saved;
+      this.audit('progress.report', added.round, {
+        machine_id: incoming.from,
+        step_id: incoming.body?.step_id ?? null,
+      });
+      return { ok: true, round: publicRound(added.round), accepted: true, peer };
+    }
+    return { ok: true, ignored: true, reason: 'frame_type_not_ingested' };
+  }
+
+  async closeProposals({ roundId, force = false, gate_state = null, candidate_states = null }) {
+    const loaded = this.requireRound(roundId);
+    if (loaded.ok !== true) return loaded;
+    if (loaded.round.initiator.machine_id !== this.machineId)
+      return { ok: false, code: 'JOINT_ONLY_INITIATOR_CAN_CLOSE' };
+    const closed = closeProposalWindow({ round: loaded.round, now: this.now(), force });
+    if (closed.ok !== true) return closed;
+    const gate = evaluateSixStateGate({
+      round: closed.round,
+      state: gate_state,
+      candidate_states,
+    });
+    if (closed.already_closed === true && gate === null)
+      return {
+        ok: true,
+        round: publicRound(closed.round),
+        already_closed: true,
+        gate: null,
+        scoring_skipped: false,
+      };
+    let next = closed.round;
+    let scoringSkipped = false;
+    if (gate !== null) {
+      next = {
+        ...next,
+        six_state: gate.state,
+        six_state_gate: gate,
+        candidate_states: {
+          ...(next.candidate_states ?? {}),
+          ...(candidate_states ?? {}),
+        },
+        updated_at: Math.max(next.updated_at ?? 0, this.now()),
+      };
+      if (gate.not_six_state === true) {
+        const saved = this.save(next);
+        if (saved.ok !== true) return saved;
+        this.audit('gate.terminal_not_six', next, {
+          terminal_verdict: gate.terminal_verdict,
+          valid: gate.valid_count,
+        });
+        return {
+          ok: false,
+          code: 'JOINT_SIX_STATE_NOT_SCORABLE',
+          detail: {
+            terminal_verdict: gate.terminal_verdict,
+            requires_more_results: gate.requires_more_results === true,
+            valid_proposal_ids: gate.valid_proposal_ids,
+          },
+          round: publicRound(next),
+          gate,
+        };
+      }
+      if (gate.excluded_all === true || gate.action === 'exclude') {
+        next = {
+          ...next,
+          status: ROUND_STATUS.FAILED,
+          events: [
+            ...next.events,
+            {
+              at: this.now(),
+              type: 'gate.excluded',
+              state: gate.state,
+              excluded: gate.excluded_proposal_ids.length,
+            },
+          ].slice(-500),
+        };
+        const saved = this.save(next);
+        if (saved.ok !== true) return saved;
+        this.audit('gate.excluded', next, { count: gate.excluded_proposal_ids.length });
+        // A failed/unverifiable gate is not a normal scoring-open. Peers still need the same
+        // exclusion decision, otherwise one machine could keep collecting ballots while the
+        // initiator has already closed the round.
+        let excludedNotify = null;
+        if (this.bus !== null && typeof this.bus.broadcast === 'function') {
+          const built = buildFrame({
+            round_id: next.round_id,
+            from: this.machineId,
+            type: FRAME_TYPE.SCORING_OPEN,
+            body: {
+              ...proposalSetSummary(next),
+              scoring_deadline_at: next.scoring_deadline_at,
+              gate,
+            },
+            now: this.now(),
+          });
+          if (built.ok !== true) return { ...built, round: publicRound(next), gate };
+          const sent = await this.bus.broadcast({
+            peers: next.participants.map((machine) => machine.machine_id),
+            frame: built.frame,
+          });
+          excludedNotify = {
+            ok: sent.ok,
+            code: sent.code ?? null,
+            sent: sent.sent ?? [],
+            failed: sent.failed ?? [],
+          };
+          if (sent.ok !== true)
+            return {
+              ok: false,
+              code: sent.code,
+              detail: { sent: sent.sent ?? [], failed: sent.failed ?? [] },
+              round: publicRound(next),
+              gate,
+              excluded: true,
+              scoring_skipped: true,
+              notify: excludedNotify,
+            };
+        }
+        return {
+          ok: true,
+          round: publicRound(next),
+          gate,
+          excluded: true,
+          scoring_skipped: true,
+          already_closed: closed.already_closed === true,
+          notify: excludedNotify,
+        };
+      }
+      if (gate.skip_scoring === true) {
+        const tallied = tallyRound({ round: next, now: this.now(), gate });
+        if (tallied.ok !== true) return tallied;
+        next = tallied.round;
+        scoringSkipped = true;
+      }
+      // v1: partial is a record-only state. It must not open scoring; the caller has to obtain
+      // the missing results first. Persist the gate so the partial attempt is auditable, then
+      // return the explicit non-scoring error.
+      if (gate.action === 'record' || gate.requires_more_results === true) {
+        const saved = this.save(next);
+        if (saved.ok !== true) return saved;
+        this.audit('gate.partial', next, {
+          state: gate.state,
+          valid: gate.valid_count,
+          requires_more_results: true,
+        });
+        return {
+          ok: false,
+          code: 'JOINT_SIX_STATE_PARTIAL',
+          detail: {
+            state: gate.state,
+            valid_proposal_ids: gate.valid_proposal_ids,
+            requires_more_results: true,
+          },
+          round: publicRound(next),
+          gate,
+        };
+      }
+    }
+    const saved = this.save(next);
+    if (saved.ok !== true) return saved;
+    this.audit('proposal.window_closed', next, { proposals: next.proposals.length });
+    let notify = null;
+    if (this.bus !== null) {
+      const built = buildFrame({
+        round_id: next.round_id,
+        from: this.machineId,
+        type: scoringSkipped ? FRAME_TYPE.TALLY : FRAME_TYPE.SCORING_OPEN,
+        body: scoringSkipped
+          ? { tally: next.tally, final_plan: next.final_plan }
+          : {
+              ...proposalSetSummary(next),
+              scoring_deadline_at: next.scoring_deadline_at,
+              ...(gate === null ? {} : { gate }),
+            },
+        now: this.now(),
+      });
+      if (built.ok !== true) return { ...built, round: publicRound(next) };
+      const peers = next.participants.map((machine) => machine.machine_id);
+      const sent = await this.bus.broadcast({ peers, frame: built.frame });
+      notify = { ok: sent.ok, code: sent.code ?? null, sent: sent.sent ?? [], failed: sent.failed ?? [] };
+      if (sent.ok !== true)
+        return {
+          ok: false,
+          code: sent.code,
+          detail: { sent: sent.sent ?? [], failed: sent.failed ?? [] },
+          round: publicRound(next),
+          gate,
+          scoring_skipped: scoringSkipped,
+          notify,
+        };
+    }
+    return {
+      ok: true,
+      round: publicRound(next),
+      gate,
+      scoring_skipped: scoringSkipped,
+      already_closed: closed.already_closed === true,
+      notify,
+    };
+  }
+
+  async score({ roundId, scores, stage = 'initial' }) {
+    const loaded = this.requireRound(roundId);
+    if (loaded.ok !== true) return loaded;
+    if (loaded.round.initiator.machine_id !== this.machineId && this.bus === null)
+      return { ok: false, code: 'JOINT_P2P_UNAVAILABLE' };
+    const refineStage = stage === 'refine';
+    const activeCandidates = refineStage
+      ? (loaded.round.refine_candidates ?? [])
+      : (loaded.round.proposals ?? []);
+    // Execution binding v2: once a task is bound to a round, scoring may not pretend the
+    // execution results are already available. `w2m_wait` writes this topology; until it does,
+    // a score call is refused rather than evaluated against a stale/partial pool.
+    const scoringTopology = loaded.round.execution?.scoring_topology ?? null;
+    if (scoringTopology !== null && scoringTopology.source === 'execution_binding')
+      return {
+        ok: false,
+        code: 'JOINT_SCORING_RESULTS_INCOMPLETE',
+        detail: { task_id: loaded.round.execution?.task_id ?? null, state: scoringTopology.state ?? null },
+      };
+    if (
+      scoringTopology !== null &&
+      scoringTopology.source === 'execution_results' &&
+      scoringTopology.result_complete !== true
+    )
+      return {
+        ok: false,
+        code: 'JOINT_SCORING_RESULTS_INCOMPLETE',
+        detail: {
+          task_id: loaded.round.execution?.task_id ?? null,
+          missing_machine_ids: loaded.round.execution?.missing_machine_ids ?? [],
+        },
+      };
+    if (scoringTopology !== null && scoringTopology.source === 'execution_results') {
+      const allowedScorers = [
+        ...(scoringTopology.final_scorer_machine_ids ?? []),
+        ...(scoringTopology.advisory_scorer_machine_ids ?? []),
+      ];
+      if (allowedScorers.length > 0 && !allowedScorers.includes(this.machineId))
+        return {
+          ok: false,
+          code: 'JOINT_SCORING_TOPOLOGY_MISMATCH',
+          detail: { machine_id: this.machineId, allowed_scorer_machine_ids: allowedScorers },
+        };
+      const candidateIds = new Set(scoringTopology.candidate_machine_ids ?? []);
+      if (activeCandidates.length > 0) {
+        const outside = activeCandidates
+          .filter((candidate) => !candidateIds.has(candidate.machine_id ?? candidate.source_machine_id))
+          .map((candidate) => candidate.machine_id ?? candidate.source_machine_id ?? null);
+        if (outside.length > 0)
+          return {
+            ok: false,
+            code: 'JOINT_SCORING_CANDIDATE_MISMATCH',
+            detail: { outside_candidate_machine_ids: outside, candidates: [...candidateIds] },
+          };
+      }
+    }
+    const judgeIsCandidate =
+      loaded.round.judge_machine_id !== null &&
+      activeCandidates.some(
+        (candidate) =>
+          (candidate.machine_id ?? candidate.source_machine_id) === loaded.round.judge_machine_id,
+      );
+    if (judgeIsCandidate)
+      return {
+        ok: false,
+        code: 'JOINT_JUDGE_IS_CANDIDATE',
+        detail: { judge_machine_id: loaded.round.judge_machine_id },
+      };
+    const added = refineStage
+      ? addRefineBallot({ round: loaded.round, machine_id: this.machineId, scores, now: this.now() })
+      : addBallot({ round: loaded.round, machine_id: this.machineId, scores, now: this.now() });
+    if (added.ok !== true) return added;
+    if (added.reused === true)
+      return { ok: true, round: publicRound(added.round), reused: true, advisory: added.advisory === true };
+    const built = buildFrame({
+      round_id: loaded.round.round_id,
+      from: this.machineId,
+      type: refineStage ? FRAME_TYPE.REFINE_BALLOT : FRAME_TYPE.BALLOT,
+      body: { scores: added.ballot.scores, advisory: added.advisory === true },
+      now: this.now(),
+    });
+    if (built.ok !== true) return built;
+    // Same rule as propose: the local ballot is durable before the network is touched.
+    // Peers may miss a partial broadcast, but the scorer's own round must not lose its vote.
+    const saved = this.save(added.round);
+    if (saved.ok !== true) return saved;
+    if (this.bus === null || typeof this.bus.broadcast !== 'function')
+      return {
+        ok: false,
+        code: 'JOINT_P2P_UNAVAILABLE',
+        saved: true,
+        round: publicRound(added.round),
+      };
+    const peers = loaded.round.participants.map((machine) => machine.machine_id);
+    const sent = await this.bus.broadcast({ peers, frame: built.frame });
+    if (sent.ok !== true)
+      return {
+        ok: false,
+        code: sent.code,
+        detail: { sent: sent.sent ?? [], failed: sent.failed ?? [] },
+        saved: true,
+        round: publicRound(added.round),
+      };
+    this.audit('ballot.received', added.round, { machine_id: this.machineId });
+    return {
+      ok: true,
+      round: publicRound(added.round),
+      reused: false,
+      advisory: added.advisory === true,
+      judge: loaded.round.judge_machine_id === this.machineId,
+      p2p: { ok: true, sent: sent.sent, failed: sent.failed },
+    };
+  }
+
+  async refine({ roundId }) {
+    const loaded = this.requireRound(roundId);
+    if (loaded.ok !== true) return loaded;
+    if (loaded.round.mode !== 'planB') return { ok: false, code: 'JOINT_MODE_NOT_PLAN_B' };
+    if (loaded.round.initiator.machine_id !== this.machineId)
+      return { ok: false, code: 'JOINT_ONLY_INITIATOR_CAN_REFINE' };
+    if (loaded.round.collab?.refine !== true && !usesNPlusOneRefine(loaded.round))
+      return { ok: false, code: 'JOINT_REFINE_DISABLED' };
+    if (loaded.round.status !== ROUND_STATUS.TALLIED)
+      return { ok: false, code: 'JOINT_TALLY_REQUIRED', detail: { status: loaded.round.status } };
+    if (loaded.round.tally?.grouped === true && loaded.round.tally?.winner_proposal_id === null)
+      return {
+        ok: false,
+        code: 'JOINT_PLATFORM_CHOICE_REQUIRED',
+        detail: { platform_groups: loaded.round.tally.platform_groups ?? [] },
+      };
+    let next = loaded.round;
+    let reused = true;
+    if (!Array.isArray(next.refine_candidates) || next.refine_candidates.length < 2) {
+      const builtCandidates = buildRefineCandidates({ round: next });
+      if (builtCandidates.ok !== true) return builtCandidates;
+      const opened = openRefinement({
+        round: next,
+        candidates: builtCandidates.candidates,
+        audit: builtCandidates.audit ?? null,
+        now: this.now(),
+      });
+      if (opened.ok !== true) return opened;
+      next = opened.round;
+      reused = false;
+      const saved = this.save(next);
+      if (saved.ok !== true) return saved;
+      this.audit('refine.open', next, { candidates: next.refine_candidates.length });
+    }
+    if (this.bus === null || typeof this.bus.broadcast !== 'function')
+      return { ok: false, code: 'JOINT_P2P_UNAVAILABLE', round: publicRound(next) };
+    const built = buildFrame({
+      round_id: next.round_id,
+      from: this.machineId,
+      type: FRAME_TYPE.REFINE_OPEN,
+      body: { candidates: next.refine_candidates },
+      now: this.now(),
+    });
+    if (built.ok !== true) return built;
+    const peers = next.participants.map((machine) => machine.machine_id);
+    const sent = await this.bus.broadcast({ peers, frame: built.frame });
+    if (sent.ok !== true)
+      return {
+        ok: false,
+        code: sent.code,
+        detail: { sent: sent.sent ?? [], failed: sent.failed ?? [] },
+        round: publicRound(next),
+        candidates: next.refine_candidates,
+      };
+    return {
+      ok: true,
+      round: publicRound(next),
+      candidates: next.refine_candidates,
+      n_plus_one: usesNPlusOneRefine(next) && next.refine_audit?.truncated !== true,
+      local_n_plus_one: next.refine_audit?.local_n_plus_one ?? usesNPlusOneRefine(next),
+      transport_truncated: next.refine_audit?.truncated ?? false,
+      local_original_count:
+        next.refine_audit?.local_original_count ??
+        next.refine_candidates.filter((candidate) => candidate.kind === 'original').length,
+      reused,
+      p2p: { ok: true, sent: sent.sent, failed: sent.failed },
+    };
+  }
+
+  async refineTally({ roundId, allow_partial = false }) {
+    const loaded = this.requireRound(roundId);
+    if (loaded.ok !== true) return loaded;
+    if (loaded.round.initiator.machine_id !== this.machineId)
+      return { ok: false, code: 'JOINT_ONLY_INITIATOR_CAN_REFINE' };
+    const refined = tallyRefinement({ round: loaded.round, now: this.now(), allow_partial });
+    if (refined.ok !== true) return refined;
+    const saved = this.save(refined.round);
+    if (saved.ok !== true) return saved;
+    this.audit('refine.tally', refined.round, { candidate_id: refined.refine_tally.winner_candidate_id });
+    if (this.bus === null || typeof this.bus.broadcast !== 'function')
+      return { ok: false, code: 'JOINT_P2P_UNAVAILABLE', saved: true, ...refined };
+    const built = buildFrame({
+      round_id: refined.round.round_id,
+      from: this.machineId,
+      type: FRAME_TYPE.REFINE_TALLY,
+      body: { refine_tally: refined.refine_tally, refined_final_plan: refined.refined_final_plan },
+      now: this.now(),
+    });
+    if (built.ok !== true) return built;
+    const peers = refined.round.participants.map((machine) => machine.machine_id);
+    const sent = await this.bus.broadcast({ peers, frame: built.frame });
+    if (sent.ok !== true)
+      return {
+        ok: false,
+        code: sent.code,
+        detail: { sent: sent.sent ?? [], failed: sent.failed ?? [] },
+        saved: true,
+        round: publicRound(refined.round),
+        refine_tally: refined.refine_tally,
+        refined_final_plan: refined.refined_final_plan,
+      };
+    return {
+      ok: true,
+      round: publicRound(refined.round),
+      refine_tally: refined.refine_tally,
+      refined_final_plan: refined.refined_final_plan,
+      p2p: { ok: true, sent: sent.sent, failed: sent.failed },
+    };
+  }
+
+  async tally({
+    roundId,
+    allow_partial = false,
+    gate_state = null,
+    candidate_states = null,
+    preferred_platform = null,
+  }) {
+    const loaded = this.requireRound(roundId);
+    if (loaded.ok !== true) return loaded;
+    if (loaded.round.initiator.machine_id !== this.machineId)
+      return { ok: false, code: 'JOINT_ONLY_INITIATOR_CAN_TALLY' };
+    if (this.bus === null || typeof this.bus.broadcast !== 'function')
+      return { ok: false, code: 'JOINT_P2P_UNAVAILABLE' };
+    const gate = evaluateSixStateGate({
+      round: loaded.round,
+      state: gate_state,
+      candidate_states,
+      preferred_platform,
+    });
+    let inputRound = loaded.round;
+    if (gate !== null) {
+      inputRound = {
+        ...inputRound,
+        six_state: gate.state,
+        six_state_gate: gate,
+        candidate_states: {
+          ...(inputRound.candidate_states ?? {}),
+          ...(candidate_states ?? {}),
+        },
+      };
+    }
+    const result = tallyRound({
+      round: inputRound,
+      now: this.now(),
+      allow_partial,
+      gate,
+      preferred_platform,
+    });
+    if (result.ok !== true) return result;
+    const saved = this.save(result.round);
+    if (saved.ok !== true) return saved;
+    this.audit('tally', result.round, {
+      partial: result.tally.partial,
+      count: result.tally.grouped ? (result.tally.groups?.length ?? 0) : 1,
+    });
+    const built = buildFrame({
+      round_id: result.round.round_id,
+      from: this.machineId,
+      type: FRAME_TYPE.TALLY,
+      body: { tally: result.tally, final_plan: result.final_plan },
+      now: this.now(),
+    });
+    if (built.ok !== true) return built;
+    const peers = result.round.participants.map((machine) => machine.machine_id);
+    const sent = await this.bus.broadcast({ peers, frame: built.frame });
+    if (sent.ok !== true)
+      return {
+        ok: false,
+        code: sent.code,
+        detail: { sent: sent.sent ?? [], failed: sent.failed ?? [] },
+        saved: true,
+        round: publicRound(result.round),
+        tally: result.tally,
+        final_plan: result.final_plan,
+      };
+    return {
+      ok: true,
+      round: publicRound(result.round),
+      tally: result.tally,
+      final_plan: result.final_plan,
+      p2p: { ok: true, sent: sent.sent, failed: sent.failed },
+    };
+  }
+
+  finalize({ roundId, analysis, steps, base_commit }) {
+    const loaded = this.requireRound(roundId);
+    if (loaded.ok !== true) return loaded;
+    if (loaded.round.mode !== 'planB') return { ok: false, code: 'JOINT_MODE_NOT_PLAN_B' };
+    if (loaded.round.initiator.machine_id !== this.machineId)
+      return { ok: false, code: 'JOINT_ONLY_INITIATOR_CAN_FINALIZE' };
+    if (loaded.round.status !== ROUND_STATUS.TALLIED && loaded.round.status !== ROUND_STATUS.PLANNED)
+      return { ok: false, code: 'JOINT_TALLY_REQUIRED', detail: { status: loaded.round.status } };
+    const built = this.buildPlanFn({
+      base_commit: typeof base_commit === 'string' ? base_commit : undefined,
+      steps,
+    });
+    if (built.ok !== true) return built;
+    const savedPlan = this.savePlanFn({ stateDir: this.planStateDir(), plan: built.plan });
+    if (savedPlan.ok !== true) return savedPlan;
+    const recorded = recordPlan({ round: loaded.round, analysis, plan: built.plan, steps, now: this.now() });
+    if (recorded.ok !== true) return recorded;
+    const saved = this.save(recorded.round);
+    if (saved.ok !== true) return saved;
+    this.audit('plan.finalized', recorded.round, { plan_sha256: built.plan.plan_sha256 });
+    return {
+      ok: true,
+      round: publicRound(recorded.round),
+      plan_sha256: built.plan.plan_sha256,
+      steps: built.plan.steps.length,
+      requires_operator_approval: true,
+      path: savedPlan.path,
+    };
+  }
+
+  /** Re-push the local round to every participant; the initiator's own copy is the source. */
+  async publishRoundState({ roundId }) {
+    const loaded = this.requireRound(roundId);
+    if (loaded.ok !== true) return loaded;
+    if (loaded.round.initiator.machine_id !== this.machineId)
+      return { ok: false, code: 'JOINT_ONLY_INITIATOR_CAN_SYNC_STATE' };
+    const pushed = await this.broadcastRoundState(loaded.round);
+    return { ok: pushed.ok === true, round_id: roundId, sent: pushed.sent ?? [], failed: pushed.failed ?? [] };
+  }
+
+  /**
+   * Publish the running round to every executor so a participant has the plan, its own
+   * step and the participant list locally. Without this a participant's `report` is
+   * refused with JOINT_ROUND_NOT_FOUND and progress stays `none` on the leader.
+   *
+   * Best effort: a failed push is logged and reported, never allowed to abort dispatch.
+   */
+  async broadcastRoundState(round) {
+    const peers = (round.participants ?? [])
+      .map((machine) => machine.machine_id)
+      .filter((machineId) => machineId !== this.machineId);
+    if (peers.length === 0) return { ok: true, sent: [], failed: [] };
+    if (this.bus === null)
+      return { ok: false, code: 'JOINT_P2P_UNAVAILABLE', sent: [], failed: [], delivered: false };
+    const built = buildFrame({
+      round_id: round.round_id,
+      from: this.machineId,
+      type: FRAME_TYPE.ROUND_STATE,
+      body: { round },
+      now: this.now(),
+    });
+    if (built.ok !== true) return built;
+    const result = await this.bus.broadcast({ peers, frame: built.frame });
+    if (result.ok !== true)
+      this.log(
+        `fleet-joint: round state push incomplete (${result.code ?? 'partial'}): ${JSON.stringify(result.failed ?? [])}`,
+      );
+    return { ok: result.ok === true, code: result.code ?? null, sent: result.sent ?? [], failed: result.failed ?? [] };
+  }
+
+  /**
+   * Adopt a round snapshot pushed by its initiator. Only the initiator's own copy is
+   * authoritative: a participant never overwrites a locally newer copy, and never adopts
+   * a snapshot whose initiator is itself.
+   */
+  ingestRoundState(incoming, peer) {
+    const snapshot = incoming.body?.round;
+    if (snapshot === null || typeof snapshot !== 'object' || snapshot.round_id !== incoming.round_id)
+      return { ok: false, code: 'JOINT_ROUND_STATE_INVALID' };
+    if (snapshot.initiator?.machine_id !== incoming.from)
+      return { ok: false, code: 'JOINT_ROUND_STATE_INITIATOR_MISMATCH', detail: { peer } };
+    if (
+      !Array.isArray(snapshot.participants) ||
+      !snapshot.participants.some((machine) => machine.machine_id === this.machineId)
+    )
+      return { ok: false, code: 'JOINT_ROUND_STATE_SELF_NOT_PARTICIPANT' };
+    if (snapshot.initiator.machine_id === this.machineId)
+      return { ok: false, code: 'JOINT_ROUND_STATE_LOCAL_INITIATOR' };
+    const existing = this.store.loadRound(incoming.round_id);
+    if (existing.ok === true) {
+      if (existing.round.initiator?.machine_id === this.machineId)
+        return { ok: true, ignored: true, reason: 'local_is_initiator', peer };
+      if (Number(existing.round.updated_at ?? 0) >= Number(snapshot.updated_at ?? 0))
+        return { ok: true, ignored: true, reason: 'local_newer', peer };
+    }
+    const saved = this.save(snapshot);
+    if (saved.ok !== true) return saved;
+    this.audit('round.state_synced', snapshot, { from: incoming.from, status: snapshot.status ?? null });
+    return { ok: true, round: publicRound(snapshot), accepted: true, peer };
+  }
+
+  async report({ roundId, stepId = null, status, percent = null, summary = null }) {
+    const loaded = this.requireRound(roundId);
+    if (loaded.ok !== true) return loaded;
+    if (!loaded.round.participants.some((machine) => machine.machine_id === this.machineId))
+      return { ok: false, code: 'JOINT_NOT_PARTICIPANT' };
+    const added = addReport({
+      round: loaded.round,
+      machine_id: this.machineId,
+      step_id: stepId,
+      status,
+      percent,
+      summary,
+      now: this.now(),
+    });
+    if (added.ok !== true) return added;
+    const saved = this.save(added.round);
+    if (saved.ok !== true) return saved;
+    this.audit('progress.report', added.round, { machine_id: this.machineId, step_id: stepId });
+    let delivered = { ok: true, delivered: false, reason: 'initiator_is_self' };
+    if (loaded.round.initiator.machine_id !== this.machineId) {
+      if (this.bus === null) delivered = { ok: false, code: 'JOINT_P2P_UNAVAILABLE', delivered: false };
+      else {
+        const built = buildFrame({
+          round_id: loaded.round.round_id,
+          from: this.machineId,
+          type: FRAME_TYPE.REPORT,
+          body: { step_id: stepId, status, percent, summary },
+          now: this.now(),
+        });
+        if (built.ok !== true) delivered = built;
+        else {
+          const result = await this.bus.broadcast({
+            peers: [loaded.round.initiator.machine_id],
+            frame: built.frame,
+          });
+          delivered = {
+            ok: result.ok === true,
+            delivered: result.ok === true,
+            code: result.code ?? null,
+            failed: result.failed ?? [],
+          };
+        }
+      }
+    }
+    return { ok: true, round: publicRound(added.round), delivered };
+  }
+
+  status({ roundId, includeFinal = true }) {
+    const loaded = this.requireRound(roundId);
+    if (loaded.ok !== true) return loaded;
+    const view = publicRound(loaded.round, this.now());
+    if (includeFinal !== true && view !== null) {
+      view.final_plan = null;
+      if (view.refine) {
+        view.refine.candidates = view.refine.candidates.map(({ text, ...meta }) => meta);
+        view.refine.final_plan = null;
+      }
+    }
+    return { ok: true, round: view, p2p: this.p2pState() };
+  }
+
+  tick({ roundId = null } = {}) {
+    if (roundId === null) {
+      const listed = this.store.listRounds({ limit: 200 });
+      const changed = [];
+      for (const summary of listed.rounds ?? []) {
+        const loaded = this.store.loadRound(summary.round_id);
+        if (loaded.ok !== true) continue;
+        // A participant may still call tick locally; it must not advance the leader's clock.
+        if (loaded.round.initiator.machine_id !== this.machineId) continue;
+        const result = tickRound({ round: loaded.round, now: this.now() });
+        if (result.ok !== true) continue;
+        if (result.events.length > 0) {
+          this.store.saveRound(result.round);
+          for (const event of result.events) this.audit(event.type, result.round, event);
+          changed.push({ round_id: result.round.round_id, events: result.events });
+        }
+      }
+      return { ok: true, changed };
+    }
+    const loaded = this.requireRound(roundId);
+    if (loaded.ok !== true) return loaded;
+    if (loaded.round.initiator.machine_id !== this.machineId)
+      return { ok: false, code: 'JOINT_ONLY_INITIATOR_CAN_TICK' };
+    const result = tickRound({ round: loaded.round, now: this.now() });
+    if (result.ok !== true) return result;
+    if (result.events.length > 0) {
+      this.store.saveRound(result.round);
+      for (const event of result.events) this.audit(event.type, result.round, event);
+    }
+    return { ok: true, round: publicRound(result.round), events: result.events };
+  }
+
+  closeout({ roundId, checks, retrospective = null, rules = [], errors = [] }) {
+    const loaded = this.requireRound(roundId);
+    if (loaded.ok !== true) return loaded;
+    if (loaded.round.initiator.machine_id !== this.machineId)
+      return { ok: false, code: 'JOINT_ONLY_INITIATOR_CAN_CLOSE' };
+    if (loaded.round.status !== ROUND_STATUS.VERIFYING)
+      return { ok: false, code: 'JOINT_NOT_VERIFYING', detail: { status: loaded.round.status } };
+    for (const value of [retrospective, ...rules, ...errors]) {
+      if (hasMemorySecret(value)) return { ok: false, code: 'JOINT_MEMORY_SECRET_REJECTED' };
+    }
+    const recorded = recordCloseout({
+      round: loaded.round,
+      checks,
+      retrospective,
+      rules,
+      errors,
+      now: this.now(),
+    });
+    if (recorded.ok !== true) return recorded;
+    const saved = this.save(recorded.round);
+    if (saved.ok !== true) return saved;
+    this.audit('closeout.recorded', recorded.round, {
+      release_ready: recorded.closeout.checks.release === true,
+    });
+    const memoryWrites = [];
+    for (const rule of recorded.closeout.rules)
+      memoryWrites.push(
+        this.store.appendMemory({ scope: 'rule', text: rule, at: this.now(), round_id: roundId }),
+      );
+    for (const error of recorded.closeout.errors)
+      memoryWrites.push(
+        this.store.appendMemory({ scope: 'error', text: error, at: this.now(), round_id: roundId }),
+      );
+    if (recorded.closeout.retrospective !== null)
+      memoryWrites.push(
+        this.store.appendMemory({
+          scope: 'individual',
+          text: recorded.closeout.retrospective,
+          at: this.now(),
+          round_id: roundId,
+        }),
+      );
+    const memoryFailed = memoryWrites.find((entry) => entry.ok !== true) ?? null;
+    return {
+      ok: true,
+      round: publicRound(recorded.round),
+      closeout: recorded.closeout,
+      release_ready: recorded.closeout.checks.release === true,
+      release_executed: false,
+      memory:
+        memoryFailed === null
+          ? { ok: true, written: memoryWrites.length }
+          : {
+              ok: false,
+              code: memoryFailed.code,
+              written: memoryWrites.filter((entry) => entry.ok === true).length,
+            },
+    };
+  }
+
+  async memory({ roundId, scope, text: body }) {
+    const loaded = this.requireRound(roundId);
+    if (loaded.ok !== true) return loaded;
+    const added = addMemory({ round: loaded.round, scope, text: body, now: this.now() });
+    if (added.ok !== true) return added;
+    if (added.round !== null) {
+      const savedRound = this.save(added.round);
+      if (savedRound.ok !== true) return savedRound;
+    }
+    const savedMemory = this.store.appendMemory(added.memory);
+    if (savedMemory.ok !== true) return savedMemory;
+    this.audit('memory.recorded', added.round, { count: 1 });
+    let sync = { ok: true, scope, state: scope === 'fleet' ? 'pending' : 'local' };
+    if (scope === 'fleet') {
+      if (this.bus === null) {
+        sync = { ok: false, code: 'JOINT_P2P_UNAVAILABLE', state: 'pending' };
+      } else {
+        const built = buildFrame({
+          round_id: loaded.round.round_id,
+          from: this.machineId,
+          type: FRAME_TYPE.MEMORY,
+          body: { entry: added.memory },
+          now: this.now(),
+        });
+        if (built.ok !== true) {
+          sync = { ok: false, code: built.code, state: 'pending' };
+        } else {
+          const peers = loaded.round.participants.map((machine) => machine.machine_id);
+          const sent = await this.bus.broadcast({ peers, frame: built.frame });
+          sync = {
+            ok: sent.ok,
+            code: sent.code ?? null,
+            state: sent.ok === true ? 'synced' : 'pending',
+            sent: sent.sent ?? [],
+            failed: sent.failed ?? [],
+          };
+          if (sent.ok === true)
+            this.audit('memory.synced', loaded.round, { peers: (sent.sent ?? []).length });
+        }
+      }
+    }
+    return {
+      ok: sync.ok === true,
+      code: sync.ok === true ? undefined : sync.code,
+      memory: added.memory,
+      sync,
+      round: added.round === null ? null : fingerprintRound(added.round),
+    };
+  }
+
+  readMemory({ limit = 100 } = {}) {
+    return this.store.readMemory({ limit });
+  }
+
+  list() {
+    return this.store.listRounds({ limit: 200 });
+  }
+
+  /** 供工具层展示/测试的弃权候选，不执行重派。 */
+  candidates({ roundId }) {
+    const loaded = this.requireRound(roundId);
+    if (loaded.ok !== true) return loaded;
+    return {
+      ok: true,
+      candidates: abandonmentCandidates(loaded.round, this.now()),
+      reassignment: loaded.round.reassignment,
+    };
+  }
+}
+
+export function createFleetJointService(options) {
+  return new FleetJointService(options);
+}

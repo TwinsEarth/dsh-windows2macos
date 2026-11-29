@@ -1,10 +1,12 @@
 /** Decisions 1 & 2: approvals carry an Ed25519 signature from the local operator key. */
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import {
   ensureOperatorKey,
@@ -22,8 +24,16 @@ import {
 } from '../src/plugin/joint-dev/plan-store.mjs';
 
 const dir = () => mkdtempSync(join(tmpdir(), 'w2m-opkey-'));
+const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const signerFor = (key) => (body) => ({ sig: signApprovalPayload(body, key.privateKey), key_id: key.key_id, public_key_pem: key.publicKeyPem });
 const newPlan = () => buildPlan({ base_commit: 'a'.repeat(40), steps: [{ step_id: 's1', machine_id: 'm-1', command_argv: ['node', '-v'] }] }).plan;
+const humanFor = (planSha) => ({
+  method: 'tty',
+  tty: true,
+  challenge_sha256: 'b'.repeat(64),
+  confirmed_at: new Date().toISOString(),
+  plan_sha256: planSha,
+});
 
 describe('operator ed25519 key', () => {
   it('creates a key once and keeps the same id', () => {
@@ -101,6 +111,110 @@ describe('signed plan approval', () => {
     const loaded = loadApproval({ stateDir, planSha: plan.plan_sha256 });
     assert.equal(loaded.ok, false);
     assert.equal(loaded.code, 'APPROVAL_SIGNATURE_INVALID');
+  });
+});
+
+describe('human confirmation in a signed approval', () => {
+  it('records a TTY challenge and allows dispatch only when human confirmation is required', () => {
+    const stateDir = dir();
+    const plan = newPlan();
+    savePlan({ stateDir, plan });
+    const key = ensureOperatorKey({ path: join(dir(), 'k.pem') });
+    const human = humanFor(plan.plan_sha256);
+    const approved = approvePlan({
+      stateDir,
+      planSha: plan.plan_sha256,
+      approver: 'op',
+      authority: 80,
+      humanConfirmation: human,
+      signer: signerFor(key),
+    });
+    assert.equal(approved.ok, true, approved.code);
+    assert.deepEqual(approved.approval.human_confirmation, human);
+    const gate = assertDispatchAllowed({
+      stateDir,
+      planSha: plan.plan_sha256,
+      requireSignature: true,
+      requireHuman: true,
+      trustedOperatorKeyIds: [key.key_id],
+    });
+    assert.equal(gate.ok, true, gate.code);
+    assert.equal(gate.human_confirmed, true);
+  });
+
+  it('keeps a human approval from being forged after signing', () => {
+    const stateDir = dir();
+    const plan = newPlan();
+    savePlan({ stateDir, plan });
+    const key = ensureOperatorKey({ path: join(dir(), 'k.pem') });
+    approvePlan({
+      stateDir,
+      planSha: plan.plan_sha256,
+      approver: 'op',
+      authority: 80,
+      humanConfirmation: humanFor(plan.plan_sha256),
+      signer: signerFor(key),
+    });
+    const path = join(stateDir, 'joint-dev', 'approvals', plan.plan_sha256 + '.json');
+    const record = JSON.parse(readFileSync(path, 'utf8'));
+    record.human_confirmation.challenge_sha256 = 'c'.repeat(64);
+    const { approval_sha256: _ignored, ...rest } = record;
+    record.approval_sha256 = createHash('sha256').update(JSON.stringify(rest), 'utf8').digest('hex');
+    writeFileSync(path, JSON.stringify(record), 'utf8');
+    const loaded = loadApproval({ stateDir, planSha: plan.plan_sha256, requireHuman: true, trustedOperatorKeyIds: [key.key_id] });
+    assert.equal(loaded.ok, false);
+    assert.equal(loaded.code, 'APPROVAL_SIGNATURE_INVALID');
+  });
+
+  it('refuses a malformed human record at approval time', () => {
+    const stateDir = dir();
+    const plan = newPlan();
+    savePlan({ stateDir, plan });
+    const key = ensureOperatorKey({ path: join(dir(), 'k.pem') });
+    const wrongPlan = { ...humanFor(plan.plan_sha256), plan_sha256: 'd'.repeat(64) };
+    const result = approvePlan({
+      stateDir,
+      planSha: plan.plan_sha256,
+      approver: 'op',
+      authority: 80,
+      humanConfirmation: wrongPlan,
+      signer: signerFor(key),
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.code, 'APPROVAL_HUMAN_CONFIRMATION_INVALID');
+  });
+
+  it('refuses to dispatch a signed approval that has no human record when human is required', () => {
+    const stateDir = dir();
+    const plan = newPlan();
+    savePlan({ stateDir, plan });
+    const key = ensureOperatorKey({ path: join(dir(), 'k.pem') });
+    approvePlan({ stateDir, planSha: plan.plan_sha256, approver: 'op', authority: 80, signer: signerFor(key) });
+    const gate = assertDispatchAllowed({
+      stateDir,
+      planSha: plan.plan_sha256,
+      requireSignature: true,
+      requireHuman: true,
+      trustedOperatorKeyIds: [key.key_id],
+    });
+    assert.equal(gate.ok, false);
+    assert.equal(gate.code, 'APPROVAL_HUMAN_CONFIRMATION_REQUIRED');
+  });
+
+  it('refuses CLI approval when stdin is not an interactive TTY', () => {
+    const stateDir = dir();
+    const plan = newPlan();
+    savePlan({ stateDir, plan });
+    const result = spawnSync(
+      process.execPath,
+      ['bin/w2m-joint.mjs', 'approve', '--state', stateDir, '--plan', plan.plan_sha256, '--approver', 'op', '--authority', '80'],
+      { cwd: repoRoot, encoding: 'utf8', input: '' },
+    );
+    assert.equal(result.status, 1);
+    const out = JSON.parse(result.stdout);
+    assert.equal(out.ok, false);
+    assert.equal(out.code, 'HUMAN_CONFIRMATION_REQUIRED');
+    assert.equal(existsSync(join(stateDir, 'joint-dev', 'approvals', plan.plan_sha256 + '.json')), false);
   });
 });
 

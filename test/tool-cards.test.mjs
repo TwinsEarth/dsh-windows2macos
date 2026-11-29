@@ -112,7 +112,7 @@ async function register(config = {}) {
 describe('tool cards: the contract the shipped runtime actually implements', () => {
   it('gives every tool a presentCall that yields a generic card with a title', async () => {
     const tools = await register({ stateDir: makeProfile() });
-    assert.equal(tools.size, 18, 'every registered tool is the surface this contract covers');
+    assert.equal(tools.size, 20, 'every registered tool is the surface this contract covers');
     for (const [name, tool] of tools) {
       assert.equal(typeof tool.presentCall, 'function', `${name} needs a presentCall`);
       const card = tool.presentCall({});
@@ -244,6 +244,12 @@ const FORBIDDEN_PARAMETER_PATTERNS = [
 const NAMED_PARAMETER_EXCEPTIONS = Object.freeze({
   allowOutdated:
     'the v3.5.0 minimum-version gate override: per-dispatch, default false, audited; it cannot write an allow-list',
+  token_budget:
+    'the 3.8.3 joint-round budget label (normal/tight/etc.): a planning budget, not a credential; it cannot select or spend an operator token',
+  token_budget_remaining:
+    'the 3.8.3 joint-round remaining-budget number: a routing input, not a credential; it cannot select or spend an operator token',
+  allow_partial:
+    'the 3.8.3 joint-round tally flag: it permits a partial score set, not a command allow-list; it cannot widen what any machine executes',
 });
 
 /** Is this parameter name forbidden, and why? `null` when it is fine. */
@@ -405,14 +411,17 @@ describe('exposure boundary: a tool may not hold a credential, an allow-list or 
     }
     // ...and the names this surface legitimately carries are not caught, so the sweep cannot be
     // satisfied by renaming a real parameter into something unrecognisable.
-    for (const name of ['executor_machine_id', 'command_argv', 'write_scope', 'cwd_rel', 'timeout_ms', 'include_stale', 'allowOutdated']) {
+    for (const name of ['executor_machine_id', 'command_argv', 'write_scope', 'cwd_rel', 'timeout_ms', 'include_stale', 'allowOutdated', 'token_budget', 'token_budget_remaining', 'allow_partial']) {
       assert.equal(forbiddenParameter(name), null, `\`${name}\` is a legitimate parameter`);
     }
-    // The one named exception must stay a real exception, not a hole: every other allow-shaped name
-    // is still refused, and the exception list is small and documented.
-    assert.deepEqual(Object.keys(NAMED_PARAMETER_EXCEPTIONS), ['allowOutdated']);
+    // The named exceptions must stay real exceptions, not holes: every other allow-shaped or
+    // credential-shaped name is still refused.
+    assert.deepEqual(Object.keys(NAMED_PARAMETER_EXCEPTIONS), ['allowOutdated', 'token_budget', 'token_budget_remaining', 'allow_partial']);
     for (const name of ['allowed_commands', 'allowList', 'allowPaths', 'allowedTools']) {
       assert.notEqual(forbiddenParameter(name), null, `\`${name}\` must still be refused as an allow-list`);
+    }
+    for (const name of ['operator_token', 'deviceToken', 'token_secret']) {
+      assert.notEqual(forbiddenParameter(name), null, `\`${name}\` must still be refused as a credential`);
     }
   });
 
@@ -482,6 +491,9 @@ describe('exposure boundary: no tool result may carry a credential', () => {
         // `relay` mode on purpose: this sweep is about what a result carries, and a UDP socket plus an
         // announce loop would add a moving part that can fail for reasons unrelated to credentials.
         p2pMode: 'relay',
+        // The sweep must not inherit the host's real allow-list: this machine may allow only
+        // `node --version`, and the point here is the shape of a successful result, not policy.
+        allowedCommands: ['node --test'],
         stateDir: makeStateDir(CANARY_DEVICE_JSON),
         projectDir: makeNonRepoDir(),
         operatorToken: CANARY_OPERATOR,

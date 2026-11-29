@@ -34,8 +34,10 @@
  * engine or opens a signaling socket.
  */
 
+import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve as resolvePath } from 'node:path';
+import { dirname, join, resolve as resolvePath } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { loadIdentity } from '../agent/identity.mjs';
 import { createWebRtcTransport, WEBRTC_TRANSPORT_CODE } from '../agent/webrtc/transport.mjs';
@@ -43,6 +45,7 @@ import { describeIceServers, normalizeIceServers } from '../agent/webrtc/path.mj
 import { buildIceServersForPeer, describeTurnServers, normalizeTurnServers } from '../agent/webrtc/turn-pool.mjs';
 import { redactSignalingUrl } from '../agent/webrtc/signaling.mjs';
 import { createWebRtcPoolRuntime } from './p2p-webrtc/pool-runtime.mjs';
+import { DEFAULT_RESIDENCY_BASENAME, createResidencyStore } from './p2p-webrtc/residency.mjs';
 import { loadDefineTool, request } from './tools/shared.mjs';
 
 /** The Cordis plugin name. */
@@ -59,8 +62,10 @@ export const TOOL_NAMES = Object.freeze([
   'p2p_webrtc_probe',
 ]);
 
-/** Route prefix, reserved for a later panel surface; no route is mounted in this version. */
+/** Route prefix for the one-click repair surface. */
 export const P2P_WEBRTC_ROUTE_PREFIX = '/api/w2m/p2p-webrtc';
+/** POST-only repair route used by the remote desktop panel. */
+export const P2P_WEBRTC_REPAIR_PATH = `${P2P_WEBRTC_ROUTE_PREFIX}/repair`;
 
 /** The patch row id. */
 export const P2P_WEBRTC_ROW_ID = 'dsh-p2p-webrtc';
@@ -84,6 +89,119 @@ export const P2P_WEBRTC_POOL_CODE = Object.freeze({
 function defaultDshHome(env) {
   const value = env?.DSH_HOME ?? process.env.DSH_HOME;
   return typeof value === 'string' && value !== '' ? value : join(homedir(), '.dsh');
+}
+
+/**
+ * Provider scripts shipped in this package. Keep this as a path probe rather than a hard import:
+ * the package has no runtime dependency on `node-datachannel`, and an installed package may run
+ * from either `src/` (development) or `lib/` (published entrypoints).
+ *
+ * @returns {string[]}
+ */
+function packagedProviderScripts() {
+  const here = dirname(fileURLToPath(import.meta.url));
+  return [
+    join(here, '..', 'agent', 'webrtc', 'providers', 'node-datachannel-provider.mjs'),
+    join(here, '..', 'src', 'agent', 'webrtc', 'providers', 'node-datachannel-provider.mjs'),
+  ];
+}
+
+/**
+ * A one-click relay repair may need to find the provider the operator already installed but did
+ * not wire into `providerCommand`. Only known local directories are probed; nothing is installed
+ * or downloaded, and the configured provider always wins.
+ *
+ * @param {object} cfg normalized plugin config
+ * @param {{env?: Record<string,string|undefined>, providerDirs?: string[]}} [deps]
+ * @returns {{ok:true, source:'config'|'factory'|'auto', provider_command?:string, provider_args?:string[],
+ *   provider_cwd?:string, checked?:string[]}|{ok:false, code:string, detail:string, checked:string[]}}
+ */
+function providerNodeCommand(env) {
+  if (typeof env?.W2M_PROVIDER_NODE === 'string' && env.W2M_PROVIDER_NODE !== '') {
+    return env.W2M_PROVIDER_NODE;
+  }
+  // When the host itself is a Node process, use its exact binary instead of a PATH lookup: DSH's
+  // bundled runtime is often not on PATH, and `node` may resolve to an unrelated system install.
+  const execPath = typeof process.execPath === 'string' ? process.execPath : '';
+  if (/(?:^|[\\/])node(?:\.exe)?$/i.test(execPath)) return execPath;
+  return 'node';
+}
+
+function missingProviderScript(cfg) {
+  const args = Array.isArray(cfg.provider_args) ? cfg.provider_args : [];
+  for (const arg of args) {
+    if (typeof arg !== 'string' || !/\.(?:cjs|mjs|js)$/i.test(arg)) continue;
+    const candidates = [
+      resolvePath(arg),
+      ...(typeof cfg.provider_cwd === 'string' && cfg.provider_cwd !== ''
+        ? [resolvePath(cfg.provider_cwd, arg)]
+        : []),
+    ];
+    if (!candidates.some((candidate) => existsSync(candidate))) return arg;
+  }
+  return null;
+}
+
+function discoverProviderConfig(cfg, deps = {}) {
+  if (typeof cfg.provider_command === 'string' && cfg.provider_command !== '') {
+    const missing = missingProviderScript(cfg);
+    const missingCommand = /\.(?:cjs|mjs|js)$/i.test(cfg.provider_command)
+      && !existsSync(resolvePath(cfg.provider_command))
+      ? cfg.provider_command
+      : null;
+    const missingPath = missing ?? missingCommand;
+    if (missingPath !== null) {
+      return {
+        ok: false,
+        code: 'WEBRTC_PROVIDER_SCRIPT_MISSING',
+        detail: `provider config points at a missing script: ${missingPath}`,
+        source: 'config',
+        checked: [missingPath],
+      };
+    }
+    return { ok: true, source: 'config' };
+  }
+  if (typeof deps.poolFactory === 'function' || typeof cfg.pool_factory === 'function') {
+    return { ok: true, source: 'factory' };
+  }
+  const env = deps.env ?? process.env;
+  const dirs = [];
+  const add = (value) => {
+    if (typeof value !== 'string' || value === '') return;
+    const resolved = resolvePath(value);
+    if (!dirs.includes(resolved)) dirs.push(resolved);
+  };
+  if (Array.isArray(deps.providerDirs)) for (const value of deps.providerDirs) add(value);
+  add(cfg.provider_cwd);
+  add(env.W2M_PROVIDER_DIR);
+  add(join(homedir(), '.w2m', 'webrtc-provider'));
+  add(join(cfg.dsh_home, 'webrtc-provider'));
+  add(join(cfg.dsh_home, '..', 'w2m-webrtc-provider'));
+  add(join(homedir(), 'w2m-webrtc-provider'));
+
+  const scripts = packagedProviderScripts();
+  for (const dir of dirs) {
+    if (!existsSync(dir)) continue;
+    if (!existsSync(join(dir, 'node_modules', 'node-datachannel'))) continue;
+    const localScript = join(dir, 'node-datachannel-provider.mjs');
+    const script = existsSync(localScript) ? localScript : scripts.find((candidate) => existsSync(candidate));
+    if (!script) continue;
+    return {
+      ok: true,
+      source: 'auto',
+      provider_command: providerNodeCommand(env),
+      provider_args: [script],
+      provider_cwd: dir,
+      checked: dirs,
+    };
+  }
+  return {
+    ok: false,
+    code: 'WEBRTC_PROVIDER_UNAVAILABLE',
+    detail:
+      'providerCommand is empty and no installed node-datachannel provider was found in the standard directories',
+    checked: dirs,
+  };
 }
 
 /**
@@ -184,6 +302,12 @@ export function normalizePluginConfig(config = {}, deps = {}) {
         ? Number(config.maxFragmentBytes)
         : 16 * 1024,
     auto_start: config.autoStart === true,
+    auto_restore: config.autoRestore !== false,
+    residency_file:
+      typeof config.residencyFile === 'string' && config.residencyFile !== ''
+        ? resolvePath(config.residencyFile)
+        : join(dshHome, DEFAULT_RESIDENCY_BASENAME),
+    residency: deps.residency ?? null,
     provider_factory: deps.providerFactory ?? null,
     signaling_factory: deps.signalingFactory ?? null,
     device_key: deps.deviceKey ?? null,
@@ -303,6 +427,42 @@ export class P2PWebRtcService {
     this.lastStop = null;
     this.lastEnsure = null;
     this.createdAt = null;
+    // Residency is injected by `apply()`; a directly constructed service (unit tests) has none and
+    // therefore persists nothing. That keeps tests hermetic without a special test mode.
+    this.residency = cfg.residency ?? deps.residency ?? null;
+    this.activePeer = '';
+    this.rehydrateState = null;
+    this.rehydrating = null;
+  }
+
+  /** Pin a prepared peer unless the caller explicitly opted out. Never throws into start(). */
+  #pin(peer, options = {}) {
+    if (this.residency === null || peer === '' || options.pin === false) return;
+    try {
+      this.residency.pin(peer);
+    } catch {
+      /* residency is best-effort; a read-only home must not fail a working transport */
+    }
+  }
+
+  #unpin(peer, options = {}) {
+    if (this.residency === null || peer === '' || options.unpin === false) return;
+    try {
+      this.residency.unpin(peer);
+    } catch {
+      /* best-effort */
+    }
+  }
+
+  #residencySnapshot() {
+    if (this.residency === null || typeof this.residency.snapshot !== 'function') {
+      return { v: 1, available: false, corrupt: false, count: 0, peers: [] };
+    }
+    try {
+      return this.residency.snapshot();
+    } catch (error) {
+      return { v: 1, available: true, corrupt: true, count: 0, peers: [], error: error instanceof Error ? error.message : String(error) };
+    }
   }
 
   /** @returns {object} Transport options derived from config plus per-start overrides. */
@@ -409,6 +569,18 @@ export class P2PWebRtcService {
   #peer(options = {}) {
     const value = options.peer_machine_id ?? options.peerMachineId ?? this.cfg.peer_machine_id;
     return typeof value === 'string' && value !== '' ? value : '';
+  }
+
+  /**
+   * Probe for an already-installed provider when the row has no `providerCommand`.
+   * The caller may pass the returned fields to {@link start}; this never mutates config or installs
+   * anything. It is deliberately separate from `ensurePool()` so autoStart keeps its explicit
+   * "no provider means a named refusal" contract.
+   *
+   * @returns {object}
+   */
+  discoverProvider() {
+    return discoverProviderConfig(this.cfg, this.deps);
   }
 
   /**
@@ -552,6 +724,8 @@ export class P2PWebRtcService {
     if (result.ok !== true) {
       await this.transport.stop();
       this.transport = null;
+    } else {
+      this.activePeer = this.#peer(overrides);
     }
     return this.lastStart;
   }
@@ -605,6 +779,10 @@ export class P2PWebRtcService {
     const { transport, ...publicReady } = ready;
     void transport;
     this.lastStart = { ...publicReady, at: Date.now() };
+    if (ready.ok === true) {
+      this.activePeer = peer;
+      this.#pin(peer, overrides);
+    }
     return { ...this.lastStart, pool: this.#poolStatus() };
   }
 
@@ -615,7 +793,7 @@ export class P2PWebRtcService {
    * @param {string} peerMachineId
    * @returns {Promise<object>}
    */
-  async stopPeer(peerMachineId) {
+  async stopPeer(peerMachineId, options = {}) {
     const pool = this.#livePool();
     if (pool === null || typeof pool.closePeer !== 'function') {
       return {
@@ -639,6 +817,12 @@ export class P2PWebRtcService {
       scope: 'peer',
       at: Date.now(),
     };
+    // A peer the operator closed is no longer part of the resident set. Disposal is different:
+    // `dispose()` keeps the pin so the next mount can restore it.
+    if (result.ok === true) {
+      this.#unpin(peerMachineId, options);
+      if (this.activePeer === peerMachineId) this.activePeer = '';
+    }
     return {
       ...this.lastStop,
       was_live: before !== null,
@@ -649,7 +833,7 @@ export class P2PWebRtcService {
   /** Pool-mode stop: one peer by default, the whole pool only with `confirm: "pool-stop"`. */
   async #stopPool(options = {}) {
     const peer = this.#peer(options);
-    if (peer !== '') return this.stopPeer(peer);
+    if (peer !== '') return this.stopPeer(peer, options);
     if (options.confirm !== 'pool-stop') {
       return {
         ok: false,
@@ -668,7 +852,15 @@ export class P2PWebRtcService {
       result = { ok: false, code: 'WEBRTC_POOL_STOP_FAILED', detail: error instanceof Error ? error.message : String(error) };
     }
     this.lastStop = { ...result, scope: 'pool', at: Date.now() };
-    if (result.ok === true) this.pool = null;
+    if (result.ok === true) {
+      this.pool = null;
+      this.activePeer = '';
+      try {
+        this.residency?.clear?.();
+      } catch {
+        /* best-effort */
+      }
+    }
     return { ...this.lastStop, pool: this.#poolStatus() };
   }
 
@@ -689,6 +881,10 @@ export class P2PWebRtcService {
     this.transport = null;
     const result = await transport.stop();
     this.lastStop = { ...result, at: Date.now() };
+    if (result.ok !== false) {
+      this.#unpin(this.activePeer || this.#peer(), options);
+      this.activePeer = '';
+    }
     return this.lastStop;
   }
 
@@ -704,7 +900,87 @@ export class P2PWebRtcService {
     if (peer === '') {
       return { ok: true, scope: 'pool-provider', closed: false, detail: 'no peer configured; pool left published' };
     }
-    return this.stopPeer(peer);
+    return this.stopPeer(peer, { unpin: false });
+  }
+
+  /**
+   * Re-prepare the peers that were pinned before the last shutdown. Pool mode only: a single-mode
+   * transport has one peer and no resident set. Failures are recorded per peer and never reject;
+   * the mount path calls this without awaiting it.
+   *
+   * @param {{concurrency?: number, timeoutMs?: number}} [options]
+   * @returns {Promise<object>}
+   */
+  async rehydrate(options = {}) {
+    if (this.residency === null) return { ok: false, code: 'P2P_RESIDENCY_UNAVAILABLE' };
+    if (this.mode !== 'pool') return { ok: false, code: 'P2P_RESIDENCY_POOL_ONLY' };
+    if (this.rehydrating !== null) return this.rehydrating;
+
+    const run = async () => {
+      let peers = [];
+      try {
+        peers = this.residency.peers();
+      } catch {
+        peers = [];
+      }
+      const concurrency = Number.isFinite(Number(options.concurrency))
+        ? Math.max(1, Math.min(4, Math.floor(Number(options.concurrency))))
+        : 2;
+      const timeoutMs = Number.isFinite(Number(options.timeoutMs))
+        ? Math.max(1_000, Number(options.timeoutMs))
+        : this.cfg.peer_timeout_ms;
+      const results = [];
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < peers.length) {
+          const peer = peers[cursor];
+          cursor += 1;
+          let timer = null;
+          try {
+            const started = await Promise.race([
+              this.start({ peer_machine_id: peer, pin: false }),
+              new Promise((resolve) => {
+                timer = setTimeout(() => resolve({ ok: false, code: 'P2P_RESIDENCY_TIMEOUT' }), timeoutMs);
+              }),
+            ]);
+            if (started.ok === true) {
+              this.residency.markOk(peer);
+              results.push({ peer, ok: true, state: started.state ?? 'ready' });
+            } else {
+              const code = started.code ?? 'P2P_RESIDENCY_FAILED';
+              this.residency.markError(peer, code);
+              results.push({ peer, ok: false, code });
+            }
+          } catch (error) {
+            const code = error instanceof Error ? error.message : String(error);
+            try {
+              this.residency.markError(peer, code);
+            } catch {
+              /* best-effort */
+            }
+            results.push({ peer, ok: false, code });
+          } finally {
+            if (timer !== null) clearTimeout(timer);
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(concurrency, Math.max(1, peers.length)) }, worker));
+      const restored = results.filter((entry) => entry.ok === true).length;
+      const state = {
+        at: new Date().toISOString(),
+        attempted: peers.length,
+        restored,
+        failed: peers.length - restored,
+        results,
+      };
+      this.rehydrateState = state;
+      return { ok: state.failed === 0, ...state };
+    };
+
+    this.rehydrating = run().finally(() => {
+      this.rehydrating = null;
+    });
+    return this.rehydrating;
   }
 
   /** @returns {object} */
@@ -724,9 +1000,12 @@ export class P2PWebRtcService {
         transport: null,
         pool,
         peer: peerStatus,
+        active_peer: this.activePeer || null,
         last_start: this.lastStart,
         last_stop: this.lastStop,
         last_ensure: this.lastEnsure,
+        residency: this.#residencySnapshot(),
+        rehydrate: this.rehydrateState,
         created_at: this.createdAt,
         tools: [...TOOL_NAMES],
       };
@@ -740,9 +1019,12 @@ export class P2PWebRtcService {
       transport: diagnostics,
       pool: this.#singlePoolStatus(),
       peer: null,
+      active_peer: this.activePeer || null,
       last_start: this.lastStart,
       last_stop: this.lastStop,
       last_ensure: null,
+      residency: this.#residencySnapshot(),
+      rehydrate: this.rehydrateState,
       created_at: this.createdAt,
       tools: [...TOOL_NAMES],
     };
@@ -822,7 +1104,7 @@ export function buildTools({ service, defineTool }) {
   register({
     name: 'p2p_webrtc_status',
     description:
-      'Show the P2P WebRTC subplugin configuration, mode and shared-pool state: owner, machine id, peers, signaling room, selected ICE pair, direct/relay/fallback verdict, Noise state and provider status. In pool mode every desktop / Teams / P2P-V2 consumer is visible through this one pool. Read-only and safe to call before starting.',
+      'Show the P2P WebRTC subplugin configuration, mode and shared-pool state: owner, machine id, peers, signaling room, selected ICE pair, direct/relay/fallback verdict, Noise state, provider status and the resident peer set used for restart recovery. In pool mode every desktop / Teams / P2P-V2 consumer is visible through this one pool. Read-only and safe to call before starting.',
     parameters: {},
     output: textOutput,
     async execute() {
@@ -833,7 +1115,7 @@ export function buildTools({ service, defineTool }) {
   register({
     name: 'p2p_webrtc_start',
     description:
-      'Start the WebRTC transport or publish the shared pool. In pool mode (the production profile) it builds or borrows the one process pool owned by dsh-p2p-webrtc, then prepares one pair when peerMachineId is supplied. Requires an external WebRTC engine (providerCommand) because the package has no runtime dependencies. confirm:"start" is required because this spawns a process and opens a signaling socket.',
+      'Start the WebRTC transport or publish the shared pool. In pool mode (the production profile) it builds or borrows the one process pool owned by dsh-p2p-webrtc, then prepares one pair when peerMachineId is supplied. Requires an external WebRTC engine (providerCommand) because the package has no runtime dependencies. confirm:"start" is required because this spawns a process and opens a signaling socket. A prepared peer is pinned for restart recovery unless pin:false.',
     parameters: {
       confirm: {
         type: 'string',
@@ -846,6 +1128,10 @@ export function buildTools({ service, defineTool }) {
       peerMachineId: { type: 'string', description: 'Peer machine id to prepare inside the pool, or the single-mode peer.' },
       peerPublicKey: { type: 'string', description: 'Override the pinned peer static public key (single-mode client).' },
       providerCommand: { type: 'string', description: 'Override the WebRTC engine executable or script (used before the pool is built).' },
+      pin: {
+        type: 'boolean',
+        description: 'Pin a prepared peer so a later mount can rehydrate it (default true). Pass false for a one-off pair.',
+      },
     },
     output: textOutput,
     async execute(args = {}) {
@@ -866,6 +1152,7 @@ export function buildTools({ service, defineTool }) {
         overrides.peer_public_key = args.peerPublicKey;
       if (typeof args.providerCommand === 'string' && args.providerCommand !== '')
         overrides.provider_command = args.providerCommand;
+      if (args.pin === false) overrides.pin = false;
       const result = await service.start(overrides);
       return jsonText(result);
     },
@@ -874,7 +1161,7 @@ export function buildTools({ service, defineTool }) {
   register({
     name: 'p2p_webrtc_stop',
     description:
-      'Close one peer in the shared pool, or stop the single-mode transport. Pool mode never tears down the pool by default because the desktop viewer, Teams data plane and P2P V2 use it; pass confirm:"pool-stop" for an explicit whole-pool stop. Idempotent.',
+      'Close one peer in the shared pool, or stop the single-mode transport. Pool mode never tears down the pool by default because the desktop viewer, Teams data plane and P2P V2 use it; pass confirm:"pool-stop" for an explicit whole-pool stop. Closing a peer unpins it from restart recovery unless unpin:false. Idempotent.',
     parameters: {
       confirm: {
         type: 'string',
@@ -884,12 +1171,17 @@ export function buildTools({ service, defineTool }) {
         type: 'string',
         description: 'Peer machine id to close. Defaults to the configured peerMachineId.',
       },
+      unpin: {
+        type: 'boolean',
+        description: 'Remove the peer from the resident set (default true). Pass false to keep it for the next mount.',
+      },
     },
     output: textOutput,
     async execute(args = {}) {
       const options = {};
       if (typeof args.peerMachineId === 'string' && args.peerMachineId !== '')
         options.peer_machine_id = args.peerMachineId;
+      if (args.unpin === false) options.unpin = false;
       if (args.confirm === 'pool-stop') options.confirm = 'pool-stop';
       return jsonText(await service.stop(options));
     },
@@ -920,6 +1212,142 @@ export function buildTools({ service, defineTool }) {
 }
 
 /**
+ * Mount the POST-only repair route used by the remote desktop panel.
+ *
+ * The button is allowed to rebuild the shared pool, but never to stop it: stopping the pool would
+ * also disconnect Teams and task delivery, and the panel has no way to tell those consumers. An
+ * already-ready pool therefore answers `already_ready: true` without touching it.
+ *
+ * When `providerCommand` is empty, the route probes the standard local provider directories and
+ * passes a discovered provider into this start only. It never installs, downloads, or writes the
+ * profile; a failed probe keeps the named `WEBRTC_PROVIDER_UNAVAILABLE` refusal with `checked`
+ * paths so the operator can act.
+ *
+ * @param {object} ctx Cordis context
+ * @param {P2PWebRtcService} service the mounted p2p service
+ * @returns {boolean} whether an injectable connection context was available
+ */
+export function registerP2pWebRtcRepairRoute(ctx, service) {
+  if (typeof ctx?.inject !== 'function') return false;
+  ctx.inject(['connection'], (webCtx) => {
+    const registry = webCtx?.connection?.fetch;
+    if (registry === undefined || typeof registry.register !== 'function') return;
+    registry.register({
+      path: P2P_WEBRTC_REPAIR_PATH,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async () => {
+        let before = null;
+        try { before = service.status(); } catch { /* status is best-effort */ }
+        if (before?.pool?.ready === true) {
+          return Response.json(
+            {
+              ok: true,
+              already_ready: true,
+              pool: before.pool,
+              status: before,
+              provider: null,
+              stages: [{ name: 'pool', ok: true, detail: 'already ready' }],
+            },
+            { headers: { 'cache-control': 'no-store' } },
+          );
+        }
+        let discovery = null;
+        if (typeof service.discoverProvider === 'function') {
+          try {
+            discovery = service.discoverProvider();
+          } catch (error) {
+            discovery = {
+              ok: false,
+              code: 'WEBRTC_PROVIDER_UNAVAILABLE',
+              detail: error instanceof Error ? error.message : String(error),
+            };
+          }
+        }
+        const stages = [];
+        if (discovery !== null) {
+          stages.push({
+            name: 'provider',
+            ok: discovery.ok === true,
+            code: discovery.code ?? null,
+            detail: discovery.detail ?? null,
+            source: discovery.source ?? null,
+          });
+        }
+        if (discovery !== null && discovery.ok !== true) {
+          return Response.json(
+            {
+              ok: false,
+              code: discovery.code ?? 'WEBRTC_PROVIDER_UNAVAILABLE',
+              detail: discovery.detail ?? 'the provider probe failed',
+              provider: {
+                ok: false,
+                source: discovery.source ?? null,
+                checked: discovery.checked ?? null,
+              },
+              stages,
+            },
+            { status: 502, headers: { 'cache-control': 'no-store' } },
+          );
+        }
+        const overrides = discovery?.ok === true && discovery.source === 'auto'
+          ? {
+              provider_command: discovery.provider_command,
+              provider_args: discovery.provider_args,
+              provider_cwd: discovery.provider_cwd,
+            }
+          : {};
+        let result;
+        try {
+          result = await service.start(overrides);
+        } catch (error) {
+          result = {
+            ok: false,
+            code: 'WEBRTC_REPAIR_FAILED',
+            detail: error instanceof Error ? error.message : String(error),
+          };
+        }
+        let after = null;
+        try { after = service.status(); } catch { /* status is best-effort */ }
+        const ok = result?.ok === true && after?.pool?.ready === true;
+        const payload = {
+          ...result,
+          ok,
+          pool: after?.pool ?? null,
+          status: after,
+          provider: discovery === null
+            ? null
+            : {
+                ok: discovery.ok === true,
+                source: discovery.source ?? null,
+                provider_cwd: discovery.provider_cwd ?? null,
+                checked: discovery.checked ?? null,
+              },
+          stages,
+        };
+        if (!ok && typeof payload.code !== 'string') {
+          payload.code = 'WEBRTC_REPAIR_FAILED';
+          if (payload.detail === undefined || payload.detail === null) {
+            payload.detail = 'the repair call did not publish a ready shared pool';
+          }
+        }
+        stages.push({
+          name: 'pool',
+          ok,
+          code: ok ? null : (payload.code ?? null),
+          detail: ok ? 'pool ready' : (payload.detail ?? null),
+        });
+        return Response.json(payload, {
+          status: ok ? 200 : 502,
+          headers: { 'cache-control': 'no-store' },
+        });
+      },
+    });
+  });
+  return true;
+}
+
+/**
  * Mount the subplugin.
  *
  * @param {object} ctx Cordis context
@@ -931,7 +1359,10 @@ export function buildTools({ service, defineTool }) {
  */
 export async function apply(ctx, config = {}, deps = {}) {
   const cfg = normalizePluginConfig(config, deps);
-  const service = new P2PWebRtcService(cfg, deps);
+  // Residency lives beside the DSH home, not inside the package: an upgrade replaces the package
+  // directory, and the resident set must survive that.
+  const residency = deps.residency ?? createResidencyStore({ file: cfg.residency_file });
+  const service = new P2PWebRtcService(cfg, { ...deps, residency });
   ctx.logger?.info?.(
     `${name}: configured; mode=${cfg.mode} signalUrl=${cfg.signal_url || '<unset>'} room=${cfg.room} role=${cfg.role || '<unset>'} ` +
       `provider=${cfg.provider_command || '<unset>'}`,
@@ -943,6 +1374,7 @@ export async function apply(ctx, config = {}, deps = {}) {
     // desktop / Teams / P2P V2, so a pane unmount must not tear it down.
     void service.dispose();
   });
+  registerP2pWebRtcRepairRoute(ctx, service);
 
   const defineTool =
     typeof deps.defineTool === 'function'
@@ -980,6 +1412,23 @@ export async function apply(ctx, config = {}, deps = {}) {
         `${name}: autoStart ${cfg.mode === 'pool' ? 'published/borrowed the shared pool' : 'started the transport'}` +
           (result.pool?.owner ? ` (pool owner=${result.pool.owner})` : ''),
       );
+      if (cfg.auto_restore === true && cfg.mode === 'pool') {
+        // Deliberately not awaited: a peer that is offline or slow must not delay the mount. The
+        // result is visible in `p2p_webrtc_status.rehydrate`.
+        void service
+          .rehydrate()
+          .then((restored) => {
+            if (restored.attempted > 0) {
+              ctx.logger?.info?.(
+                `${name}: residency rehydrate restored ${restored.restored}/${restored.attempted} peer(s)` +
+                  (restored.failed > 0 ? `; ${restored.failed} failed` : ''),
+              );
+            }
+          })
+          .catch((error) => {
+            ctx.logger?.warn?.(`${name}: residency rehydrate failed: ${error instanceof Error ? error.message : String(error)}`);
+          });
+      }
     }
   }
 
@@ -993,6 +1442,7 @@ export async function apply(ctx, config = {}, deps = {}) {
     registered,
     disposed: () => disposed,
     service,
+    residency,
     config: describeConfig(cfg),
   })) {
     dispose[key] = value;

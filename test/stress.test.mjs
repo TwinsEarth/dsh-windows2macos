@@ -212,7 +212,7 @@ function envelopeFor(task, machineId, over = {}) {
   return buildEnvelope({
     envelope_version: '1.0',
     task_id: task.task_id,
-    attempt: 1,
+    attempt: over.attempt ?? 1,
     dedupe_key: computeDedupeKey(task.task_id, index, CMD_HASH, BASE_TREE),
     machine_id: machineId,
     machine_name: machineId,
@@ -371,12 +371,12 @@ describe('stress / duplicate suppression', () => {
       assert.equal(record.validation.envelope_sha256_ok, true, 'the stored envelope hash did not verify');
       assert.equal(record.effective_status, 'ok');
 
-      // §4.4 boundary: the idempotency key is the TRIPLE, so a later attempt is
-      // a new instance rather than a duplicate. Asserting this stops a future
-      // "dedupe on dedupe_key alone" change from silently dropping retries.
-      const second = await postResult(relay, device.token, buildEnvelope({ ...envelope, attempt: 2 }));
-      assert.equal(second.json.deduped, false, 'a new attempt was swallowed as a duplicate');
-      assert.equal(relay.state.results.size, 2, 'the new attempt was not recorded');
+      // §4.3 generation guard: a different attempt without a matching lease is not a new
+      // instance; admitting it would let an expired worker settle the current generation.
+      const second = await postResult(relay, device.token, envelopeFor(task, 'dup-1', { attempt: 2 }));
+      assert.equal(second.status, 409, 'a future attempt without a lease generation must be refused');
+      assert.equal(second.json.error.code, 'STALE_ATTEMPT');
+      assert.equal(relay.state.results.size, 1, 'a stale generation must not add a result row');
     });
   });
 });

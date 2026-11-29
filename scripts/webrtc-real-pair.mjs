@@ -140,11 +140,12 @@ try {
   if (artifactSent.ok !== true) throw new Error(`Teams send failed: ${JSON.stringify(artifactSent)}`);
   const artifactReceived = await artifactDone;
   const ref = artifactReceived.delivered.ref;
-  const stored = ref === null || ref === undefined ? null : readFileSync(join(teamsRoot, ref.sink.rel_path));
+  const storedName = ref === null || ref === undefined ? null : ref.object_id + '.json';
+  const stored = storedName === null ? null : readFileSync(join(teamsRoot, storedName));
   if (stored === null || !stored.equals(artifact)) throw new Error('Teams sink bytes do not match the sent artifact');
   console.log(
     `TEAMS artifact ${artifactSent.bytes} bytes in ${artifactSent.chunks} frames attempts=${artifactSent.attempts} ` +
-      `transport=${artifactSent.transport} sink=${ref.sink.rel_path}`,
+      `transport=${artifactSent.transport} sink=${storedName}`,
   );
 
   const hostDiag = host.diagnostics();

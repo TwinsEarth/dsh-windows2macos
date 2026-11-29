@@ -20,6 +20,34 @@ const sha256 = (text) => createHash('sha256').update(text, 'utf8').digest('hex')
 const PLAN_SHA = /^[0-9a-f]{64}$/;
 const APPROVAL_TTL_MIN_MS = 60_000;
 const APPROVAL_TTL_MAX_MS = 10 * 60 * 1000;
+/**
+ * A plan approval is bound to the phase it authorises:
+ *   `plan`  — the analysis plan a PlanA round dispatches (the historical default);
+ *   `final` — the merged plan PlanB produces after tally, which needs its own second approval.
+ * A missing stage in an older record means `plan`, so existing approvals keep their meaning.
+ */
+const APPROVAL_STAGES = new Set(['plan', 'final']);
+
+/**
+ * D4: an approval may carry a human-presence record. The record is inside the signed body, so it
+ * cannot be added after signing, and dispatch can require it without trusting a separate file.
+ */
+function humanConfirmationProblem(value, planSha, stage = 'plan') {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return 'APPROVAL_HUMAN_CONFIRMATION_INVALID';
+  if (value.method !== 'tty' || value.tty !== true) return 'APPROVAL_HUMAN_CONFIRMATION_INVALID';
+  if (value.plan_sha256 !== planSha) return 'APPROVAL_HUMAN_CONFIRMATION_INVALID';
+  if (value.stage !== undefined && value.stage !== stage) return 'APPROVAL_HUMAN_CONFIRMATION_STAGE_MISMATCH';
+  // A legacy record without `stage` can only mean the original plan approval. A final plan is a new
+  // decision, so it must say so explicitly; otherwise an old-style human block could authorise it.
+  if (stage === 'final' && value.stage !== 'final') return 'APPROVAL_HUMAN_CONFIRMATION_STAGE_MISMATCH';
+  if (typeof value.challenge_sha256 !== 'string' || !PLAN_SHA.test(value.challenge_sha256)) {
+    return 'APPROVAL_HUMAN_CONFIRMATION_INVALID';
+  }
+  if (typeof value.confirmed_at !== 'string' || !Number.isFinite(Date.parse(value.confirmed_at))) {
+    return 'APPROVAL_HUMAN_CONFIRMATION_INVALID';
+  }
+  return null;
+}
 
 const planDir = (stateDir) => join(stateDir, 'joint-dev', 'plans');
 const approvalDir = (stateDir) => join(stateDir, 'joint-dev', 'approvals');
@@ -96,16 +124,31 @@ export function listPlans({ stateDir, limit = 50 }) {
   return { ok: true, plans: entries.slice(0, Math.max(1, Math.min(200, limit))), total: entries.length };
 }
 
+function agentConfirmationProblem(value, planSha, stage = 'plan') {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return 'APPROVAL_AGENT_CONFIRMATION_INVALID';
+  if (value.method !== 'agent') return 'APPROVAL_AGENT_CONFIRMATION_INVALID';
+  if (value.plan_sha256 !== planSha) return 'APPROVAL_AGENT_CONFIRMATION_INVALID';
+  if (value.stage !== stage) return 'APPROVAL_AGENT_CONFIRMATION_STAGE_MISMATCH';
+  if (typeof value.confirmed_at !== 'string' || Number.isNaN(Date.parse(value.confirmed_at))) {
+    return 'APPROVAL_AGENT_CONFIRMATION_INVALID';
+  }
+  return null;
+}
+
 /**
  * 人工审批。authority 70..100；TTL 60s..10min（决策 2）；传入 signer 时审批带 Ed25519 签名。
  * signer 只被调用一次：签名覆盖最终要落盘的 body（不含 operator_key / sig / approval_sha256）。
  *
  * @param {{stateDir: string, planSha: string, approver: string, authority: number, note?: string, now?: number, ttlMs?: number,
+ *          humanConfirmation?: {method: 'tty', tty: true, challenge_sha256: string, confirmed_at: string, plan_sha256: string},
+ *          agentConfirmation?: {method: 'agent', agent: string, stage: 'plan'|'final', confirmed_at: string, plan_sha256: string},
  *          signer?: (body: object) => {sig: string, key_id: string, public_key_pem: string}}} input
  */
 export function approvePlan(input) {
-  const { stateDir, planSha, approver, authority, note = '', now = Date.now(), ttlMs = APPROVAL_TTL_MAX_MS, signer } = input;
+  const { stateDir, planSha, approver, authority, note = '', now = Date.now(), ttlMs = APPROVAL_TTL_MAX_MS, humanConfirmation = null, agentConfirmation = null, signer } = input;
+  const stage = input.stage === undefined ? 'plan' : String(input.stage);
   if (!PLAN_SHA.test(String(planSha ?? ''))) return { ok: false, code: 'PLAN_SHA_INVALID' };
+  if (!APPROVAL_STAGES.has(stage)) return { ok: false, code: 'APPROVAL_STAGE_INVALID', detail: { stage } };
   if (typeof approver !== 'string' || approver.trim() === '') return { ok: false, code: 'APPROVER_REQUIRED' };
   if (!Number.isInteger(authority) || authority < 70 || authority > 100) {
     return { ok: false, code: 'APPROVAL_AUTHORITY_INVALID', detail: { authority } };
@@ -113,18 +156,29 @@ export function approvePlan(input) {
   if (!Number.isInteger(ttlMs) || ttlMs < APPROVAL_TTL_MIN_MS || ttlMs > APPROVAL_TTL_MAX_MS) {
     return { ok: false, code: 'APPROVAL_TTL_INVALID', detail: { ttlMs } };
   }
+  if (humanConfirmation !== null) {
+    const problem = humanConfirmationProblem(humanConfirmation, planSha, stage);
+    if (problem !== null) return { ok: false, code: problem };
+  }
+  if (agentConfirmation !== null) {
+    const problem = agentConfirmationProblem(agentConfirmation, planSha, stage);
+    if (problem !== null) return { ok: false, code: problem };
+  }
   const loaded = readPlanFile(stateDir, planSha);
   if (loaded.ok !== true) return loaded;
   mkdirSync(approvalDir(stateDir), { recursive: true });
 
   const base = {
-    v: 2,
+    v: 3,
+    stage,
     plan_sha256: planSha,
     approver,
     authority,
     note: String(note).slice(0, 200),
     approved_at: new Date(now).toISOString(),
     expires_at: new Date(now + ttlMs).toISOString(),
+    ...(humanConfirmation === null ? {} : { human_confirmation: humanConfirmation }),
+    ...(agentConfirmation === null ? {} : { agent_confirmation: agentConfirmation }),
   };
   let record = base;
   if (typeof signer === 'function') {
@@ -145,16 +199,19 @@ export function approvePlan(input) {
 }
 
 /**
- * @param {{stateDir: string, planSha: string, now?: number, trustedOperatorKeyIds?: string[]}} input
+ * @param {{stateDir: string, planSha: string, now?: number, trustedOperatorKeyIds?: string[], requireHuman?: boolean,
+ *   allowAgentApproval?: boolean}} input
  */
 export function loadApproval(input) {
-  const { stateDir, planSha, now = Date.now(), trustedOperatorKeyIds } = input;
+  const { stateDir, planSha, now = Date.now(), trustedOperatorKeyIds, requireHuman = false, allowAgentApproval = false } = input;
   if (!PLAN_SHA.test(String(planSha ?? ''))) return { ok: false, code: 'PLAN_SHA_INVALID' };
   const path = join(approvalDir(stateDir), planSha + '.json');
   if (!existsSync(path)) return { ok: false, code: 'APPROVAL_REQUIRED' };
   let record;
   try { record = JSON.parse(readFileSync(path, 'utf8')); } catch { return { ok: false, code: 'APPROVAL_UNREADABLE' }; }
   if (record?.plan_sha256 !== planSha) return { ok: false, code: 'APPROVAL_STALE' };
+  const stage = record.stage === undefined ? 'plan' : record.stage;
+  if (!APPROVAL_STAGES.has(stage)) return { ok: false, code: 'APPROVAL_STAGE_INVALID', detail: { stage } };
   const { approval_sha256: declared, ...body } = record;
   if (sha256(JSON.stringify(body)) !== declared) return { ok: false, code: 'APPROVAL_SIGNATURE_INVALID' };
   if (!Number.isInteger(record.authority) || record.authority < 70 || record.authority > 100) {
@@ -183,7 +240,41 @@ export function loadApproval(input) {
     }
     strength = 'signature';
   }
-  return { ok: true, approval: record, strength };
+  const humanRecord = record.human_confirmation;
+  const agentRecord = record.agent_confirmation;
+  if (agentRecord !== undefined) {
+    const problem = agentConfirmationProblem(agentRecord, planSha, stage);
+    if (problem !== null) return { ok: false, code: problem };
+  }
+  if (humanRecord === undefined) {
+    // An agent-signed approval is an explicit, auditable downgrade. It only satisfies a
+    // requireHuman gate when the caller opts in (allowAgentApproval), so unattended PlanA can
+    // close while PlanB's final merge still defaults to a human.
+    if (agentRecord !== undefined && (requireHuman !== true || allowAgentApproval === true)) {
+      return {
+        ok: true,
+        approval: record,
+        stage,
+        strength,
+        human_confirmed: false,
+        agent_confirmed: true,
+        confirmation_method: 'agent',
+      };
+    }
+    if (requireHuman === true) return { ok: false, code: 'APPROVAL_HUMAN_CONFIRMATION_REQUIRED' };
+  } else {
+    const problem = humanConfirmationProblem(humanRecord, planSha, stage);
+    if (problem !== null) return { ok: false, code: problem };
+  }
+  return {
+    ok: true,
+    approval: record,
+    stage,
+    strength,
+    human_confirmed: humanRecord !== undefined,
+    agent_confirmed: agentRecord !== undefined,
+    confirmation_method: humanRecord !== undefined ? 'human' : (agentRecord !== undefined ? 'agent' : 'digest'),
+  };
 }
 
 /**
@@ -208,15 +299,45 @@ export function consumeApproval({ stateDir, planSha, approvalSha, now = Date.now
   }
 }
 
-/** dispatch 前置门：计划存在未篡改、审批有效且未过期；requireSignature 时必须是签名审批。 */
+/**
+ * Has this approval already been spent? Read-only, so a dry run can tell the operator the truth
+ * without changing anything: an approval that authorises nothing any more must not print as
+ * "ready to dispatch".
+ */
+export function approvalWasConsumed({ stateDir, approvalSha }) {
+  if (!PLAN_SHA.test(String(approvalSha ?? ''))) return false;
+  return existsSync(join(consumedDir(stateDir), approvalSha + '.json'));
+}
+
+/** dispatch 前置门：计划存在未篡改、审批有效且未过期；requireSignature 时必须是签名审批。
+ *  requireHuman 时还必须是交互 TTY 产生的、被签名覆盖的人类确认记录；
+ *  allowAgentApproval=true 时，带签名的 agent 确认可作为显式降级通过人类门。 */
 export function assertDispatchAllowed(input) {
-  const { stateDir, planSha, now = Date.now(), requireSignature = false, trustedOperatorKeyIds } = input;
+  const { stateDir, planSha, now = Date.now(), requireSignature = false, requireHuman = false, allowAgentApproval = false, trustedOperatorKeyIds } = input;
+  const expectedStage = input.expectedStage === undefined ? null : String(input.expectedStage);
+  if (expectedStage !== null && !APPROVAL_STAGES.has(expectedStage)) {
+    return { ok: false, code: 'APPROVAL_STAGE_INVALID', detail: { expectedStage } };
+  }
   const plan = loadPlan({ stateDir, planSha });
   if (plan.ok !== true) return { ok: false, code: plan.code ?? 'PLAN_NOT_FOUND' };
-  const approval = loadApproval({ stateDir, planSha, now, trustedOperatorKeyIds });
+  const approval = loadApproval({ stateDir, planSha, now, trustedOperatorKeyIds, requireHuman, allowAgentApproval });
   if (approval.ok !== true) return { ok: false, code: approval.code ?? 'APPROVAL_REQUIRED' };
   if (requireSignature === true && approval.strength !== 'signature') {
     return { ok: false, code: 'APPROVAL_SIGNATURE_REQUIRED' };
   }
-  return { ok: true, plan: plan.plan, approval: approval.approval, strength: approval.strength };
+  // PlanB's final plan is a second, separate human decision. An approval given for the analysis
+  // plan must never authorise dispatch of the merged plan, even though both are signed.
+  if (expectedStage !== null && approval.stage !== expectedStage) {
+    return { ok: false, code: 'APPROVAL_STAGE_MISMATCH', detail: { expected: expectedStage, actual: approval.stage } };
+  }
+  return {
+    ok: true,
+    plan: plan.plan,
+    approval: approval.approval,
+    stage: approval.stage,
+    strength: approval.strength,
+    human_confirmed: approval.human_confirmed === true,
+    agent_confirmed: approval.agent_confirmed === true,
+    confirmation_method: approval.confirmation_method ?? 'digest',
+  };
 }

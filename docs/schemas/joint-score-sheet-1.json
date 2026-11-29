@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://w2m.local/schemas/joint-score-sheet-1.json",
+  "title": "W2M joint score sheet v1",
+  "description": "评分 Agent 的本地输出。评分表是任务附件/外部存储，不是 relay 的数据面对象；提交仍走已有的 w2m_joint_round action=score。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["score_sheet_version", "rubric_version", "round_id", "machine_id", "stage", "scores"],
+  "properties": {
+    "score_sheet_version": { "const": 1 },
+    "rubric_version": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,39}$",
+      "description": "评分尺的版本；换 rubric 必须换版本，score_sheet_key 会随之改变"
+    },
+    "score_sheet_key": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "派生键；持久化文件可带，外部评分表可不带"
+    },
+    "round_id": { "type": "string", "minLength": 1 },
+    "machine_id": { "type": "string", "minLength": 1 },
+    "stage": { "enum": ["initial", "refine"] },
+    "proposal_set_sha256": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "judge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "id"],
+      "properties": {
+        "kind": { "enum": ["agent", "human"] },
+        "id": { "type": "string", "minLength": 1 }
+      }
+    },
+    "scores": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "oneOf": [
+          { "type": "number", "minimum": 0, "maximum": 100 },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["total"],
+            "properties": {
+              "total": { "type": "number", "minimum": 0, "maximum": 100 },
+              "dimensions": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "correctness": { "type": "number", "minimum": 0, "maximum": 100 },
+                  "feasibility": { "type": "number", "minimum": 0, "maximum": 100 },
+                  "coverage": { "type": "number", "minimum": 0, "maximum": 100 },
+                  "risk": { "type": "number", "minimum": 0, "maximum": 100 },
+                  "cost": { "type": "number", "minimum": 0, "maximum": 100 }
+                }
+              },
+              "rationale": { "type": "string", "maxLength": 500 }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

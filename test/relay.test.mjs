@@ -1170,6 +1170,26 @@ describe('leases (§4.3)', () => {
     });
   });
 
+  it('a stale heartbeat cannot lower the lease attempt after takeover', () => {
+    const clock = makeClock();
+    const state = new RabbitState({ now: clock.now });
+    state.pair({ pairing_code: state.createPairingCode(), machine_id: 'm1' });
+    const created = state.createTask(taskBody());
+    const task = state.getTask(created.task_id);
+    const lease = task.leases.get('m1');
+    // Simulate the map already pointing at the new generation.
+    task.attempt = 2;
+    lease.attempt = 2;
+    lease.state = 'running';
+    assert.throws(
+      () => state.heartbeat({ task_id: created.task_id, machine_id: 'm1', attempt: 1 }),
+      (error) => error.code === 'STALE_ATTEMPT',
+    );
+    assert.equal(lease.attempt, 2, 'the rejected heartbeat must not lower the generation');
+    const renewed = state.heartbeat({ task_id: created.task_id, machine_id: 'm1', attempt: 2 });
+    assert.equal(renewed.cancel, false);
+  });
+
   it('lease expires after 20s of silence + 30s grace (halt=never)', async () => {
     const clock = makeClock();
     const state = new RabbitState({ now: clock.now });
@@ -1741,6 +1761,55 @@ describe('six-state aggregation (§6.3)', () => {
     const agg = aggregateTask(state, created.task_id);
     assert.equal(agg.status, 'consistent');
     assert.throws(() => aggregateTask(state, 'nope'), (e) => e.code === 'NOT_FOUND');
+  });
+
+  it('rejects a result from an older lease generation after takeover', () => {
+    const clock = makeClock();
+    const state = new RabbitState({ now: clock.now });
+    state.pair({ pairing_code: state.createPairingCode(), machine_id: 'm1' });
+    const created = state.createTask(taskBody());
+    const task = state.getTask(created.task_id);
+    // Simulate a takeover: the task advanced to attempt 2 while the old lease kept attempt 1.
+    task.attempt = 2;
+    task.leases.get('m1').attempt = 1;
+    assert.throws(
+      () => state.submitResult(envelopeForTask(created.task_id, 'm1', { attempt: 2 })),
+      (error) => error.code === 'STALE_ATTEMPT',
+    );
+    // The current generation is still accepted once the lease carries the matching attempt.
+    task.leases.get('m1').attempt = 2;
+    const accepted = state.submitResult(envelopeForTask(created.task_id, 'm1', { attempt: 2 }));
+    assert.equal(accepted.task_id, created.task_id);
+  });
+
+  it('a task-wide retry does not invalidate a sibling shard that did not retry', () => {
+    const clock = makeClock();
+    const state = new RabbitState({ now: clock.now });
+    state.pair({ pairing_code: state.createPairingCode(), machine_id: 'm1' });
+    state.pair({ pairing_code: state.createPairingCode(), machine_id: 'm2' });
+    const created = state.createTask(taskBody());
+    const task = state.getTask(created.task_id);
+    assert.ok(task.leases.has('m1'), 'm1 lease');
+    assert.ok(task.leases.has('m2'), 'm2 lease');
+    // One index was retried, so the task attempt advanced; m1's own lease did not.
+    task.attempt = 2;
+    task.leases.get('m1').attempt = 1;
+    task.leases.get('m2').attempt = 2;
+    const accepted = state.submitResult(envelopeForTask(created.task_id, 'm1', { attempt: 1 }));
+    assert.equal(accepted.task_id, created.task_id);
+  });
+
+  it('rejects a late result after the task was cancelled', () => {
+    const clock = makeClock();
+    const state = new RabbitState({ now: clock.now });
+    state.pair({ pairing_code: state.createPairingCode(), machine_id: 'm1' });
+    const created = state.createTask(taskBody());
+    const task = state.getTask(created.task_id);
+    task.cancelled = true;
+    assert.throws(
+      () => state.submitResult(envelopeForTask(created.task_id, 'm1')),
+      (error) => error.code === 'TASK_CANCELLED',
+    );
   });
 });
 

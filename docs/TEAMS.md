@@ -1,6 +1,6 @@
 # Teams: shared room, two planes, one WebRTC pool
 
-Status: **design + implemented slice + Teams V2 local MVP (2026-11-24)**. Teams is an opt-in sub-plugin (`dsh-teams`),
+Status: **design + implemented slice + Teams V2 local MVP + 3.8.3 skill layer (2026-11-29)**. Teams is an opt-in sub-plugin (`dsh-teams`),
 disabled by default. It adds a shared-room view and a bulk-data path; it does not add an approval
 or dispatch entry point.
 
@@ -107,9 +107,10 @@ The five pillars and their code:
 
 ### 7.1 Tool surface
 
-The package now exposes eight Teams tools. The original three remain unchanged; the new five
-are registered only when the mount has a V2 service, which `apply()` always supplies. A test that
-calls `buildTools({service, defineTool})` without `v2` still gets exactly the legacy three.
+The package now exposes nine Teams tools. The original three remain unchanged; the five V2 tools
+are registered only when the mount has a V2 service, which `apply()` always supplies, and the
+read-only skill tool is registered in both shapes. A test that calls `buildTools({service,
+defineTool})` without `v2` still gets the legacy three plus `w2m_team_skills`.
 
 | tool                   | actions                                        | boundary                                             |
 | ---------------------- | ---------------------------------------------- | ---------------------------------------------------- |
@@ -118,6 +119,7 @@ calls `buildTools({service, defineTool})` without `v2` still gets exactly the le
 | `w2m_team_cost`        | quote, record, report                          | abstract units; cache read first, model route second |
 | `w2m_team_evolve`      | candidate, list, promote, rollback, stop-check | snapshots; no in-place mutation                      |
 | `w2m_team_frameworks`  | list, select                                   | requested vs effective is always visible             |
+| `w2m_team_skills`      | list, read, route                              | read-only; `route` never executes the skill          |
 
 ### 7.2 State
 
@@ -182,14 +184,23 @@ ordering testable, not a claim about a real invoice.
 
 ### 7.7 Framework adapter boundary
 
-`builtin` is the only runnable adapter shipped in this package: `createBuiltinExecutor(handlers)`
-runs a caller-supplied handler table locally, with no shell and no dispatch. LangGraph, CrewAI and
-AutoGen are declared with capabilities but `runnable: false` and `reason:
-'adapter-not-installed'`; a requested external framework therefore returns `effective: 'builtin'`
-with the reason in the plan and the tool result. A native adapter can be added later through
-`registerFrameworkAdapter(name, {run})` behind the same `selectFramework()` contract without
-changing the orchestrator or the tool arguments. The V2 MVP is a native adapter layer, not a
-Python dependency.
+Two adapters are installed in 3.8.3: `builtin` (`createBuiltinExecutor(handlers)`) and `langgraph`
+(`createLangGraphAdapter()`). Both are native, deterministic and dependency-free; neither shells out
+and neither imports Python. `runnable: true` means the adapter is registered, not that a graph can run
+without handlers: `w2m_team_orchestrate` still requires the caller to supply a handler per node, and a
+missing one fails with `LANGGRAPH_HANDLER_REQUIRED` and `detail: {node, handler}`.
+
+CrewAI and AutoGen remain declared with `runnable: false` and `reason: 'adapter-not-installed'`; a
+requested external framework therefore returns `effective: 'builtin'` with the reason in the plan and
+the tool result. Any framework can be added through `registerFrameworkAdapter(name, {run})` behind the
+same `selectFramework()` contract without changing the orchestrator or the tool arguments.
+
+The langgraph subset accepts `{nodes, edges, entry, state, max_steps}`: an array or object of nodes, a
+plain edge or a conditional router (`{from, route(state) -> node|END}`), an initial state, checkpoint
+recovery (`checkpoint.state` continues from the persisted state), a cycle guard (default 32, hard cap
+256) and explicit `next` / `{finish: true}` termination. Rejections are named:
+`LANGGRAPH_GRAPH_INVALID`, `LANGGRAPH_HANDLER_REQUIRED`, `LANGGRAPH_HANDLER_FAILED`,
+`LANGGRAPH_ROUTE_NOT_FOUND`, `LANGGRAPH_CYCLE_GUARD`.
 
 ### 7.8 V2 error codes
 
@@ -227,3 +238,62 @@ evidence is not a three-physical-node WebRTC pass. The P7 report keeps the physi
 **not passed** until a public TURN host completes `Allocate` and a Mac + Windows pair establishes a
 real DataChannel with `typ relay`; Cloudflare tunnel `/health` and same-host multi-process runs do
 not substitute for that.
+
+## 8. Skill layer: six SKILL.md files over the control plane
+
+3.8.3 adds `w2m_team_skills`, a read-only tool over six on-disk skills. The skill layer describes
+coordination protocol; it does not execute `w2m_run` and does not become a second orchestrator.
+
+| skill            | invocation     | role                                                        |
+| ---------------- | -------------- | ----------------------------------------------------------- |
+| `teams`          | `user_only`    | entry point; routes six actions to the owning skill         |
+| `team-dispatch`  | `user_only`    | mode, target machines and transport for a confirmed task    |
+| `team-review`    | `event_driven` | non-self scoring gate after `divergent(-platform)`          |
+| `team-reconcile` | `event_driven` | claims and field-level diff after a conflict or reassign    |
+| `team-retro`     | `user_only`    | local error book plus majority-confirmed shared rules       |
+| `team-status`    | `event_driven` | read-only fleet summary in the smallest useful view         |
+
+`src/plugin/teams/registry.json` carries the fields that the generic skill registry rejects:
+`invocation`, `fleet_aware`, `trigger_events` and `applies_to`. `src/plugin/teams/skill-registry.mjs`
+validates each entry and cross-checks that its `SKILL.md` exists, declares
+`disable-model-invocation: true`, and matches the declared name. A bad entry is reported as a problem
+and skipped; the loader does not throw.
+
+Event table (no event may route to two skills):
+
+| event                          | owner            |
+| ------------------------------ | ---------------- |
+| `w2m_reduce.divergent`         | `team-review`    |
+| `w2m_reduce.divergent-platform`| `team-review`    |
+| `w2m_council.requested`        | `team-reconcile` |
+| `task.reassigned`              | `team-reconcile` |
+| `merge.conflict`               | `team-reconcile` |
+| `fleet.status.requested`       | `team-status`    |
+| `w2m_devices.changed`          | `team-status`    |
+
+Tool actions: `list` returns metadata, the event table and problems but never a body; `read` returns
+one body; `route` returns the owning skill and `execution: 'not-performed'`. Unknown names fail with
+`TEAM_SKILL_NOT_FOUND`, unknown events with `TEAM_SKILL_NO_MATCH`, unknown actions with
+`TEAM_ACTION_INVALID` or `TEAM_SKILL_ACTION_INVALID`.
+
+## 9. PlanB final-plan second approval
+
+A PlanB round has two human gates: the plan itself and, after analysis/finalize, the final plan that
+will actually dispatch. The approval record now carries `stage: 'plan' | 'final'` (record `v: 3`;
+legacy v2 records without a stage load as `plan`).
+
+- CLI: `node bin/w2m-joint.mjs approve --state <dir> --plan <sha256> --approver <name> --authority <70..100> --stage final`.
+  The challenge phrase is `APPROVE-FINAL <plan12> <hex>`; `--stage plan` keeps `APPROVE <plan12> <hex>`.
+- `status --stage final` prints `approval_stage`, `expected_stage`, `blocked_by` and
+  `dispatch_allowed`, and reports a mismatch instead of silently accepting a plan-stage approval for
+  a final dispatch.
+- `assertDispatchAllowed(..., {expectedStage})` returns `APPROVAL_STAGE_MISMATCH` with
+  `detail: {expected, actual}` when the stages differ, and `humanConfirmationProblem` returns
+  `APPROVAL_HUMAN_CONFIRMATION_STAGE_MISMATCH` when the signed body and the confirmation disagree.
+- `fleet-joint/service.mjs#markDispatched` derives `expectedStage = 'final'` and
+  `requireHuman = true` for `planB`; PlanA stays `'plan'` / `false`. A failure keeps
+  `JOINT_DISPATCH_NOT_APPROVED` and adds `approval_detail` plus `expected_stage`; the audit event
+  records `approval_stage`.
+
+TTL remains 60 s to 10 min, approvals live under `<stateDir>/joint-dev/approvals/`, and consumed
+records move to `.../consumed/`.

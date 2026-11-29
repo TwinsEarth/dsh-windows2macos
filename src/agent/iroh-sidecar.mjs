@@ -93,22 +93,42 @@ export function createIrohSidecarTransport({ command, args = [], env = {}, timeo
     child.stdin.write(encode({ id, method, params }));
   });
 
+  // A start timeout is a failed start, not a warning: the child must be killed
+  // and reaped here, otherwise the silent sidecar keeps the parent's stdio
+  // handles open and `node --test --test-force-exit` waits forever after the
+  // assertions pass. The 3.8.3 full-suite run found exactly that leak.
+  const killChild = () => {
+    const target = child;
+    child = null;
+    if (target === null) return;
+    try { target.stdin?.destroy(); target.kill(); } catch { /* already gone */ }
+  };
+
   const transport = {
     name: IROH_TRANSPORT,
     async start() {
       return new Promise((resolve) => {
+        closed = false;
         try {
           child = spawnImpl(command, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, ...env } });
         } catch (error) {
           resolve({ ok: false, code: IROH_CODE.START_FAILED, detail: error instanceof Error ? error.message : String(error) });
           return;
         }
-        const timer = setTimeout(() => { resolve({ ok: false, code: IROH_CODE.START_FAILED, detail: IROH_CODE.TIMEOUT }); }, timeoutMs);
+        const timer = setTimeout(() => {
+          if (ready === null) return;
+          ready = null;
+          closed = true;
+          failPending(IROH_CODE.START_FAILED, 'iroh sidecar start timed out');
+          killChild();
+          resolve({ ok: false, code: IROH_CODE.START_FAILED, detail: IROH_CODE.TIMEOUT });
+        }, timeoutMs);
         ready = () => { clearTimeout(timer); resolve({ ok: true, name: IROH_TRANSPORT }); };
         child.stdout.on('data', onData);
         child.stderr.on('data', () => {});
         child.on('exit', () => {
           closed = true;
+          child = null;
           clearTimeout(timer);
           failPending(IROH_CODE.EXITED, 'iroh sidecar exited');
           if (ready !== null) { ready = null; resolve({ ok: false, code: IROH_CODE.START_FAILED, detail: 'sidecar exited before ready' }); }
@@ -116,6 +136,8 @@ export function createIrohSidecarTransport({ command, args = [], env = {}, timeo
         child.on('error', (error) => {
           closed = true;
           clearTimeout(timer);
+          failPending(IROH_CODE.EXITED, 'iroh sidecar errored');
+          killChild();
           resolve({ ok: false, code: IROH_CODE.START_FAILED, detail: error.message });
         });
       });
@@ -140,8 +162,7 @@ export function createIrohSidecarTransport({ command, args = [], env = {}, timeo
       if (closed) return { ok: true };
       closed = true;
       failPending(IROH_CODE.CLOSED, 'transport stopped');
-      try { child?.stdin.end(); child?.kill(); } catch { /* already gone */ }
-      child = null;
+      killChild();
       return { ok: true };
     },
   };

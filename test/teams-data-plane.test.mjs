@@ -7,6 +7,7 @@
  */
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -61,6 +62,7 @@ function fakePool(handler, options = {}) {
       return () => listeners.delete(fn);
     },
     emit,
+    listenerCount: () => listeners.size,
     diagnostics: () => ({ peers: 1, sends: sent.length }),
   };
 }
@@ -97,6 +99,25 @@ describe('teams data plane', () => {
     assert.equal(alerts.length, 1);
     assert.equal(pool.sent.length, 33);
     assert.equal(pool.sent.every((entry) => entry.peer === 'machine-b'), true);
+  });
+
+  it('honors a lower configured attempt count and still alerts once', async () => {
+    const pool = fakePool(() => ({ ok: false, code: 'WEBRTC_SEND_FAILED' }));
+    const alerts = [];
+    const plane = new TeamsDataPlane({
+      pool,
+      dataRetryDelayMs: 0,
+      dataMaxAttempts: 2,
+      onAlert: (notice) => alerts.push(notice),
+      now: () => 1_750_000_000_000,
+    });
+    const result = await plane.sendArtifact({ peer: 'machine-b', bytes: Buffer.from('x') });
+    assert.equal(result.ok, false);
+    assert.equal(result.attempts, 2);
+    assert.equal(result.alert.attempts, 2);
+    assert.equal(alerts.length, 1);
+    assert.equal(pool.sent.length, 2);
+    assert.equal(plane.status().max_attempts, 2);
   });
 
   it('reports the real attempt count when attempt 33 succeeds', async () => {
@@ -167,9 +188,15 @@ describe('teams data plane', () => {
     const pool = fakePool(() => ({ ok: true }));
     const plane = new TeamsDataPlane({ pool, stateDir, dataRetryDelayMs: 0 });
     assert.equal(plane.sink?.kind, 'dir');
+    assert.equal(plane.status().receive_ready, true);
+    assert.equal(plane.status().sink_configured, true);
+    assert.equal(plane.status().sink_kind, 'dir');
+    assert.equal(plane.status().receive_blocked_by, null);
 
     const explicitNone = new TeamsDataPlane({ pool, stateDir, sink: null });
     assert.equal(explicitNone.sink, null);
+    assert.equal(explicitNone.status().receive_ready, false);
+    assert.equal(explicitNone.status().receive_blocked_by, TEAMS_DATA_CODE.SINK_REQUIRED);
   });
 
   it('refuses without a pool instead of producing a relay send', async () => {
@@ -228,6 +255,130 @@ describe('teams data plane', () => {
     const sent = await service.sendArtifact({ peer: 'machine-b', bytes: Buffer.from('delegated') });
     assert.equal(sent.ok, true);
     assert.equal(sent.channel, 'webrtc-v1');
+  });
+
+  it('loads the state-dir sink even when the host injects a live pool at mount time', async () => {
+    const pool = fakePool(() => ({ ok: true }));
+    const stateDir = mkdtempSync(join(tmpdir(), 'w2m-team-direct-sink-'));
+    const root = mkdtempSync(join(tmpdir(), 'w2m-team-direct-root-'));
+    mkdirSync(join(stateDir, 'dataplane'), { recursive: true });
+    writeFileSync(join(stateDir, 'dataplane', 'sink.json'), JSON.stringify({ kind: 'dir', root }) + '\n', 'utf8');
+    const service = new TeamsService(
+      // No state_dir in the row: the default is dirname(device.json), exactly like the agent.
+      { state_dir: '', stale_after_ms: 90_000, data_retry_delay_ms: 0 },
+      {
+        webrtcPool: pool,
+        env: { DSH_DEVICE_FILE: join(stateDir, 'device.json') },
+        requestImpl: async () => ({ ok: false, code: 'TEAM_RELAY_REQUIRED' }),
+      },
+    );
+    assert.equal(pool.listenerCount(), 1);
+    const bytes = Buffer.from('direct');
+    const sha = createHash('sha256').update(bytes).digest('hex');
+    pool.emit({
+      peer: 'machine-a',
+      payload: {
+        type: 'team.artifact.chunk',
+        transfer_id: 'direct-transfer',
+        task_id: 'task-direct',
+        kind: 'artifact',
+        name: 'direct.txt',
+        sha256: sha,
+        seq: 0,
+        total: 1,
+        bytes: bytes.length,
+        data: bytes.toString('base64'),
+      },
+      transport: 'webrtc-v1',
+    });
+    await new Promise((resolve) => { setTimeout(resolve, 50); });
+    const ack = pool.sent.find((entry) => entry.payload?.type === 'team.artifact.ack');
+    assert.ok(ack, JSON.stringify(pool.sent));
+    assert.equal(ack.payload.ok, true, JSON.stringify(ack.payload));
+    assert.equal(ack.payload.sha256, sha);
+    service.dispose();
+  });
+
+  it('reports the sink-level reason instead of a blanket SINK_FAILED', async () => {
+    const pool = fakePool(() => ({ ok: true }));
+    const plane = new TeamsDataPlane({
+      pool,
+      stateDir: null,
+      sink: { kind: 'dir', writeObject: async () => ({ ok: false, reason: 'SINK_WRITE_FAILED' }) },
+    });
+    const bytes = Buffer.from('nope');
+    const sha = createHash('sha256').update(bytes).digest('hex');
+    pool.emit({
+      peer: 'machine-a',
+      payload: {
+        type: 'team.artifact.chunk',
+        transfer_id: 'failing-transfer',
+        task_id: 'task-failing',
+        kind: 'artifact',
+        name: 'nope.txt',
+        sha256: sha,
+        seq: 0,
+        total: 1,
+        bytes: bytes.length,
+        data: bytes.toString('base64'),
+      },
+      transport: 'webrtc-v1',
+    });
+    await new Promise((resolve) => { setTimeout(resolve, 50); });
+    const ack = pool.sent.find((entry) => entry.payload?.type === 'team.artifact.ack');
+    assert.ok(ack, JSON.stringify(pool.sent));
+    assert.equal(ack.payload.ok, false);
+    assert.equal(ack.payload.code, 'SINK_WRITE_FAILED');
+    plane.close();
+  });
+
+  it('mounts a receiver on the shared pool as soon as it is published, before any Teams tool runs', async () => {
+    const pool = fakePool(() => ({ ok: true }));
+    const stateDir = mkdtempSync(join(tmpdir(), 'w2m-team-eager-sink-'));
+    const root = mkdtempSync(join(tmpdir(), 'w2m-team-eager-root-'));
+    mkdirSync(join(stateDir, 'dataplane'), { recursive: true });
+    writeFileSync(join(stateDir, 'dataplane', 'sink.json'), JSON.stringify({ kind: 'dir', root }) + '\n', 'utf8');
+    let publish = null;
+    const service = new TeamsService(
+      { state_dir: stateDir, stale_after_ms: 90_000, data_retry_delay_ms: 0 },
+      {
+        subscribeWebRtcPool: (listener) => {
+          publish = listener;
+          listener({ pool: null });
+          return () => {};
+        },
+        requestImpl: async () => ({ ok: false, code: 'TEAM_RELAY_REQUIRED' }),
+      },
+    );
+    // No Teams tool call: the receiver must already be bound when the pool appears.
+    assert.equal(pool.listenerCount(), 0);
+    publish({ pool });
+    assert.equal(pool.listenerCount(), 1);
+    const bytes = Buffer.from('eager');
+    const sha = createHash('sha256').update(bytes).digest('hex');
+    pool.emit({
+      peer: 'machine-a',
+      payload: {
+        type: 'team.artifact.chunk',
+        transfer_id: 'eager-transfer',
+        task_id: 'task-eager',
+        kind: 'artifact',
+        name: 'eager.txt',
+        sha256: sha,
+        seq: 0,
+        total: 1,
+        bytes: bytes.length,
+        data: bytes.toString('base64'),
+      },
+      transport: 'webrtc-v1',
+    });
+    await new Promise((resolve) => { setTimeout(resolve, 50); });
+    const ack = pool.sent.find((entry) => entry.payload?.type === 'team.artifact.ack');
+    assert.ok(ack, JSON.stringify(pool.sent));
+    assert.equal(ack.payload.ok, true);
+    assert.equal(ack.payload.sha256, sha);
+    service.dispose();
+    assert.equal(pool.listenerCount(), 0);
   });
 
   it('the CLI factory refuses to guess a signal URL or provider command', () => {

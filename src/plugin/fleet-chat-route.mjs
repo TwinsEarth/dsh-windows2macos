@@ -167,6 +167,11 @@ export function registerChatRoutes(ctx, deps) {
    * are extracted, and only the new ones are published. A failure here must not disturb the panel or the route.
    */
   const MIRROR_MAX_BYTES = 3500;
+  // v3.8.2: PlanB proposals and score ballots are control-plane payloads. They travel on the
+  // fleet-joint P2P bus; a session mirror must never copy them into the relay chat stream, in
+  // plaintext or ciphertext. Drop such prompts rather than truncating them.
+  const JOINT_SENSITIVE_PATTERN = /"kind"\s*:\s*"fleet-joint"|"proposal_id"\s*:\s*"pr[0-9a-f_]+|"round_id"\s*:\s*"jr[0-9a-f_]+|JOINT_FRAME_KIND/i;
+  const isJointSensitive = (value) => typeof value === 'string' && JOINT_SENSITIVE_PATTERN.test(value);
 
   const truncateUtf8 = (value, max) => {
     const bytes = Buffer.from(value, 'utf8');
@@ -193,6 +198,7 @@ export function registerChatRoutes(ctx, deps) {
       let messages;
       try { messages = extractUserMessages(decodeTranscript(readFileSync(file))); } catch { return; }
       for (const payload of sync.pending(messages)) {
+        if (isJointSensitive(payload.text)) continue;
         const plain = truncateUtf8(payload.text, MIRROR_MAX_BYTES);
         const messageId = createHash('sha256').update(identity.conversationKey + '|' + identity.machineId + '|' + plain).digest('hex').slice(0, 32);
         const sealed = encryptChatTextV2(chatKey, plain, { sessionId: identity.conversationKey, machineId: identity.machineId, messageId });
@@ -213,6 +219,7 @@ export function registerChatRoutes(ctx, deps) {
     let messages;
     try { messages = extractUserMessages(decodeTranscript(readFileSync(file))); } catch { return; }
     for (const payload of sync.pending(messages)) {
+      if (isJointSensitive(payload.text)) continue;
       await postToRelay(identity, {
         text: truncateUtf8(payload.text, MIRROR_MAX_BYTES),
         machine_id: identity.machineId,

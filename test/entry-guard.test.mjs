@@ -200,7 +200,8 @@ describe('entry guards', () => {
     // `ShortPath` from the shell's own file-system object: no quoting games, and it is the same spelling that
     // `%TEMP%` hands out on the machine the bug was found on.
     const quoted = dir.replace(/'/gu, "''");
-    const queried = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const queried = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-Command',
       `(New-Object -ComObject Scripting.FileSystemObject).GetFolder('${quoted}').ShortPath`], { encoding: 'utf8' });
     const short = (queried.stdout ?? '').trim().split(/\r?\n/u).filter(Boolean).pop();
     try {

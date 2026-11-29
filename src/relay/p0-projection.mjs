@@ -8,6 +8,59 @@ import { createHash } from 'node:crypto';
 
 const sha256 = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
 const CONTENT_FIELDS = ['stdout_head', 'stdout_tail', 'stderr_head', 'stderr_tail', 'command_argv', 'pipeline_hash_material'];
+const REF_FIELDS = ['v', 'object_id', 'plan_sha256', 'approval_sha256', 'task_id', 'step_id', 'machine_id', 'kind', 'sink', 'cipher', 'plain', 'enc', 'zip', 'created_at', 'hmac'];
+const HEX32 = /^[0-9a-f]{32}$/i;
+const HEX64 = /^[0-9a-f]{64}$/i;
+
+/**
+ * D6: the relay stores an ArtifactRef as a closed metadata object, never a sink path and never
+ * stdout text. A malformed ref is dropped rather than stored, so `content_complete=false` is the
+ * honest outcome instead of a ref that points somewhere the relay is not allowed to name.
+ */
+function projectArtifactRef(ref, name, dropped) {
+  if (ref === null || typeof ref !== 'object' || Array.isArray(ref)) {
+    dropped.push(name + '_invalid');
+    return null;
+  }
+  if (!HEX32.test(String(ref.object_id ?? '')) || !HEX64.test(String(ref?.cipher?.sha256 ?? ''))) {
+    dropped.push(name + '_invalid');
+    return null;
+  }
+  if (ref.v !== 1
+      || !['dir', 'lan-git', 'ssh'].includes(ref?.sink?.kind)
+      || !Number.isInteger(ref?.cipher?.bytes) || ref.cipher.bytes < 0
+      || !Number.isInteger(ref?.plain?.bytes) || ref.plain.bytes < 0
+      || typeof ref?.task_id !== 'string' || ref.task_id === ''
+      || typeof ref?.kind !== 'string' || ref.kind === '') {
+    dropped.push(name + '_invalid');
+    return null;
+  }
+  const out = {};
+  for (const key of REF_FIELDS) {
+    if (!(key in ref)) continue;
+    if (key === 'sink') {
+      if (ref.sink !== null && typeof ref.sink === 'object' && typeof ref.sink.kind === 'string') {
+        out.sink = { kind: ref.sink.kind };
+      }
+      continue;
+    }
+    if (key === 'cipher') {
+      if (ref.cipher !== null && typeof ref.cipher === 'object') {
+        out.cipher = { sha256: String(ref.cipher.sha256), bytes: ref.cipher.bytes };
+      }
+      continue;
+    }
+    if (key === 'plain') {
+      if (ref.plain !== null && typeof ref.plain === 'object') out.plain = { bytes: ref.plain.bytes };
+      continue;
+    }
+    out[key] = ref[key];
+  }
+  for (const key of Object.keys(ref)) {
+    if (!REF_FIELDS.includes(key)) dropped.push(name + '.' + key);
+  }
+  return out;
+}
 
 function projectPaths(list) {
   if (!Array.isArray(list)) return { count: 0, paths_sha256: sha256('') };
@@ -32,6 +85,12 @@ export function projectResultEnvelope(envelope) {
     }
   }
   if (argvHash !== null) projected.command_argv_sha256 = argvHash;
+  for (const refField of ['stdout_ref', 'stderr_ref']) {
+    if (!(refField in projected)) continue;
+    const cleaned = projectArtifactRef(projected[refField], refField, dropped);
+    if (cleaned === null) delete projected[refField];
+    else projected[refField] = cleaned;
+  }
   if ('blob_sha256' in projected) { projected.blob_sha256 = null; dropped.push('blob_sha256'); }
   if ('output_mode' in projected) { delete projected.output_mode; dropped.push('output_mode'); }
   if (projected.workspace !== null && typeof projected.workspace === 'object') {
@@ -63,6 +122,12 @@ export function projectResultEnvelope(envelope) {
     if (Array.isArray(value)) { value.forEach((entry, index) => walk(entry, path + '[' + index + ']')); return; }
     for (const key of Object.keys(value)) {
       const keyPath = path === '' ? key : path + '.' + key;
+      if (key === 'stdout_ref' || key === 'stderr_ref') {
+        const cleaned = projectArtifactRef(value[key], keyPath, dropped);
+        if (cleaned === null) delete value[key];
+        else value[key] = cleaned;
+        continue;
+      }
       if (NESTED_CONTENT.includes(key)) {
         delete value[key];
         dropped.push(keyPath);
@@ -107,13 +172,26 @@ export function projectLedgerLine(line) {
 export function stripReportAggregate(aggregate) {
   if (aggregate === null || typeof aggregate !== 'object') return aggregate;
   const out = JSON.parse(JSON.stringify(aggregate));
+  const dropped = [];
   const machines = Array.isArray(out.machines) ? out.machines : [];
   for (const machine of machines) {
     if ('stdout_head' in machine) delete machine.stdout_head;
     if ('blob_sha256' in machine) machine.blob_sha256 = null;
+    for (const refField of ['stdout_ref', 'stderr_ref']) {
+      if (!(refField in machine)) continue;
+      const cleaned = projectArtifactRef(machine[refField], refField, dropped);
+      if (cleaned === null) delete machine[refField];
+      else machine[refField] = cleaned;
+    }
   }
   if ('stdout_head' in out) delete out.stdout_head;
   if ('blob_sha256' in out) out.blob_sha256 = null;
+  for (const refField of ['stdout_ref', 'stderr_ref']) {
+    if (!(refField in out)) continue;
+    const cleaned = projectArtifactRef(out[refField], refField, dropped);
+    if (cleaned === null) delete out[refField];
+    else out[refField] = cleaned;
+  }
   return out;
 }
 

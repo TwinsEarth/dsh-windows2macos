@@ -12,7 +12,7 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { deviceFilePath } from '../../agent/identity.mjs';
 import { listPlans } from '../joint-dev/plan-store.mjs';
 import { request } from '../tools/shared.mjs';
@@ -126,11 +126,25 @@ export class TeamsService {
       (deps.webrtcPool !== null && typeof deps.webrtcPool === 'object'
         ? new TeamsDataPlane({
             pool: deps.webrtcPool,
-            stateDir: nonEmptyString(config.state_dir) ?? undefined,
+            // Even when the host hands us a live pool at mount time this plane must know where
+            // `<stateDir>/dataplane/sink.json` lives; otherwise it accepts bytes with no sink and
+            // every sender gets SINK_FAILED on an otherwise healthy transport.
+            stateDir: this.stateDir(),
             onAlert: deps.onDataPlaneAlert,
+            dataRetryDelayMs: config.data_retry_delay_ms,
+            dataMaxAttempts: config.data_max_attempts,
           })
         : null);
     this._lazyDataPlane = null;
+    this._boundPool = null;
+    this._poolUnsubscribe = null;
+    this.disposed = false;
+    // A receiver must be listening before anyone sends it bytes. A data plane created only when
+    // a Teams tool happens to run leaves the first inbound artifact unanswered, so bind to the
+    // shared pool as soon as the registry publishes it.
+    if (this.dataPlane === null && typeof deps.subscribeWebRtcPool === 'function') {
+      this._poolUnsubscribe = deps.subscribeWebRtcPool((state) => this._onPoolState(state));
+    }
     this.policy = normalizeTeamTransportPolicy(config);
   }
 
@@ -157,6 +171,19 @@ export class TeamsService {
       this._device = {};
     }
     return this._device;
+  }
+
+  /**
+   * The W2M state dir. An explicit config wins; otherwise it is the directory that holds
+   * `device.json` (`<DSH home>/xclient`), so joint plans and the data-plane sink are read from
+   * the same place the agent writes them even when this row has no `state_dir`.
+   *
+   * @returns {string}
+   */
+  stateDir() {
+    const configured = nonEmptyString(this.config.state_dir);
+    if (configured !== null) return configured;
+    return dirname(deviceFilePath({ env: this.env }));
   }
 
   /**
@@ -351,7 +378,7 @@ export class TeamsService {
       },
       joint: {
         ok: plans.ok,
-        state_dir: nonEmptyString(this.config.state_dir),
+        state_dir: this.stateDir(),
         total: plans.total,
         plans: plans.plans,
         latest_plan_sha256: plans.plans[0]?.plan_sha256 ?? null,
@@ -390,15 +417,62 @@ export class TeamsService {
    */
   _dataPlane() {
     if (this.dataPlane !== null) return this.dataPlane;
-    if (this._lazyDataPlane !== null || this.getPool === null) return this._lazyDataPlane;
+    if (this._lazyDataPlane !== null) return this._lazyDataPlane;
+    if (this.getPool === null) return null;
     const pool = this.getPool();
     if (pool === null || typeof pool !== 'object' || typeof pool.send !== 'function') return null;
+    this._bindPool(pool);
+    return this._lazyDataPlane;
+  }
+
+  /** Replace the listener when the shared pool is published, replaced, or cleared. */
+  _onPoolState(state) {
+    const pool = state?.pool ?? null;
+    if (pool === this._boundPool) return;
+    this._bindPool(pool);
+  }
+
+  _bindPool(pool) {
+    if (this._lazyDataPlane !== null) {
+      try {
+        this._lazyDataPlane.close();
+      } catch {
+        /* a stale listener must not block the new binding */
+      }
+      this._lazyDataPlane = null;
+    }
+    this._boundPool = pool;
+    if (pool === null || typeof pool !== 'object' || typeof pool.onMessage !== 'function') return;
     this._lazyDataPlane = new TeamsDataPlane({
       pool,
-      stateDir: nonEmptyString(this.config.state_dir) ?? undefined,
+      stateDir: this.stateDir(),
       onAlert: this.onDataPlaneAlert,
+      dataRetryDelayMs: this.config.data_retry_delay_ms,
+      dataMaxAttempts: this.config.data_max_attempts,
     });
-    return this._lazyDataPlane;
+  }
+
+  /** Detach from the shared pool. Called when the plugin row is disposed. */
+  dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    if (this._poolUnsubscribe !== null) {
+      try {
+        this._poolUnsubscribe();
+      } catch {
+        /* dispose must be idempotent */
+      }
+      this._poolUnsubscribe = null;
+    }
+    if (this._lazyDataPlane !== null) {
+      try {
+        this._lazyDataPlane.close();
+      } catch {
+        /* see above */
+      }
+      this._lazyDataPlane = null;
+    }
+    this._boundPool = null;
   }
 
   /**
@@ -421,8 +495,7 @@ export class TeamsService {
    * @returns {{ok: boolean, plans: object[], total: number}}
    */
   localPlans() {
-    const stateDir = nonEmptyString(this.config.state_dir);
-    if (stateDir === null) return { ok: false, plans: [], total: 0 };
+    const stateDir = this.stateDir();
     try {
       const listed = this.listPlansImpl({ stateDir, limit: 20 });
       if (listed?.ok !== true || !Array.isArray(listed.plans)) {

@@ -99,7 +99,11 @@ describe('a real sharing violation', { skip: process.platform === 'win32' ? fals
     const file = path.join(userDataDir, 'DevToolsActivePort');
     fs.writeFileSync(file, COMPLETE, 'utf8');
     // Windows PowerShell ships with every Windows, and .NET can ask for a handle that shares nothing.
-    const holder = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    // Resolve it through SystemRoot: a DSH process may run with a PATH that omits System32.
+    const powershell = process.platform === 'win32'
+      ? path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+      : 'powershell.exe';
+    const holder = spawn(powershell, ['-NoProfile', '-NonInteractive', '-Command',
       `$handle = [System.IO.File]::Open('${file.replace(/'/gu, "''")}', 'Open', 'ReadWrite', 'None'); `
       + 'Start-Sleep -Milliseconds 3000; $handle.Dispose()'], { stdio: 'ignore' });
     t.after(async () => {

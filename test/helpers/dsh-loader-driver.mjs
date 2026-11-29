@@ -348,6 +348,38 @@ try {
       routes,
       target: routes.includes('/api/w2m/target'),
       capability: routes.includes('/api/w2m/capability'),
+      defaultPreset: routes.includes('/api/w2m/default-preset'),
+    };
+  })();
+
+  stage('exercise the fleet default-preset route against the real settings service');
+  const defaultPreset = await (async () => {
+    const route = connection?.fetchRoutes instanceof Map
+      ? connection.fetchRoutes.get('/api/w2m/default-preset')
+      : undefined;
+    if (route === undefined || typeof route.fetch !== 'function') {
+      return { ok: false, code: 'ROUTE_MISSING' };
+    }
+    const call = async (method, body) => {
+      const init = { method, headers: { accept: 'application/json' } };
+      if (body !== undefined) {
+        init.headers['content-type'] = 'application/json';
+        init.body = JSON.stringify(body);
+      }
+      const response = await route.fetch(new Request('http://127.0.0.1/api/w2m/default-preset', init));
+      return { status: response.status, body: await response.json() };
+    };
+    const before = await call('GET');
+    if (before.body?.ok !== true) return { ok: false, code: 'GET_FAILED', before };
+    const set = await call('POST', { preset: 'ptc' });
+    const after = await call('GET');
+    const restored = await call('POST', { preset: null });
+    return {
+      ok: set.body?.ok === true && after.body?.selected_default === 'ptc' && restored.body?.ok === true,
+      before,
+      set,
+      after,
+      restored,
     };
   })();
 
@@ -364,6 +396,7 @@ try {
     clientPage,
     targetSelection,
     routeProbe,
+    defaultPreset,
     diagnostics,
   };
 

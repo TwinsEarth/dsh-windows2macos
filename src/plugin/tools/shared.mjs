@@ -50,6 +50,7 @@ import { readOperatorToken } from '../operator-token.mjs';
 import { schemaProblems, strayParameterProblems } from '../schema-spec.mjs';
 import { loadSharedConfig } from '../shared-config.mjs';
 import { DEFAULT_DAILY_TIMES, DEFAULT_TIME_ZONE } from '../schedule.mjs';
+import { normalizeShowMeConfig } from '../show-me.mjs';
 /**
  * Register the five W2M tools.
  *
@@ -684,6 +685,9 @@ export function readConfig(config = {}) {
       .filter((entry) => typeof entry === 'string')
       .map((entry) => entry.trim())
       .filter(Boolean),
+    // D1: default-on in production; the exact-HTTP-call test suite pins it off so a roster read
+    // does not rewrite every existing dispatch assertion.
+    autoTargetOnline: config.autoTargetOnline !== false,
     /**
      * v0.22.0: the authority level this machine dispatches AS, or null when nobody configured one.
      *
@@ -820,6 +824,10 @@ export function readConfig(config = {}) {
     // v3.5.8: the WebRTC data plane. Nested so the relay-only profile stays short; `buildable` is
     // the one bit `startLocalStack` uses, and `reason` is what status prints when it is false.
     webrtc: normalizeWebRtcConfig(config.webrtc),
+    // ShowMe is a presentation preference, not a data-plane feature: it never changes dispatch,
+    // transport or credentials. Normalised here so the tool, the UI projector and the tests all
+    // read the same defaults.
+    showMe: normalizeShowMeConfig(config.showMe),
   };
 }
 

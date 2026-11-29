@@ -159,14 +159,15 @@ function serviceConfig(overrides = {}) {
 }
 
 describe('dsh-teams wiring', () => {
-  it('declares the export, the lib seam, and the 37-tool package description', () => {
+  it('declares the export, the lib seam, and the 41-tool package description', () => {
+    assert.equal(pkg.version, '3.8.3');
     assert.equal(pkg.exports['./dsh-teams'], './lib/teams-plugin.js');
     assert.ok(existsSync(join(ROOT, 'lib/teams-plugin.js')));
     assert.ok(existsSync(join(ROOT, 'src/plugin/teams-plugin.mjs')));
-    assert.match(pkg.description, /37 tools/);
+    assert.match(pkg.description, /41 tools/);
     assert.equal(
       pkg.scripts['test:teams'],
-      'node --test --test-force-exit test/teams-data-plane.test.mjs test/teams-plugin.test.mjs test/teams-policy.test.mjs test/teams-presence.test.mjs test/teams-v2.test.mjs',
+      'node --test --test-force-exit test/teams-data-plane.test.mjs test/teams-plugin.test.mjs test/teams-policy.test.mjs test/teams-presence.test.mjs test/teams-v2.test.mjs test/teams-skill-registry.test.mjs test/teams-skills-tool.test.mjs test/team-approval-stage.test.mjs test/langgraph-adapter.test.mjs',
     );
     assert.ok(pkg.files.includes('lib'));
   });
@@ -183,7 +184,7 @@ describe('dsh-teams wiring', () => {
     assert.equal(row.includes('deviceToken'), false);
   });
 
-  it('mounts eight tools and performs no I/O at mount time', async () => {
+  it('mounts nine tools and performs no I/O at mount time', async () => {
     const { ctx, definitions, registered, effects } = fakeContext();
     let requests = 0;
     const dispose = await apply(
@@ -418,6 +419,10 @@ describe('dsh-teams wiring', () => {
     assert.equal('device_token' in described, false);
     assert.equal(described.row, 'dsh-teams');
     assert.deepEqual(described.tools, [...TOOL_NAMES]);
+    const lowered = normalizePluginConfig({ dataMaxAttempts: 7 });
+    assert.equal(lowered.data_max_attempts, 7);
+    assert.equal(describeConfig(lowered).data_max_attempts, 7);
+    assert.equal(normalizePluginConfig({ dataMaxAttempts: 99 }).data_max_attempts, 33);
   });
 
   it('returns a project id that cannot escape the URL path', () => {

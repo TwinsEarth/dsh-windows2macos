@@ -18,9 +18,26 @@ import {
   TEAM_DATA_CHANNEL,
   TEAM_DATA_MAX_ATTEMPTS,
 } from './teams/transport-policy.mjs';
-import { getSharedWebRtcPool } from './webrtc-pool-registry.mjs';
+import { getSharedWebRtcPool, subscribeSharedWebRtcPool } from './webrtc-pool-registry.mjs';
 import { loadDefineTool } from './tools/shared.mjs';
+import { createJsonOutput } from './show-me.mjs';
 import { createTeamsV2Service, TEAMS_V2_VERSION } from './teams/v2-service.mjs';
+import {
+  TEAM_ACTIONS,
+  findTeamsSkill,
+  loadTeamsSkillRegistry,
+  publicTeamsSkill,
+  routeTeamSkill,
+} from './teams/skill-registry.mjs';
+import { registerFrameworkAdapter } from './teams/frameworks.mjs';
+import { createLangGraphAdapter } from './teams/langgraph-adapter.mjs';
+
+/**
+ * Teams tool output defaults to the same ShowMe-aware JSON renderer as the main plugin. Results
+ * such as `w2m_team_status` carry `roster.members`, which ShowMe can turn into a fleet table
+ * without the caller asking for a visual. A caller-provided `output` still wins.
+ */
+const DEFAULT_RESULT_OUTPUT = createJsonOutput({ enabled: true });
 
 /** Plugin row id in `cordis.patch.yml`. */
 export const TEAMS_ROW_ID = 'dsh-teams';
@@ -28,8 +45,8 @@ export const TEAMS_ROW_ID = 'dsh-teams';
 /** Cordis plugin name. */
 export const name = 'w2m-dsh-teams';
 
-/** The Teams surface adds only reads; the five primitives remain in the main plugin. */
-export const inject = [];
+/** The Teams surface builds on the main plugin's primitives; it does not add a second dispatcher. */
+export const inject = ['tools'];
 
 /** Stable tool names; asserted against the main plugin so a duplicate fails the tests. */
 export const TOOL_NAMES = [
@@ -41,6 +58,7 @@ export const TOOL_NAMES = [
   'w2m_team_cost',
   'w2m_team_evolve',
   'w2m_team_frameworks',
+  'w2m_team_skills',
 ];
 
 /** The original three read/data tools, kept for callers that mount without a V2 service. */
@@ -89,6 +107,11 @@ export function normalizePluginConfig(config = {}) {
   const rawDelay = Number(raw.dataRetryDelayMs ?? raw.data_retry_delay_ms);
   const dataRetryDelayMs =
     Number.isFinite(rawDelay) && rawDelay >= 0 ? Math.min(5_000, Math.round(rawDelay)) : 1_000;
+  const rawAttempts = Number(raw.dataMaxAttempts ?? raw.data_max_attempts);
+  const dataMaxAttempts =
+    Number.isFinite(rawAttempts) && rawAttempts >= 1
+      ? Math.min(TEAM_DATA_MAX_ATTEMPTS, Math.round(rawAttempts))
+      : TEAM_DATA_MAX_ATTEMPTS;
   return {
     rabbit_url: rabbitUrl,
     state_dir: stateDir,
@@ -97,6 +120,7 @@ export function normalizePluginConfig(config = {}) {
     project_id_input: rawProject ?? null,
     stale_after_ms: staleAfterMs,
     data_retry_delay_ms: dataRetryDelayMs,
+    data_max_attempts: dataMaxAttempts,
     auto_start: raw.autoStart === true || raw.auto_start === true,
     tool_count: TOOL_NAMES.length,
   };
@@ -121,7 +145,7 @@ export function describeConfig(config = {}) {
     data_retry_delay_ms: config.data_retry_delay_ms,
     control_channel: TEAM_CONTROL_CHANNEL,
     data_channel: TEAM_DATA_CHANNEL,
-    data_max_attempts: TEAM_DATA_MAX_ATTEMPTS,
+    data_max_attempts: config.data_max_attempts ?? TEAM_DATA_MAX_ATTEMPTS,
     auto_start: config.auto_start === true,
     teams_v2_version: TEAMS_V2_VERSION,
     tools: [...TOOL_NAMES],
@@ -137,7 +161,7 @@ export function describeConfig(config = {}) {
  * @returns {object[]}
  */
 function buildV2Tools({ v2, defineTool, output }) {
-  const resultOutput = output ?? { type: 'json' };
+  const resultOutput = output ?? DEFAULT_RESULT_OUTPUT;
   const statusJson = (result) => json(result);
 
   return [
@@ -425,17 +449,17 @@ function buildV2Tools({ v2, defineTool, output }) {
  * @param {{service: TeamsService, defineTool: Function, output?: object, v2?: object}} args
  * @returns {object[]}
  */
-export function buildTools({ service, defineTool, output, v2 } = {}) {
+export function buildTools({ service, defineTool, output, v2, teamSkills } = {}) {
   if (service === null || typeof service !== 'object') throw new TypeError('TeamsService is required');
   if (typeof defineTool !== 'function') throw new TypeError('defineTool is required');
-  const resultOutput = output ?? { type: 'json' };
+  const resultOutput = output ?? DEFAULT_RESULT_OUTPUT;
 
   const legacy = [
     defineTool({
       name: 'w2m_team_status',
       description:
         'Report the Teams view: the two-plane transport policy (control over relay TCP, bulk data over ' +
-        'WebRTC with 33 attempts and an alert on exhaustion), the pairing/relay state, the machine ' +
+        'WebRTC with a configured attempt count (default 33, never above it) and an alert on exhaustion), the pairing/relay state, the machine ' +
         'roster with online/stale presence and user info, the shared project rooms this machine can ' +
         'read, local joint-plan summaries, and an index of the existing collaboration tools. Read-only; ' +
         'it never approves or dispatches.',
@@ -502,7 +526,7 @@ export function buildTools({ service, defineTool, output, v2 } = {}) {
       name: 'w2m_team_artifact',
       description:
         'Send one artifact to a paired machine over the Teams data plane: WebRTC DataChannel on the ' +
-        'shared pool, exactly 33 attempts, no relay fallback. On exhaustion it returns ' +
+        'shared pool, up to the configured attempt count (default 33, never above it), no relay fallback. On exhaustion it returns ' +
         'TEAM_DATA_P2P_EXHAUSTED with an alert. The receiver writes the verified bytes through its ' +
         'artifact sink. This moves bytes; it never approves or dispatches work.',
       parameters: {
@@ -555,9 +579,71 @@ export function buildTools({ service, defineTool, output, v2 } = {}) {
       presentCall: () => ({ card: 'generic', title: 'w2m team artifact', kind: 'write', rawInput: {} }),
     }),
   ];
+  const registry = teamSkills ?? loadTeamsSkillRegistry();
+  const skillTool = defineTool({
+    name: 'w2m_team_skills',
+    description:
+      'Read the Teams skill registry: which collaboration skills exist, whether the user or a fleet event ' +
+      'starts each one, which W2M tools each may read, and which skill owns an event or one of the six ' +
+      'team actions (assemble/dispatch/sync/review/reconcile/retro). action=read returns one SKILL.md body. ' +
+      'Read-only: it never dispatches, approves, scores or writes fleet state.',
+    parameters: {
+      action: {
+        type: 'string',
+        enum: ['list', 'read', 'route'],
+        description: 'list (default), read one skill body, or route an event/action to its owning skill',
+      },
+      name: {
+        type: 'string',
+        description: 'action=read: skill name from action=list, e.g. team-dispatch',
+      },
+      event: {
+        type: 'string',
+        description: 'action=route: fleet event such as w2m_reduce.divergent or task.reassigned',
+      },
+      team_action: {
+        type: 'string',
+        enum: [...TEAM_ACTIONS],
+        description: 'action=route: one umbrella action to map to its skill',
+      },
+    },
+    output: resultOutput,
+    async execute(args = {}) {
+      const action = typeof args.action === 'string' ? args.action : 'list';
+      if (action === 'list') {
+        return json({
+          ok: registry.problems.length === 0,
+          count: registry.skills.length,
+          upstream: registry.upstream,
+          license: registry.license,
+          skills: registry.skills.map(publicTeamsSkill),
+          events: { ...registry.events },
+          problems: [...registry.problems],
+        });
+      }
+      if (action === 'read') {
+        const skill = findTeamsSkill(registry, args.name);
+        if (skill === null) return json({ ok: false, code: 'TEAM_SKILL_NOT_FOUND', detail: { name: args.name ?? null } });
+        return json({ ok: true, skill: publicTeamsSkill(skill), body: skill.skill.body });
+      }
+      if (action === 'route') {
+        const routed = routeTeamSkill(registry, { event: args.event, action: args.team_action });
+        if (routed.ok !== true) return json(routed);
+        return json({
+          ok: true,
+          matched_by: routed.matched_by,
+          skill: publicTeamsSkill(routed.skill),
+          execution: 'not-performed',
+          note: 'This routes work to a skill body; the caller still has to satisfy that skill\'s gate with the named W2M tool.',
+        });
+      }
+      return json({ ok: false, code: 'TEAM_SKILL_ACTION_INVALID', detail: { action } });
+    },
+    presentCall: () => ({ card: 'generic', title: 'w2m team skills', kind: 'read', rawInput: {} }),
+  });
   return v2 === undefined || v2 === null
-    ? legacy
-    : [...legacy, ...buildV2Tools({ v2, defineTool, output: resultOutput })];
+    ? [...legacy, skillTool]
+    : [...legacy, ...buildV2Tools({ v2, defineTool, output: resultOutput }), skillTool];
 }
 
 /**
@@ -579,11 +665,27 @@ export async function apply(ctx, config = {}, deps = {}) {
       : new TeamsService(cfg, {
           ...deps,
           getWebRtcPool: deps.getWebRtcPool ?? getSharedWebRtcPool,
+          subscribeWebRtcPool: deps.subscribeWebRtcPool ?? subscribeSharedWebRtcPool,
         });
   const v2 = deps.v2 ?? createTeamsV2Service({ stateDir: cfg.state_dir });
+  const teamSkills = deps.teamSkills ?? loadTeamsSkillRegistry();
+  // The shipped LangGraph adapter is a deterministic StateGraph subset. Registering it flips the
+  // framework catalog to runnable; a graph step still needs a caller-supplied handler, which the
+  // adapter reports as LANGGRAPH_HANDLER_REQUIRED rather than silently degrading to builtin.
+  const langgraph = deps.langgraphAdapter === null
+    ? { ok: false, code: 'LANGGRAPH_ADAPTER_DISABLED' }
+    : registerFrameworkAdapter('langgraph', deps.langgraphAdapter ?? createLangGraphAdapter());
+  if (langgraph.ok !== true) {
+    ctx?.logger?.warn?.(`${name}: langgraph adapter not registered (${langgraph.code ?? 'unknown'})`);
+  }
+  if (teamSkills.problems.length > 0) {
+    ctx?.logger?.warn?.(`${name}: team skill registry has ${teamSkills.problems.length} problem(s): ${teamSkills.problems.join('; ')}`);
+  } else {
+    ctx?.logger?.info?.(`${name}: team skill registry loaded ${teamSkills.skills.length} skill(s)`);
+  }
   ctx?.logger?.info?.(
     `${name}: configured; relay=${safeTeamRelayUrl(cfg.rabbit_url) || 'device-or-env'} room=${cfg.project_id} ` +
-      `control=${TEAM_CONTROL_CHANNEL} data=${TEAM_DATA_CHANNEL} max_attempts=${TEAM_DATA_MAX_ATTEMPTS}`,
+      `control=${TEAM_CONTROL_CHANNEL} data=${TEAM_DATA_CHANNEL} max_attempts=${cfg.data_max_attempts}`,
   );
 
   let disposed = false;
@@ -606,17 +708,19 @@ export async function apply(ctx, config = {}, deps = {}) {
       ctx?.logger?.warn?.(`${name}: the host provided no tools service; the Teams tools are not registered`);
       return;
     }
-    for (const definition of buildTools({ service, defineTool, v2 })) {
+    for (const definition of buildTools({ service, defineTool, v2, teamSkills })) {
       child.tools.register(definition);
       registered.push(definition.name);
     }
     ctx?.logger?.info?.(`${name}: registered ${registered.length} tool(s)`);
   };
-  if (typeof ctx?.inject === 'function') ctx.inject(['tools'], install);
+  if (ctx?.tools) install(ctx);
+  else if (typeof ctx?.inject === 'function') ctx.inject(['tools'], install);
   else install(ctx);
 
   const dispose = () => {
     disposed = true;
+    if (typeof service.dispose === 'function') service.dispose();
   };
   for (const [key, value] of Object.entries({
     ok: true,
@@ -625,6 +729,8 @@ export async function apply(ctx, config = {}, deps = {}) {
     disposed: () => disposed,
     service,
     v2,
+    teamSkills,
+    frameworks: { langgraph: langgraph.ok === true },
     config: describeConfig(cfg),
   })) {
     dispose[key] = value;

@@ -10,11 +10,22 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { mergePlanPatchSeries } from './merge-plan.mjs';
 
 const defaultRunGit = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
 function assertBaseCommit(repoDir, baseCommit, runGit) {
-  try { runGit(['cat-file', '-e', `${baseCommit}^{commit}`], repoDir); return true; } catch { return false; }
+  try {
+    runGit(['cat-file', '-e', `${baseCommit}^{commit}`], repoDir);
+    return { ok: true };
+  } catch (error) {
+    // F-6 (3.7.6): a missing `git` is an environment fact, not a wrong base commit. Both used to
+    // collapse into MERGE_BASE_MISMATCH, which sent the operator looking at the wrong thing.
+    if (error?.code === 'ENOENT' || (error instanceof Error && error.message.includes('ENOENT'))) {
+      return { ok: false, code: 'MERGE_GIT_UNAVAILABLE', detail: { repo_dir: repoDir } };
+    }
+    return { ok: false, code: 'MERGE_BASE_MISMATCH', detail: { base_commit: baseCommit } };
+  }
 }
 
 /** @returns {{ok: true, worktree: string, integration_head: string, applied: object[]} | {ok: false, code: string, detail?: object}} */
@@ -22,7 +33,8 @@ export function mergePatches({ repoDir, baseCommit, patches, runGit = defaultRun
   if (typeof repoDir !== 'string' || repoDir === '') return { ok: false, code: 'MERGE_REPO_REQUIRED' };
   if (typeof baseCommit !== 'string' || !/^[0-9a-f]{7,40}$/.test(baseCommit)) return { ok: false, code: 'MERGE_BASE_INVALID' };
   if (!Array.isArray(patches) || patches.length === 0) return { ok: false, code: 'MERGE_PATCHES_REQUIRED' };
-  if (assertBaseCommit(repoDir, baseCommit, runGit) !== true) return { ok: false, code: 'MERGE_BASE_MISMATCH', detail: { base_commit: baseCommit } };
+  const base = assertBaseCommit(repoDir, baseCommit, runGit);
+  if (base.ok !== true) return { ok: false, code: base.code, detail: base.detail };
 
   const worktree = mkdtempSync(join(tmpdir(), 'w2m-merge-'));
   const cleanup = () => {
@@ -71,6 +83,24 @@ export function mergePatches({ repoDir, baseCommit, patches, runGit = defaultRun
     cleanup();
     return { ok: false, code: 'MERGE_APPLY_FAILED', detail: { message: error instanceof Error ? error.message : String(error) } };
   }
+}
+
+/**
+ * Apply a MergePlan v1 instead of a raw patch array.
+ *
+ * The plan is checked again here (hash, module order, every ref binding) so a manifest edited
+ * after approval cannot reach `git apply`. `resolvePatchRef` is the only place patch bytes enter;
+ * the plan itself is metadata. A resolver failure stops before any worktree is created.
+ */
+export function mergePatchesFromPlan({ repoDir, plan, resolvePatchRef, runGit = defaultRunGit }) {
+  const series = mergePlanPatchSeries(plan, { resolvePatchRef });
+  if (series.ok !== true) return series;
+  return mergePatches({
+    repoDir,
+    baseCommit: series.base_commit,
+    patches: series.patches,
+    runGit,
+  });
 }
 
 /** Compare-and-swap the target ref; force is impossible here because update-ref takes the old value. */

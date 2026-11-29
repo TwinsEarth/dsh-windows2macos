@@ -74,6 +74,31 @@ export function defaultRunner(command, args, input = '') {
   };
 }
 
+/**
+ * Resolve PowerShell without relying on PATH.
+ *
+ * A DSH process can run with a deliberately narrow PATH (the Windows agent does), and then
+ * `spawnSync('powershell.exe')` fails with ENOENT even though DPAPI is available. The absolute
+ * System32 path is stable on every supported Windows install; the bare name remains the fallback
+ * for a redirected SystemRoot on a non-standard image.
+ *
+ * @param {{platform?: string, env?: NodeJS.ProcessEnv}} [options]
+ * @returns {string}
+ */
+export function resolvePowershell(options = {}) {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  if (platform !== 'win32') return 'powershell.exe';
+  const root = env.SystemRoot || env.windir || 'C:\\Windows';
+  const candidate = path.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  try {
+    if (fs.existsSync(candidate)) return candidate;
+  } catch {
+    // Fall through to PATH resolution rather than turning an unreadable SystemRoot into a crash.
+  }
+  return 'powershell.exe';
+}
+
 /** Resolve the machine-key file under a DSH home. */
 export function machineKeyPath(dshHome) {
   return path.join(dshHome, ...MACHINE_KEY_REL);
@@ -98,7 +123,8 @@ export function detectMachineKeySupport(options = {}) {
       reason: platform === 'darwin' ? 'keychain-not-implemented' : 'platform-unsupported',
     };
   }
-  const probe = runner('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Add-Type -AssemblyName System.Security; "ok"']);
+  const powershell = resolvePowershell({ platform });
+  const probe = runner(powershell, ['-NoProfile', '-NonInteractive', '-Command', 'Add-Type -AssemblyName System.Security; "ok"']);
   if (!probe.ok) return { available: false, backend: 'unavailable', reason: 'dpapi-probe-failed' };
   const sample = Buffer.alloc(DEK_LENGTH, 7);
   const protectedProbe = protectSecret(sample, { platform, runner });
@@ -124,7 +150,8 @@ export function protectSecret(secret, options = {}) {
     return { ok: false, payload: null, reason: MACHINE_KEY_REASONS.PROTECT_FAILED, detail: 'secret must be a non-empty buffer' };
   }
   const runner = options.runner ?? defaultRunner;
-  const out = runner('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', PS_PROTECT], secret.toString('base64'));
+  const powershell = resolvePowershell({ platform });
+  const out = runner(powershell, ['-NoProfile', '-NonInteractive', '-Command', PS_PROTECT], secret.toString('base64'));
   if (out.ok !== true || out.stdout === '') {
     return { ok: false, payload: null, reason: MACHINE_KEY_REASONS.PROTECT_FAILED, detail: out.stderr || out.error };
   }
@@ -145,7 +172,8 @@ export function unprotectSecret(payload, options = {}) {
     return { ok: false, secret: null, reason: MACHINE_KEY_REASONS.CORRUPT, detail: 'empty payload' };
   }
   const runner = options.runner ?? defaultRunner;
-  const out = runner('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', PS_UNPROTECT], payload);
+  const powershell = resolvePowershell({ platform });
+  const out = runner(powershell, ['-NoProfile', '-NonInteractive', '-Command', PS_UNPROTECT], payload);
   if (out.ok !== true || out.stdout === '') {
     return { ok: false, secret: null, reason: MACHINE_KEY_REASONS.UNPROTECT_FAILED, detail: out.stderr || out.error };
   }
