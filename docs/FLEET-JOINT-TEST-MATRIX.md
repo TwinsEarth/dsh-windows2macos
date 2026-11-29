@@ -108,4 +108,7 @@
 | FJ-104 | `sync_state` 三机 P2P 重放 | 真实 `P2PWebRtcService` + `FleetJointP2PBus` + `publishRoundState` | `ok=true`，sent 三机、failed 0；三条 secure 通道各 7,897 bytes；三台 round `scoring→tallied` 且 `final_sha256` 一致 | PASS（独立进程） | 2026-11-30 晚补测 |
 | FJ-105 | 三机 1 MB P2P + 落盘 SHA | `TeamsDataPlane.sendArtifact()` → macmini / IM2A / HSD | 三机 `ok=true`、6 chunks、ACK ok；统一 SHA256 `732212c6…`；三份 sink 文件 SHA 一致 | PASS | `9ad39a05…json` / `eb047218…json` / `d0d98fac…json` |
 | FJ-106 | Teams 六技能注册表 | `skills/teams*` + `w2m_team_skills` | 六个 SKILL.md 可独立加载；`user_only` / `event_driven`、`fleet_aware`、`trigger_events` 生效；只读工具面 | PASS | `test/teams-skill-registry.test.mjs`、`test/teams-skills-tool.test.mjs` |
+| FJ-107 | PlanB finalize + 审批 + 派发 + 闭环 | `jr_618bdcf257ba1254da7ac951` | final plan `57cfc69f…`；审批 `4897d7a1…`（stage final）；task `01M8MGFZ7KB4M2B73BYXPQS6HD`；IM2A exit 0；round `closed` | PASS | initiator round JSON、plan、approval、relay task |
+| FJ-108 | 真实 DSH 会话参与 PlanB | IM2A `session-c74c338c…` + HSD 会话 | IM2A open+propose `pr_ccbbef15…`；HSD score 90（judge=true）；2 人 round 仅 1 票，`allow_partial` tally；task `01M8MGPVH3BG6MY9GYZE2TZKNZ`，round `closed` | PASS（D11 约束复证） | IM2A/HSD round JSON、transcript、task |
+| FJ-109 | IM2A pnpm 3.8.3 安装边界 | `pnpm add` in `C:\Users\Administrator\.dsh\profiles\desktop` | `EBADF symlink '.dsh/profiles/desktop' -> pnpm/store/v11/projects/…`；安装未完成，yaml 已回滚 | BLOCKED（本机故障） | 2026-11-30 深夜 |
 

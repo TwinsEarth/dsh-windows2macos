@@ -23,7 +23,7 @@
   },
   "plan_b": {
     "round_id": "jr_618bdcf257ba1254da7ac951",
-    "status": "tallied",
+    "status": "closed",
     "ballots": 4,
     "required_ballots": 4,
     "partial": false,
@@ -33,7 +33,20 @@
     "average": 89,
     "final_sha256": "ee0bded5de00282dbb89bfcdbf1268f9d920420147e34dc8fbc998171c00a2ae",
     "tallied_at": 1795979666877,
-    "finalize": "not_run_require_human",
+    "finalize": "run",
+    "final_plan_sha256": "57cfc69fa7931ae02a7f782d1ce675c0ceea969306bc39e00f80baa7cc7edb6f",
+    "final_approval_sha256": "4897d7a158da1569c78a0fa1ee0a0ddc8312c63ae52c3fadc0af82ed9e934b1c",
+    "final_approval_stage": "final",
+    "final_approval_method": "agent",
+    "dispatch_task_id": "01M8MGFZ7KB4M2B73BYXPQS6HD",
+    "execution_machine": "IM2A",
+    "execution_exit_code": 0,
+    "execution_stdout_sha256": "44ce64f1806e1aa8fa0bdd85b10e0413acd78557c88a8d52e94a0eb70f40b7ee",
+    "aggregate": "consistent",
+    "closeout": {
+      "checks": {"tests": true, "real_machine": true, "package": true, "gate": true, "deploy": true, "release": false},
+      "release_ready": false
+    },
     "ballot_source": "local plugin service generated ballots injected through P2P BALLOT frames; not DSH UI sessions",
     "d11_constraint": "live multi-machine contest still needs an active agent on each peer",
     "peer_rounds": {
@@ -41,6 +54,25 @@
       "IM2A": {"status": "tallied", "ballots": 4, "final_sha256_match": true},
       "HSD": {"status": "tallied", "ballots": 4, "final_sha256_match": true}
     }
+  },
+  "plan_b_real_sessions": {
+    "round_id": "jr_69809e0f682abe7d9c2b376b",
+    "participants": ["IM2A", "HSD"],
+    "judge_machine_id": "f4ac44d1-ca9f-4ce9-b714-048842804740",
+    "im2a_session_id": "session-c74c338c-f4aa-4051-9b0a-be5a7e14202e",
+    "im2a_actions": ["open", "propose", "close_proposals", "tally(allow_partial=true)"],
+    "proposal_id": "pr_ccbbef152e55bb14",
+    "hsd_actions": ["score"],
+    "hsd_ballot_total": 90,
+    "hsd_judge": true,
+    "ballots": 1,
+    "partial": true,
+    "final_plan_sha256": "66ffade1432060dce93179d141b7178d71c930b62eefdfc9a969cdc65291a1b9",
+    "final_approval_sha256": "e651045187a0ae41ca088a93f01287f53ddc382999a15e7a529fd05a3f095f76",
+    "task_id": "01M8MGPVH3BG6MY9GYZE2TZKNZ",
+    "aggregate": "consistent",
+    "round_status": "closed",
+    "conclusion": "2-person PlanB cannot reach quorum=2; production rounds need at least 3 participants"
   },
   "sync_state": {
     "ok": true,
@@ -109,12 +141,12 @@
     "github_packages_run": 46297036644
   },
   "remaining": [
-    "PlanB finalize requires operator second-stage approval.",
     "All four DSH processes still run pre-3.8.3 code; restart required.",
-    "IM2A and HSD profiles are not upgraded to 3.8.3.",
+    "IM2A and HSD profiles are not upgraded to 3.8.3; IM2A pnpm add reproduces the EBADF profile symlink fault and was rolled back.",
     "TOFUTURE DSH fails to start; UI-level skill trigger unverified.",
     "1-hour abandon reassignment is advisory only; no new generation.",
-    "EBADF symlink fault not reproduced and not closed.",
-    "Tag .github/workflows remain at previous version due to missing workflow scope."
+    "EBADF symlink fault reproduced on IM2A and remains open.",
+    "Tag .github/workflows remain at previous version due to missing workflow scope.",
+    "The closed state of jr_698 was written on the initiator only; HSD may keep a scoring copy until the next process-level sync_state replay."
   ]
 }

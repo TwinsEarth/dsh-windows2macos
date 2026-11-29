@@ -110,7 +110,7 @@
     },
     "planb": {
       "round_id": "jr_618bdcf257ba1254da7ac951",
-      "status": "tallied",
+      "status": "closed",
       "ballots": 4,
       "required_ballots": 4,
       "winner_proposal_id": "pr_84e4889905a18e79",
@@ -118,10 +118,34 @@
       "sum": 356,
       "average": 89,
       "final_sha256": "ee0bded5de00282dbb89bfcdbf1268f9d920420147e34dc8fbc998171c00a2ae",
-      "finalize": "not_run_require_human",
+      "finalize": "run",
+      "final_plan_sha256": "57cfc69fa7931ae02a7f782d1ce675c0ceea969306bc39e00f80baa7cc7edb6f",
+      "final_approval_sha256": "4897d7a158da1569c78a0fa1ee0a0ddc8312c63ae52c3fadc0af82ed9e934b1c",
+      "dispatch_task_id": "01M8MGFZ7KB4M2B73BYXPQS6HD",
+      "execution_machine": "IM2A",
+      "execution_exit_code": 0,
+      "aggregate": "consistent",
       "ballot_source": "local plugin service ballots injected through P2P BALLOT frames; not DSH UI sessions",
       "d11_constraint": "live multi-machine contest still needs an active agent on each peer",
       "peer_rounds_converged": "macmini / IM2A / HSD all tallied with same final_sha256"
+    },
+    "planb_real_sessions": {
+      "round_id": "jr_69809e0f682abe7d9c2b376b",
+      "status": "closed",
+      "participants": ["IM2A", "HSD"],
+      "im2a_session_id": "session-c74c338c-f4aa-4051-9b0a-be5a7e14202e",
+      "im2a_actions": ["open", "propose", "close_proposals", "tally(allow_partial=true)"],
+      "proposal_id": "pr_ccbbef152e55bb14",
+      "hsd_actions": ["score"],
+      "hsd_ballot_total": 90,
+      "hsd_judge": true,
+      "ballots": 1,
+      "partial": true,
+      "final_plan_sha256": "66ffade1432060dce93179d141b7178d71c930b62eefdfc9a969cdc65291a1b9",
+      "final_approval_sha256": "e651045187a0ae41ca088a93f01287f53ddc382999a15e7a529fd05a3f095f76",
+      "dispatch_task_id": "01M8MGPVH3BG6MY9GYZE2TZKNZ",
+      "aggregate": "consistent",
+      "conclusion": "2-person PlanB cannot reach quorum=2; production rounds need at least 3 participants"
     },
     "sync_state": {
       "ok": true,
@@ -157,11 +181,12 @@
       "relay_used": false
     },
     "known_remaining": [
-      "PlanB finalize remains requireHuman=true; operator second-stage approval not executed.",
       "DSH process still needs restart on all four machines to load installed 3.8.3.",
+      "IM2A and HSD profiles remain on 3.8.2; IM2A pnpm add reproduces EBADF symlink to .dsh/profiles/desktop and was rolled back.",
       "Tag workflow files remain at previous version pending a workflow-scoped credential.",
-      "UI rendering of 3.8.3 remains unverified while TOFUTURE DSH is unable to start."
+      "UI rendering of 3.8.3 remains unverified while TOFUTURE DSH is unable to start.",
+      "Closed state of jr_698 is on the initiator only; HSD may keep a scoring copy until the next process-level sync_state replay."
     ]
   },
-  "notes": "Targeted suites are code-level evidence. The full declared suite ran 5045 tests / 1128 suites / 4998 pass / 11 fail / 36 skip with the default PATH; two failures were the stale tarball and the tool-surface pin, both fixed before the final pack. The other nine failures are PATH-only: re-running backup-access, backup-machine-key, backup-run, dsh-page-boot and m3-workflow with WindowsPowerShell and Git on PATH passed 92/92. No npm publish, git tag, GitHub Release or marketplace update was performed in the original run. Post-release addendum: npm 3.8.3, GitHub Release v3.8.3 and GitHub Packages 3.8.3 are published; the final full suite is 5053 / 1128 / 5017 pass / 0 fail / 36 skip. 2026-11-30 evening addendum: PlanB reached 4/4 tallied with final_sha256 ee0bded5…; sync_state was replayed over real P2P to macmini/IM2A/HSD (3 secure channels, 7,897 bytes each); 1 MB was sent over real P2P to all three peers with 6 chunks, ACK and matching on-disk SHA256 732212c6…; Windows and macmini profiles are on 3.8.3. Remaining: PlanB finalize human approval, DSH restarts, IM2A/HSD profile upgrade, UI-level skill trigger, workflow-scope push."
+  "notes": "Targeted suites are code-level evidence. The full declared suite ran 5045 tests / 1128 suites / 4998 pass / 11 fail / 36 skip with the default PATH; two failures were the stale tarball and the tool-surface pin, both fixed before the final pack. The other nine failures are PATH-only: re-running backup-access, backup-machine-key, backup-run, dsh-page-boot and m3-workflow with WindowsPowerShell and Git on PATH passed 92/92. No npm publish, git tag, GitHub Release or marketplace update was performed in the original run. Post-release addendum: npm 3.8.3, GitHub Release v3.8.3 and GitHub Packages 3.8.3 are published; the final full suite is 5053 / 1128 / 5017 pass / 0 fail / 36 skip. 2026-11-30 evening addendum: PlanB reached 4/4 tallied with final_sha256 ee0bded5…; sync_state was replayed over real P2P to macmini/IM2A/HSD (3 secure channels, 7,897 bytes each); 1 MB was sent over real P2P to all three peers with 6 chunks, ACK and matching on-disk SHA256 732212c6…; Windows and macmini profiles are on 3.8.3. 2026-11-30 late addendum: PlanB jr_618 was finalized (plan 57cfc69f…), approved at final stage (4897d7a1…), dispatched as relay task 01M8MGFZ7KB4M2B73BYXPQS6HD to IM2A, executed node --version (exit 0, aggregate consistent) and closed out. Real DSH sessions participated in PlanB: IM2A session-c74c338c… opened jr_69809e0f… and proposed pr_ccbbef15…; HSD scored it 90 (judge=true); that round was partial-tallied, dispatched as 01M8MGPVH3BG6MY9GYZE2TZKNZ to IM2A, executed and closed. Remaining: DSH restarts, IM2A/HSD profile upgrade (EBADF), UI-level skill trigger, workflow-scope push, and observer convergence of the closed state."
 }

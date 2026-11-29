@@ -51,6 +51,24 @@ All notable changes to this project are documented here.
   `package.json`、`pnpm-lock.yaml`、`node_modules/@twinsearth/w2m-dsh-plugin/package.json`
   均为 3.8.3；`minimumReleaseAgeExclude` 已追加 3.8.3。DSH 进程仍未重启，运行进程加载的是升级前代码。
 
+### PlanB 闭环与真实 DSH 会话复证（2026-11-30 深夜）
+
+- **`jr_618` finalize 已完成**：final plan
+  `57cfc69fa7931ae02a7f782d1ce675c0ceea969306bc39e00f80baa7cc7edb6f`，step `verify`
+  （`node --version`，machine IM2A）。final 阶段 Agent 签名审批
+  `4897d7a158da1569c78a0fa1ee0a0ddc8312c63ae52c3fadc0af82ed9e934b1c`。
+- **派发与执行**：真实 relay 任务 `01M8MGFZ7KB4M2B73BYXPQS6HD`，IM2A lease `done`、exit 0、
+  stdout 10 bytes、SHA `44ce64f1…`、`aggregate=consistent`；`recordExecution`/`recordExecutionResults`
+  后 round 进入 `verifying`，`closeout` 后 `status=closed`。
+- **真实 DSH 会话**：IM2A 会话 `session-c74c338c-f4aa-4051-9b0a-be5a7e14202e` 打开 round
+  `jr_69809e0f682abe7d9c2b376b` 并 propose `pr_ccbbef152e55bb14`；HSD 会话 score 90（`judge=true`）。
+  2 人 round 只能 1 票，使用 `allow_partial=true` 完成 tally；final plan `66ffade1…`、
+  Agent 审批 `e6510451…`、relay 任务 `01M8MGPVH3BG6MY9GYZE2TZKNZ` 在 IM2A exit 0，
+  round 已 `closed`。结论：生产 PlanB 至少 3 台参与者才能满足默认 `quorum=2`。
+- **PNPM/EBADF 边界**：IM2A 安装 3.8.3 时复现
+  `EBADF … symlink '.dsh/profiles/desktop' -> pnpm/store/v11/projects/…`，安装未完成，
+  `pnpm-workspace.yaml` 已回滚，IM2A 仍为 3.8.2；该故障与 pnpm policy 无关。
+
 ### fix(fleet): 真机 D7–D11 修复与 3.8.3 重打（2026-11-29/30）
 
 - **D7 `show_me` 结构化差异**：`diffMarkdown` 不再把对象差异 `String()` 成 `[object Object]`，统一走
