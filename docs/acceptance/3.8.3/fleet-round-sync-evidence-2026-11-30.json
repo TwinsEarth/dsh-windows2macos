@@ -1,0 +1,72 @@
+{
+  "schema": "w2m.fleet.round-sync-evidence.v1",
+  "version": "3.8.3",
+  "recorded_at": "2026-11-30T06:35:14+08:00",
+  "round_id": "jr_79ad6a4b857377f47f5e35de",
+  "plan_sha256": "543610afb3a028c77e0b6340e81688a2acc7d5f15a03737600018c2ea7a21924",
+  "initiator": {
+    "machine_id": "1d1c0cd2-0268-456d-8ef1-be7116713e8b",
+    "name": "IM2A",
+    "session_id": "session-c74c338c-f4aa-4051-9b0a-be5a7e14202e",
+    "session_title": "联合舰队"
+  },
+  "peer": {
+    "machine_id": "f4ac44d1-ca9f-4ce9-b714-048842804740",
+    "name": "HSD",
+    "session_id": "session-12ba6e67-b2b0-43d4-8f65-fde2a2aefa5e",
+    "session_title": "联合舰队"
+  },
+  "steps": [
+    {
+      "step": "p2p_webrtc_start",
+      "machine": "IM2A",
+      "at": 1795991589664,
+      "result": {
+        "ok": true,
+        "role": "host",
+        "room": "w2m-pair-79841c41b1ea253122992fa3"
+      }
+    },
+    {
+      "step": "w2m_joint_round.sync_state",
+      "machine": "IM2A",
+      "at": 1795991714060,
+      "result": {
+        "ok": true,
+        "round_id": "jr_79ad6a4b857377f47f5e35de",
+        "sent": ["f4ac44d1-ca9f-4ce9-b714-048842804740"],
+        "failed": []
+      }
+    },
+    {
+      "step": "round.state_synced",
+      "machine": "HSD",
+      "at": 1795991714118,
+      "audit_seq": 67,
+      "result": {
+        "status": "closed",
+        "plan_sha256": "543610afb3a028c77e0b6340e81688a2acc7d5f15a03737600018c2ea7a21924",
+        "proposals": 2,
+        "ballots": 2
+      }
+    }
+  ],
+  "assertions": {
+    "hsd_round_status": "closed",
+    "hsd_round_file_mtime": "2026-11-30T06:35:14+08:00",
+    "closeout_recorded_at_equal": 1795987760174,
+    "plan_sha256_equal": true,
+    "sessions_created_this_round": 0,
+    "dedicated_session_reused": true
+  },
+  "code_fix": {
+    "commit": "9d7742f",
+    "subject": "fix(fleet-joint): push round snapshot on verifying and closeout",
+    "files": [
+      "src/plugin/fleet-joint/service.mjs",
+      "test/fleet-joint-service.test.mjs"
+    ],
+    "regression": "fleet-joint 124/124 pass"
+  },
+  "release_executed": false
+}
