@@ -1042,12 +1042,14 @@ export const ACCEPTED_SKIPS = [
     key: 'dpapi-transport-is-windows-only',
     suite: /.*/,
     match: /^DPAPI is Windows-only$/,
-    maxCount: 7,
+    maxCount: 8,
     platforms: ['linux', 'darwin'],
     why:
-      'seven assertions drive the real DPAPI transport (two in backup-machine-key, one in backup-access, four ' +
-      'subplugin route cases); DPAPI exists only on Windows. The file-lifecycle paths run everywhere with an ' +
-      'injected runner, and the real transport runs on Windows in the compatibility job',
+      'eight assertions drive the real DPAPI transport (three in backup-machine-key, one in backup-access, four ' +
+      'in backup-run); DPAPI exists only on Windows. The file-lifecycle paths run everywhere with an ' +
+      'injected runner, and the real transport runs on Windows in the compatibility job. The count was 7 ' +
+      'while a failing backup-subplugin-e2e suite short-circuited the skip tally; with that suite fixed the ' +
+      'three existing backup-machine-key skips are all visible.',
   },
   {
     key: 'drive-letters-are-windows-only',
