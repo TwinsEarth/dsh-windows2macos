@@ -176,9 +176,11 @@ function realPathDeepest(target) {
     try {
       info = fs.lstatSync(current);
     } catch (error) {
-      // ENOENT is the not-yet-created tail this helper exists to handle. Any other failure (EACCES,
-      // ELOOP) is not proof that the path is absent, so the caller must refuse rather than guess.
-      if (error?.code !== 'ENOENT') return null;
+      // ENOENT is the not-yet-created tail this helper exists to handle. ENOTDIR means an earlier
+      // component is a regular file: the child cannot exist, and the write below must fail as a write
+      // error (BACKUP_WRITE_FAILED) rather than be misread as an unsafe path. Any other failure
+      // (EACCES, ELOOP) is not proof that the path is absent, so the caller must refuse rather than guess.
+      if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') return null;
     }
     if (info !== null) {
       try {
@@ -1024,7 +1026,10 @@ export function restoreZipBackup(input) {
     try {
       targetInfo = fs.lstatSync(target);
     } catch (error) {
-      if (error?.code !== 'ENOENT') {
+      // ENOTDIR means a parent component is a regular file. The target cannot exist, so plan it as a
+      // create and let apply report BACKUP_WRITE_FAILED with rollback, rather than skipping it as
+      // "blocked" and returning a successful restore that silently omitted the file.
+      if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') {
         entry.blocked = true;
         entry.reason = `unreadable target (${error?.code ?? 'unknown'})`;
       }

@@ -26,6 +26,9 @@ All notable changes to this project are documented here.
   用 `pool.ready` 表示可用、`pool.mounted` 表示 pool 已挂载；修复路由仍以 `mounted` 判断是否需要重建。
 - **性能字段**：每个 peer 的 `connect_ms`、`join_ms`、`handshake_ms` 进入诊断快照，便于在四机矩阵中
   固化阈值，而不是只看 `rtt_ms`。
+- **跨平台还原修复**：POSIX 上当父路径是普通文件时 `lstat` 返回 `ENOTDIR`，旧代码把它当成
+  “unreadable target” 并在 apply 阶段静默跳过，导致带失败文件的 restore 仍返回成功。现在 `ENOTDIR`
+  与 `ENOENT` 同样按“目标不存在”规划，apply 会如实报 `BACKUP_WRITE_FAILED` 并回滚已写文件。
 
 ### 没有改变
 
