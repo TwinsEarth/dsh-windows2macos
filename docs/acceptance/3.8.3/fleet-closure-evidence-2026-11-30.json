@@ -1,6 +1,22 @@
 {
   "schema": "w2m-fleet-closure-evidence/v1",
   "version": "3.8.3",
+  "case": "FLEET-CLOSURE-383",
+  "kind": "positive",
+  "requirement": "v3.8.3 fleet closure: PlanA/PlanB and real-session quorum, package/build gates, and explicit remaining blockers",
+  "machines": ["ToFuture", "macmini", "IM2A", "HSD"],
+  "executed_at": "2026-11-30T05:35:00+08:00",
+  "executor": "agent",
+  "task_id": "01M8M22H5R3J2JA6C6RZPQVY5V",
+  "result": {
+    "outcome": "partial",
+    "assertions": {
+      "plan_a_all_exit_zero": true,
+      "plan_b_status": "closed",
+      "release_executed": true,
+      "remaining_items_recorded": true
+    }
+  },
   "recorded_at": "2026-11-30T04:10:00+08:00",
   "updated_at": "2026-11-30T05:35:00+08:00",
   "git": {

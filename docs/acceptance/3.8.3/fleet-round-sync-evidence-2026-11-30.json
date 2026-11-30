@@ -1,6 +1,21 @@
 {
   "schema": "w2m.fleet.round-sync-evidence.v1",
   "version": "3.8.3",
+  "case": "FLEET-ROUND-SYNC-383",
+  "kind": "positive",
+  "requirement": "close out the jr_79ad PlanB round on HSD with a real session and verify the synced round status and plan hash",
+  "machines": ["IM2A", "HSD"],
+  "executed_at": "2026-11-30T06:35:14+08:00",
+  "executor": "agent",
+  "task_id": "jr_79ad6a4b857377f47f5e35de",
+  "result": {
+    "outcome": "ok",
+    "assertions": {
+      "hsd_round_status": "closed",
+      "plan_sha256_equal": true,
+      "dedicated_session_reused": true
+    }
+  },
   "recorded_at": "2026-11-30T06:35:14+08:00",
   "round_id": "jr_79ad6a4b857377f47f5e35de",
   "plan_sha256": "543610afb3a028c77e0b6340e81688a2acc7d5f15a03737600018c2ea7a21924",

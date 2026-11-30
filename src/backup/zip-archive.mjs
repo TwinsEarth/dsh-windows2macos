@@ -31,8 +31,8 @@ import path from 'node:path';
 import { writeFileAtomic } from './atomic.mjs';
 import { sha256Hex } from './manifest.mjs';
 import { scanSessions } from './scan.mjs';
-import { attachRootSessions, canonicalPath, decodeStoredSession, sessionWorkspaceSlug, storedSessionIds, writeSessionSet } from './session-zip.mjs';
-import { readZip, writeZip } from './zip.mjs';
+import { attachRootSessions, canonicalPath, decodeStoredSession, isSafeSessionId, rollbackSessionWrites, sessionWorkspaceSlug, storedSessionIds, writeSessionSet } from './session-zip.mjs';
+import { readZip, writeZipFile, ZIP_CODES, ZipError } from './zip.mjs';
 
 /** The archive's own manifest format, so a foreign ZIP is refused by name rather than misread. */
 export const ZIP_ARCHIVE_FORMAT = 'w2m-dsh-backup/archive';
@@ -55,10 +55,24 @@ export const ZIP_ARCHIVE_CODES = Object.freeze({
   ARCHIVE_MISSING: 'BACKUP_ARCHIVE_MISSING',
   ARCHIVE_UNREADABLE: 'BACKUP_ARCHIVE_UNREADABLE',
   ARCHIVE_VERIFY_FAILED: 'BACKUP_ARCHIVE_VERIFY_FAILED',
+  ARCHIVE_TOO_LARGE: 'BACKUP_ARCHIVE_TOO_LARGE',
+  SOURCE_CHANGED: 'BACKUP_SOURCE_CHANGED',
   SESSION_UNREADABLE: 'BACKUP_SESSION_UNREADABLE',
   SESSION_ID_CONFLICT: 'BACKUP_SESSION_ID_CONFLICT',
+  SESSION_ID_INVALID: 'BACKUP_SESSION_ID_INVALID',
   CONFIRM_REQUIRED: 'BACKUP_RESTORE_CONFIRM_REQUIRED',
+  RESTORE_PATH_UNSAFE: 'BACKUP_RESTORE_PATH_UNSAFE',
+  RESTORE_ROLLBACK_FAILED: 'BACKUP_RESTORE_ROLLBACK_FAILED',
 });
+
+/**
+ * Default ceiling for one archive's *uncompressed* payload.
+ *
+ * The container is not Zip64, so 4 GiB is a hard boundary; 2 GiB leaves room for the manifest, README and
+ * ZIP headers while still allowing a project far larger than the per-file cap. A caller may raise it up to
+ * just under 4 GiB, but never past what the non-Zip64 writer can represent.
+ */
+export const DEFAULT_MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024;
 
 /** The token `backup_restore` in apply mode must carry (the same spelling the host routes use). */
 export const RESTORE_CONFIRM_TOKEN = 'restore';
@@ -85,6 +99,25 @@ export function archiveStamp(date = new Date()) {
   );
 }
 
+/** The name pattern this engine writes. Retention only ever deletes a file that matches it. */
+const ARCHIVE_FILE_RE = /^backup-\d{8}-\d{6}(?:-[A-Za-z0-9._-]{1,48})?(?:-\d+)?\.zip$/;
+
+/** Whether a filename is one this engine produced (used by retention and by list). */
+export function isArchiveFileName(name) {
+  return ARCHIVE_FILE_RE.test(String(name));
+}
+
+/** The first archive path for this stamp/label that does not already exist. */
+function nextArchivePath(root, now, label) {
+  const suffix = sanitizeLabel(label);
+  const stem = `backup-${archiveStamp(now)}${suffix === '' ? '' : `-${suffix}`}`;
+  let candidate = path.join(root, `${stem}.zip`);
+  for (let ordinal = 2; fs.existsSync(candidate); ordinal += 1) {
+    candidate = path.join(root, `${stem}-${ordinal}.zip`);
+  }
+  return candidate;
+}
+
 /** A label reduced to a filename-safe suffix (empty when nothing survives). */
 export function sanitizeLabel(label) {
   return String(label ?? '')
@@ -107,10 +140,74 @@ function toPosix(value) {
  * @returns {string|null} null when the joined path would leave `root`
  */
 export function safeArchiveTarget(root, rel) {
-  const base = path.resolve(root);
-  const target = path.resolve(base, rel);
-  if (target !== base && !target.startsWith(base + path.sep)) return null;
-  return target;
+  let base;
+  let target;
+  let relative;
+  try {
+    base = path.resolve(root);
+    target = path.resolve(base, rel);
+    relative = path.relative(base, target);
+  } catch {
+    // A NUL byte or a non-string relative path makes path.resolve throw. A caller gets the same
+    // refusal as a lexical escape instead of an exception escaping the restore planner.
+    return null;
+  }
+  if (relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))) return target;
+  return null;
+}
+
+/**
+ * Resolve a path through the filesystem, including the not-yet-created tail.
+ *
+ * `fs.realpathSync` needs every component to exist; a restore target often does not exist yet at plan time.
+ * Walking up to the deepest existing prefix and re-attaching the remaining lexical segments gives the path
+ * the write would actually have after the parent directories are created.
+ */
+function realPathDeepest(target) {
+  let current;
+  try {
+    current = path.resolve(target);
+  } catch {
+    return null;
+  }
+  const tail = [];
+  for (;;) {
+    let info = null;
+    try {
+      info = fs.lstatSync(current);
+    } catch (error) {
+      // ENOENT is the not-yet-created tail this helper exists to handle. Any other failure (EACCES,
+      // ELOOP) is not proof that the path is absent, so the caller must refuse rather than guess.
+      if (error?.code !== 'ENOENT') return null;
+    }
+    if (info !== null) {
+      try {
+        return path.join(fs.realpathSync.native(current), ...tail);
+      } catch {
+        // lstat saw an entry but realpath cannot resolve it: a dangling symlink (or an unreadable
+        // prefix). Returning null makes the containment check refuse the write.
+        return null;
+      }
+    }
+    const parent = path.dirname(current);
+    if (parent === current) return null;
+    tail.unshift(path.basename(current));
+    current = parent;
+  }
+}
+
+/**
+ * Whether `target` is under `root` after resolving symlinks/junctions on both sides.
+ *
+ * `safeArchiveTarget` is a lexical check: it stops `../` but not a directory inside the target that is a
+ * junction to somewhere else. A restore must not follow such a junction out of the tree it was told to write.
+ */
+export function realPathWithin(root, target) {
+  const realRoot = realPathDeepest(root);
+  const realTarget = realPathDeepest(target);
+  if (realRoot === null || realTarget === null) return false;
+  const relative = path.relative(realRoot, realTarget);
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
 }
 
 /**
@@ -239,6 +336,11 @@ export function createZipBackup(input) {
   if (includeProject && !fs.existsSync(projectRoot)) {
     return { ok: false, reason_code: ZIP_ARCHIVE_CODES.PROJECT_MISSING, detail: `project root does not exist: ${projectRoot}` };
   }
+  const configuredTotal = Number(config.maxTotalBytes);
+  const maxTotalBytes =
+    Number.isFinite(configuredTotal) && configuredTotal > 0
+      ? Math.min(Math.trunc(configuredTotal), 0xffffffff)
+      : DEFAULT_MAX_TOTAL_BYTES;
 
   const manifest = {
     format: ZIP_ARCHIVE_FORMAT,
@@ -252,6 +354,7 @@ export function createZipBackup(input) {
     workspace: path.resolve(config.workspace),
     profile_dir: path.resolve(config.profileDir),
     include: { project: includeProject, sessions: includeSessions, profile: includeProfile },
+    limits: { max_file_bytes: config.maxFileBytes ?? null, max_total_bytes: maxTotalBytes },
     counts: { project: 0, sessions: 0, profile: 0, skipped: 0, bytes: 0 },
     files: [],
     skipped: [],
@@ -264,18 +367,34 @@ export function createZipBackup(input) {
     if (backupSegment !== null) exclude.push(backupSegment);
     const walk = walkProjectFiles(projectRoot, { excludeDirs: exclude, maxFileBytes: config.maxFileBytes });
     for (const file of walk.files) {
-      const data = fs.readFileSync(file.abs);
+      if (manifest.counts.bytes + file.size > maxTotalBytes) {
+        return {
+          ok: false,
+          reason_code: ZIP_ARCHIVE_CODES.ARCHIVE_TOO_LARGE,
+          detail: `the selected project exceeds ${maxTotalBytes} uncompressed bytes at project/${file.rel}; raise maxTotalBytes (non-Zip64 ceiling) or narrow the project`,
+          bytes: manifest.counts.bytes,
+          limit: maxTotalBytes,
+        };
+      }
+      let data;
+      try {
+        data = fs.readFileSync(file.abs);
+      } catch (error) {
+        manifest.skipped.push({ path: `${PROJECT_PREFIX}${file.rel}`, source: 'project', reason: `unreadable: ${error?.code ?? 'unknown'}` });
+        continue;
+      }
+      const digest = sha256Hex(data);
       manifest.files.push({
         rel: `${PROJECT_PREFIX}${file.rel}`,
         kind: 'project',
         size: data.length,
         mtime_ms: file.mtime_ms,
-        sha256: sha256Hex(data),
+        sha256: digest,
       });
-      payload.push({ name: `${PROJECT_PREFIX}${file.rel}`, data });
+      payload.push({ name: `${PROJECT_PREFIX}${file.rel}`, file: file.abs, sha256: digest });
+      manifest.counts.project += 1;
       manifest.counts.bytes += data.length;
     }
-    manifest.counts.project = walk.files.length;
     manifest.skipped.push(...walk.skipped);
   }
 
@@ -296,10 +415,23 @@ export function createZipBackup(input) {
       }
       let data;
       try {
-        const info = fs.statSync(row.file);
+        const info = fs.lstatSync(row.file);
+        if (info.isSymbolicLink()) {
+          manifest.skipped.push({ path: row.rel, source: 'session', reason: 'symlink' });
+          continue;
+        }
         if (info.size > config.maxFileBytes) {
           manifest.skipped.push({ path: row.rel, source: 'session', reason: `larger than ${config.maxFileBytes} bytes` });
           continue;
+        }
+        if (manifest.counts.bytes + info.size > maxTotalBytes) {
+          return {
+            ok: false,
+            reason_code: ZIP_ARCHIVE_CODES.ARCHIVE_TOO_LARGE,
+            detail: `the selected sessions exceed ${maxTotalBytes} uncompressed bytes at ${row.rel}; raise maxTotalBytes (non-Zip64 ceiling) or select fewer sessions`,
+            bytes: manifest.counts.bytes,
+            limit: maxTotalBytes,
+          };
         }
         data = fs.readFileSync(row.file);
       } catch (error) {
@@ -307,17 +439,18 @@ export function createZipBackup(input) {
         continue;
       }
       const rel = `${SESSION_PREFIX}${row.workspace}/${row.session_id}/${path.basename(row.file)}`;
+      const digest = sha256Hex(data);
       manifest.files.push({
         rel,
         kind: 'session',
         size: data.length,
         mtime_ms: row.mtime_ms,
-        sha256: sha256Hex(data),
+        sha256: digest,
         session_id: row.session_id,
         workspace: row.workspace,
         parent_session: null,
       });
-      payload.push({ name: rel, data });
+      payload.push({ name: rel, file: row.file, sha256: digest });
       manifest.counts.sessions += 1;
       manifest.counts.bytes += data.length;
     }
@@ -327,14 +460,46 @@ export function createZipBackup(input) {
     for (const name of PROFILE_FILES) {
       const file = path.join(manifest.profile_dir, name);
       if (!fs.existsSync(file)) continue;
-      const info = fs.statSync(file);
+      let info;
+      try {
+        // `statSync` would follow a symlink and silently archive a file outside the profile; lstat keeps the
+        // backup to the bytes the profile actually contains.
+        info = fs.lstatSync(file);
+      } catch (error) {
+        manifest.skipped.push({ path: `${PROFILE_PREFIX}${name}`, source: 'profile', reason: `unreadable: ${error?.code ?? 'unknown'}` });
+        continue;
+      }
+      if (info.isSymbolicLink()) {
+        manifest.skipped.push({ path: `${PROFILE_PREFIX}${name}`, source: 'profile', reason: 'symlink' });
+        continue;
+      }
+      if (!info.isFile()) {
+        manifest.skipped.push({ path: `${PROFILE_PREFIX}${name}`, source: 'profile', reason: 'not a regular file' });
+        continue;
+      }
       if (info.size > config.maxFileBytes) {
         manifest.skipped.push({ path: `${PROFILE_PREFIX}${name}`, source: 'profile', reason: `larger than ${config.maxFileBytes} bytes` });
         continue;
       }
-      const data = fs.readFileSync(file);
-      manifest.files.push({ rel: `${PROFILE_PREFIX}${name}`, kind: 'profile', size: data.length, sha256: sha256Hex(data) });
-      payload.push({ name: `${PROFILE_PREFIX}${name}`, data });
+      if (manifest.counts.bytes + info.size > maxTotalBytes) {
+        return {
+          ok: false,
+          reason_code: ZIP_ARCHIVE_CODES.ARCHIVE_TOO_LARGE,
+          detail: `the selected profile files exceed ${maxTotalBytes} uncompressed bytes at profile/${name}`,
+          bytes: manifest.counts.bytes,
+          limit: maxTotalBytes,
+        };
+      }
+      let data;
+      try {
+        data = fs.readFileSync(file);
+      } catch (error) {
+        manifest.skipped.push({ path: `${PROFILE_PREFIX}${name}`, source: 'profile', reason: `unreadable: ${error?.code ?? 'unknown'}` });
+        continue;
+      }
+      const digest = sha256Hex(data);
+      manifest.files.push({ rel: `${PROFILE_PREFIX}${name}`, kind: 'profile', size: data.length, sha256: digest });
+      payload.push({ name: `${PROFILE_PREFIX}${name}`, data, sha256: digest });
       manifest.counts.profile += 1;
       manifest.counts.bytes += data.length;
     }
@@ -350,8 +515,8 @@ export function createZipBackup(input) {
     };
   }
 
-  const suffix = sanitizeLabel(input.label);
-  const archive = path.join(path.resolve(config.backupRoot), `backup-${archiveStamp(now)}${suffix === '' ? '' : `-${suffix}`}.zip`);
+  const root = path.resolve(config.backupRoot);
+  const archive = nextArchivePath(root, now, input.label);
   // `dryRun` is the same planning pass the panel's archive tab asks for: the scan, the manifest and the
   // planned path are all real, and the only thing skipped is the write (and the prune that follows it).
   // It is an option on this function rather than a second planner so the two cannot disagree about what
@@ -368,33 +533,54 @@ export function createZipBackup(input) {
       skipped: manifest.counts.skipped,
       skipped_entries: manifest.skipped,
       bytes: manifest.counts.bytes,
+      max_total_bytes: maxTotalBytes,
       workspace: manifest.workspace,
       project_root: manifest.project_root,
       project_root_source: manifest.project_root_source,
     };
   }
-  let buffer;
+  let written;
   try {
-    buffer = writeZip([
-      { name: 'manifest.json', data: `${JSON.stringify(manifest, null, 2)}\n` },
-      { name: 'README.txt', data: archiveReadme(manifest) },
-      ...payload,
-    ]);
-    writeFileAtomic(archive, buffer);
+    written = writeZipFile(
+      archive,
+      [
+        { name: 'manifest.json', data: `${JSON.stringify(manifest, null, 2)}\n` },
+        { name: 'README.txt', data: archiveReadme(manifest) },
+        ...payload,
+      ],
+      { maxTotalBytes },
+    );
   } catch (error) {
-    return { ok: false, reason_code: ZIP_ARCHIVE_CODES.WRITE_FAILED, detail: error?.detail ?? String(error instanceof Error ? error.message : error) };
+    const oversized = error instanceof ZipError && (error.code === ZIP_CODES.TOO_LARGE || error.code === ZIP_CODES.ZIP64);
+    const changed = error instanceof ZipError && error.code === ZIP_CODES.CHANGED;
+    return {
+      ok: false,
+      reason_code: oversized
+        ? ZIP_ARCHIVE_CODES.ARCHIVE_TOO_LARGE
+        : changed
+          ? ZIP_ARCHIVE_CODES.SOURCE_CHANGED
+          : ZIP_ARCHIVE_CODES.WRITE_FAILED,
+      detail: error?.detail ?? String(error instanceof Error ? error.message : error),
+      bytes: manifest.counts.bytes,
+      limit: maxTotalBytes,
+    };
   }
 
-  const pruned = pruneArchives(config.backupRoot, config.keepBackups);
   const warnings = [];
+  let pruned = [];
+  try {
+    pruned = pruneArchives(config.backupRoot, config.keepBackups, archive);
+  } catch (error) {
+    warnings.push(`retention skipped after the archive was written: ${error instanceof Error ? error.message : String(error)}`);
+  }
   if (manifest.project_root_source === 'cwd') {
     warnings.push('projectRoot came from the Host working directory; set projectRoot in the row config or pass projectRoot explicitly');
   }
   return {
     ok: true,
     archive,
-    size: buffer.length,
-    sha256: sha256Hex(buffer),
+    size: written.size,
+    sha256: written.sha256,
     files: manifest.counts.project,
     sessions: manifest.counts.sessions,
     profile_files: manifest.counts.profile,
@@ -411,24 +597,41 @@ export function createZipBackup(input) {
 /**
  * Keep only the newest `keep` archives; `0` (or anything non-positive) keeps everything.
  *
+ * `protect` is the archive this create just wrote. File mtimes can tie at one-second resolution, so without
+ * it a prune could sort the new archive behind an older one and delete the backup that just succeeded.
+ *
  * @param {string} backupRoot
  * @param {number} keep
+ * @param {string|null} [protect]
  * @returns {string[]} the archives removed
  */
-export function pruneArchives(backupRoot, keep) {
+export function pruneArchives(backupRoot, keep, protect = null) {
   if (!(Number.isSafeInteger(keep) && keep > 0)) return [];
   const root = path.resolve(backupRoot);
   if (!fs.existsSync(root)) return [];
   const archives = fs
     .readdirSync(root)
-    .filter((name) => name.endsWith('.zip'))
-    .map((name) => path.join(root, name))
-    .sort((left, right) => fs.statSync(right).mtimeMs - fs.statSync(left).mtimeMs);
+    .filter((name) => isArchiveFileName(name))
+    .map((name) => {
+      const file = path.join(root, name);
+      try {
+        const info = fs.lstatSync(file);
+        return info.isFile() && !info.isSymbolicLink() ? { file, mtime_ms: info.mtimeMs } : null;
+      } catch {
+        return null;
+      }
+    })
+    .filter((entry) => entry !== null)
+    .sort((left, right) => right.mtime_ms - left.mtime_ms || left.file.localeCompare(right.file));
+  const protectedPath = protect === null ? null : path.resolve(protect);
+  const keepPaths = new Set(archives.slice(0, keep).map((entry) => path.resolve(entry.file)));
+  if (protectedPath !== null) keepPaths.add(protectedPath);
   const removed = [];
-  for (const file of archives.slice(keep)) {
+  for (const entry of archives) {
+    if (keepPaths.has(path.resolve(entry.file))) continue;
     try {
-      fs.rmSync(file, { force: true });
-      removed.push(file);
+      fs.rmSync(entry.file, { force: true });
+      removed.push(entry.file);
     } catch {
       /* best effort: one undeletable archive must not fail the backup that succeeded */
     }
@@ -442,33 +645,48 @@ export function pruneArchives(backupRoot, keep) {
  * An archive that cannot be read is still listed, with an `error` field: hiding it would make the archive
  * count disagree with what is on disk.
  *
- * @param {{backupRoot: string, limit?: number}} input
- * @returns {{ok: true, backup_root: string, archives: Array<object>}}
+ * @param {{backupRoot: string, limit?: number, offset?: number}} input
+ * @returns {{ok: true, backup_root: string, total: number, offset: number, limit: number, truncated: boolean,
+ *   archives: Array<object>}}
  */
 export function listZipBackups(input) {
   const root = path.resolve(input.backupRoot);
   const limit = Number.isFinite(input.limit) ? Math.max(1, Math.min(500, Math.trunc(input.limit))) : 50;
-  if (!fs.existsSync(root)) return { ok: true, backup_root: root, archives: [] };
-  const archives = fs
+  const offset = Number.isFinite(input.offset) ? Math.max(0, Math.trunc(input.offset)) : 0;
+  if (!fs.existsSync(root)) {
+    return { ok: true, backup_root: root, total: 0, offset, limit, truncated: false, archives: [] };
+  }
+  const all = fs
     .readdirSync(root)
-    .filter((name) => name.endsWith('.zip'))
-    .map((name) => path.join(root, name))
-    .sort((left, right) => fs.statSync(right).mtimeMs - fs.statSync(left).mtimeMs)
-    .slice(0, limit)
-    .map((file) => {
-      const stat = fs.statSync(file);
+    .filter((name) => isArchiveFileName(name))
+    .map((name) => {
+      const file = path.join(root, name);
+      try {
+        const info = fs.lstatSync(file);
+        return info.isFile() && !info.isSymbolicLink() ? { file, size: info.size, mtime_ms: info.mtimeMs } : null;
+      } catch {
+        return null;
+      }
+    })
+    .filter((entry) => entry !== null)
+    .sort((left, right) => right.mtime_ms - left.mtime_ms || left.file.localeCompare(right.file));
+  const archives = all
+    .slice(offset, offset + limit)
+    .map((entry) => {
       let manifest = null;
       let error = null;
       try {
-        manifest = readZipArchive(file).manifest;
+        const read = readZipArchive(entry.file);
+        if (read.ok === true) manifest = read.manifest;
+        else error = read.detail ?? read.reason_code ?? 'unreadable archive';
       } catch (problem) {
         error = problem instanceof Error ? problem.message : String(problem);
       }
       return {
-        archive: file,
-        name: path.basename(file),
-        size: stat.size,
-        mtime: new Date(stat.mtimeMs).toISOString(),
+        archive: entry.file,
+        name: path.basename(entry.file),
+        size: entry.size,
+        mtime: new Date(entry.mtime_ms).toISOString(),
         created_at: manifest?.created_at ?? null,
         label: manifest?.label ?? null,
         project_root: manifest?.project_root ?? null,
@@ -479,7 +697,56 @@ export function listZipBackups(input) {
         error,
       };
     });
-  return { ok: true, backup_root: root, archives };
+  return {
+    ok: true,
+    backup_root: root,
+    total: all.length,
+    offset,
+    limit,
+    truncated: offset + archives.length < all.length,
+    archives,
+  };
+}
+
+/**
+ * Validate the manifest's file table before any entry is treated as a destination.
+ *
+ * A manifest is archive-controlled input. The restore path already refuses traversal and symlink escapes,
+ * but a `rel` that does not carry the prefix for its `kind` (for example `kind: "project"` with
+ * `rel: "profile/package.json"`) would silently make the caller slice the wrong path. This check keeps the
+ * two in lockstep and rejects duplicate destinations, missing digests and empty path segments up front.
+ *
+ * @param {object} manifest
+ * @returns {string|null} a refusal detail, or null when the table is structurally valid
+ */
+function manifestFilesProblem(manifest) {
+  const allowed = new Map([
+    ['project', PROJECT_PREFIX],
+    ['session', SESSION_PREFIX],
+    ['profile', PROFILE_PREFIX],
+  ]);
+  if (!Array.isArray(manifest.files)) return 'manifest.files is not an array';
+  const seen = new Set();
+  for (const file of manifest.files) {
+    if (file === null || typeof file !== 'object') return 'manifest.files contains a non-object entry';
+    const prefix = allowed.get(file.kind);
+    if (prefix === undefined) return `manifest entry has an unknown kind: ${JSON.stringify(file.kind)}`;
+    if (typeof file.rel !== 'string' || !file.rel.startsWith(prefix) || file.rel.length <= prefix.length) {
+      return `manifest entry ${JSON.stringify(file.rel)} does not start with ${prefix}`;
+    }
+    if (file.rel.includes('\0')) return `manifest entry ${JSON.stringify(file.rel)} contains a NUL byte`;
+    const segments = file.rel.slice(prefix.length).split('/');
+    if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) {
+      return `manifest entry ${file.rel} contains an empty or traversal segment`;
+    }
+    if (seen.has(file.rel)) return `manifest lists the same entry twice: ${file.rel}`;
+    seen.add(file.rel);
+    if (!Number.isSafeInteger(file.size) || file.size < 0) return `manifest entry ${file.rel} has an invalid size`;
+    if (typeof file.sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(file.sha256)) {
+      return `manifest entry ${file.rel} has an invalid sha256`;
+    }
+  }
+  return null;
 }
 
 /**
@@ -492,7 +759,16 @@ export function listZipBackups(input) {
 export function readZipArchive(archive) {
   const file = path.resolve(archive);
   if (!fs.existsSync(file)) return { ok: false, reason_code: ZIP_ARCHIVE_CODES.ARCHIVE_MISSING, detail: `archive not found: ${file}` };
-  const buffer = fs.readFileSync(file);
+  let buffer;
+  try {
+    buffer = fs.readFileSync(file);
+  } catch (error) {
+    return {
+      ok: false,
+      reason_code: ZIP_ARCHIVE_CODES.ARCHIVE_UNREADABLE,
+      detail: `archive could not be read: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
   let zip;
   try {
     zip = readZip(buffer);
@@ -502,6 +778,10 @@ export function readZipArchive(archive) {
   const manifestEntry = zip.entries.find((entry) => entry.name === 'manifest.json');
   if (manifestEntry === undefined) {
     return { ok: false, reason_code: ZIP_ARCHIVE_CODES.ARCHIVE_UNREADABLE, detail: 'the archive has no manifest.json' };
+  }
+  const names = zip.entries.map((entry) => entry.name);
+  if (new Set(names).size !== names.length) {
+    return { ok: false, reason_code: ZIP_ARCHIVE_CODES.ARCHIVE_UNREADABLE, detail: 'the archive contains duplicate entry names' };
   }
   let manifest;
   try {
@@ -516,6 +796,27 @@ export function readZipArchive(archive) {
       detail: `unsupported archive: format=${JSON.stringify(manifest?.format)} tool=${JSON.stringify(manifest?.tool)}`,
     };
   }
+  if (manifest.version !== ZIP_ARCHIVE_VERSION) {
+    return {
+      ok: false,
+      reason_code: ZIP_ARCHIVE_CODES.ARCHIVE_UNREADABLE,
+      detail: `unsupported archive version ${JSON.stringify(manifest.version)}; this reader supports ${ZIP_ARCHIVE_VERSION}`,
+    };
+  }
+  const filesProblem = manifestFilesProblem(manifest);
+  if (filesProblem !== null) {
+    return { ok: false, reason_code: ZIP_ARCHIVE_CODES.ARCHIVE_UNREADABLE, detail: filesProblem };
+  }
+  for (const key of ['project_root', 'workspace', 'profile_dir']) {
+    const value = manifest[key];
+    if (value !== undefined && value !== null && (typeof value !== 'string' || value.includes('\0'))) {
+      return {
+        ok: false,
+        reason_code: ZIP_ARCHIVE_CODES.ARCHIVE_UNREADABLE,
+        detail: `manifest.${key} is not a valid path`,
+      };
+    }
+  }
   return {
     ok: true,
     archive: file,
@@ -528,14 +829,15 @@ export function readZipArchive(archive) {
 }
 
 /**
- * Recompute every recorded digest from the archive's own bytes.
+ * Recompute every recorded digest from an archive already read into memory.
  *
- * @param {{archive: string}} input
- * @returns {object} `{ok, archive, sha256, created_at, checked, missing, mismatched, extras, totals}`
+ * `restore` needs the entries anyway; verifying them through a second `readZipArchive` doubled both the read
+ * and the inflation of a large archive. One read, one verification.
+ *
+ * @param {object} read a successful `readZipArchive` value
+ * @returns {object}
  */
-export function verifyZipBackup(input) {
-  const read = readZipArchive(input.archive);
-  if (read.ok !== true) return { ok: false, ...read };
+function verifyLoadedArchive(read) {
   const { manifest, entries } = read;
   const missing = [];
   const mismatched = [];
@@ -575,6 +877,57 @@ export function verifyZipBackup(input) {
 }
 
 /**
+ * Recompute every recorded digest from the archive's own bytes.
+ *
+ * @param {{archive: string}} input
+ * @returns {object} `{ok, archive, sha256, created_at, checked, missing, mismatched, extras, totals}`
+ */
+export function verifyZipBackup(input) {
+  const read = readZipArchive(input.archive);
+  if (read.ok !== true) return { ok: false, ...read };
+  return verifyLoadedArchive(read);
+}
+
+/**
+ * Undo the project/profile files an apply wrote before a later step failed.
+ *
+ * Created files are removed; overwritten files are copied back from the pre-restore directory made before
+ * the first write. Best effort by design: every failure is listed, and the caller reports `rollback.ok:false`
+ * rather than claiming the tree is clean.
+ *
+ * @param {{created: string[], overwritten: Array<{target: string, scope: string, rel: string}>, preRestoreDir: string|null}} input
+ * @returns {{ok: boolean, removed: number, restored: number, failures: Array<{path: string, reason: string}>}}
+ */
+function rollbackFileWrites(input) {
+  const failures = [];
+  let removed = 0;
+  let restored = 0;
+  for (const target of [...(input.created ?? [])].reverse()) {
+    try {
+      fs.rmSync(target, { force: true });
+      removed += 1;
+    } catch (error) {
+      failures.push({ path: target, reason: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  for (const entry of input.overwritten ?? []) {
+    if (input.preRestoreDir === null) {
+      failures.push({ path: entry.target, reason: 'no pre-restore directory' });
+      continue;
+    }
+    const backup = path.join(input.preRestoreDir, entry.scope, entry.rel);
+    try {
+      if (!fs.existsSync(backup)) throw new Error(`missing pre-restore copy: ${backup}`);
+      writeFileAtomic(entry.target, fs.readFileSync(backup));
+      restored += 1;
+    } catch (error) {
+      failures.push({ path: entry.target, reason: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return { ok: failures.length === 0, removed, restored, failures };
+}
+
+/**
  * Plan or apply a restore from one archive.
  *
  * `plan` writes nothing. `apply` must carry `confirm: "restore"` and makes a **pre-restore copy** of every file it
@@ -598,7 +951,7 @@ export function restoreZipBackup(input) {
   const config = input.config;
   const read = readZipArchive(input.archive);
   if (read.ok !== true) return { ok: false, mode, ...read };
-  const verification = input.skipVerify === true ? null : verifyZipBackup({ archive: input.archive });
+  const verification = input.skipVerify === true ? null : verifyLoadedArchive(read);
   if (verification !== null && verification.ok !== true) {
     return { ok: false, mode, reason_code: ZIP_ARCHIVE_CODES.ARCHIVE_VERIFY_FAILED, detail: 'the archive does not verify; refusing to restore it', verification };
   }
@@ -615,6 +968,23 @@ export function restoreZipBackup(input) {
   }
   const { manifest, entries } = read;
   const projectTarget = path.resolve(input.targetProject ?? manifest.project_root ?? config.projectRoot);
+  if (fs.existsSync(projectTarget)) {
+    let targetInfo;
+    try {
+      targetInfo = fs.statSync(projectTarget);
+    } catch (error) {
+      return {
+        ok: false,
+        mode,
+        reason_code: ZIP_ARCHIVE_CODES.WRITE_FAILED,
+        detail: `cannot inspect the project target: ${error instanceof Error ? error.message : String(error)}`,
+        verification,
+      };
+    }
+    if (!targetInfo.isDirectory()) {
+      return { ok: false, mode, reason_code: ZIP_ARCHIVE_CODES.WRITE_FAILED, detail: `the project target is not a directory: ${projectTarget}`, verification };
+    }
+  }
   const includeSessions = input.includeSessions !== false;
   const includeProfile = input.includeProfile === true;
   const overwrite = input.overwrite === true;
@@ -626,8 +996,8 @@ export function restoreZipBackup(input) {
     mode,
     created_at: manifest.created_at ?? null,
     project_target: projectTarget,
-    project: { create: 0, same: 0, conflicts: [] },
-    sessions: { planned: 0, roots: 0, existing_ids: [], replace_existing: false },
+    project: { create: 0, same: 0, conflicts: [], unreadable: [], blocked: 0 },
+    sessions: { included: includeSessions, planned: 0, roots: 0, existing_ids: [], replace_existing: false },
     profile: { files: 0, conflicts: [] },
     // Filled below: what `apply` would copy to `<DSH_HOME>/.w2m-restore-backups/` before touching the target.
     pre_restore: { dir: null, files: [] },
@@ -641,12 +1011,53 @@ export function restoreZipBackup(input) {
     if (target === null) {
       return { ok: false, mode, reason_code: ZIP_ARCHIVE_CODES.ARCHIVE_UNREADABLE, detail: `refusing to write outside the target: ${file.rel}` };
     }
-    const entry = { file, rel, target, exists: false, same: false };
-    if (!fs.existsSync(target)) plan.project.create += 1;
-    else {
+    if (!realPathWithin(projectTarget, target)) {
+      return {
+        ok: false,
+        mode,
+        reason_code: ZIP_ARCHIVE_CODES.RESTORE_PATH_UNSAFE,
+        detail: `refusing to follow a symlink/junction out of the target: ${rel}`,
+      };
+    }
+    const entry = { file, rel, target, exists: false, same: false, blocked: false, reason: null };
+    let targetInfo = null;
+    try {
+      targetInfo = fs.lstatSync(target);
+    } catch (error) {
+      if (error?.code !== 'ENOENT') {
+        entry.blocked = true;
+        entry.reason = `unreadable target (${error?.code ?? 'unknown'})`;
+      }
+    }
+    if (targetInfo === null) {
+      if (entry.blocked) {
+        plan.project.blocked += 1;
+        plan.project.conflicts.push(rel);
+        plan.project.unreadable.push({ rel, reason: entry.reason });
+      } else {
+        plan.project.create += 1;
+      }
+    } else {
       entry.exists = true;
-      entry.same = sha256Hex(fs.readFileSync(target)) === file.sha256;
-      if (entry.same) plan.project.same += 1;
+      if (targetInfo.isSymbolicLink() || !targetInfo.isFile()) {
+        // lstat, not stat: a symlink to a file (including a dangling one) is not a regular target.
+        // Restoring through it would either replace the link or follow it outside the tree.
+        entry.blocked = true;
+        entry.reason = targetInfo.isSymbolicLink() ? 'target is a symlink' : 'target is not a regular file';
+      }
+      if (!entry.blocked) {
+        try {
+          entry.same = sha256Hex(fs.readFileSync(target)) === file.sha256;
+        } catch (error) {
+          entry.blocked = true;
+          entry.reason = `unreadable target (${error?.code ?? 'unknown'})`;
+        }
+      }
+      if (entry.blocked) {
+        plan.project.blocked += 1;
+        plan.project.conflicts.push(rel);
+        plan.project.unreadable.push({ rel, reason: entry.reason });
+      } else if (entry.same) plan.project.same += 1;
       else if (overwrite) plan.project.create += 1;
       else plan.project.conflicts.push(rel);
     }
@@ -661,8 +1072,47 @@ export function restoreZipBackup(input) {
       if (data === undefined) {
         return { ok: false, mode, reason_code: ZIP_ARCHIVE_CODES.ARCHIVE_UNREADABLE, detail: `${file.rel} is missing from the archive` };
       }
-      const target = path.join(config.profileDir, file.rel.slice(PROFILE_PREFIX.length));
-      profileTargets.push({ file, target, data, exists: fs.existsSync(target) });
+      const rel = file.rel.slice(PROFILE_PREFIX.length);
+      const target = safeArchiveTarget(config.profileDir, rel);
+      if (target === null) {
+        return { ok: false, mode, reason_code: ZIP_ARCHIVE_CODES.RESTORE_PATH_UNSAFE, detail: `refusing to write outside the profile: ${file.rel}` };
+      }
+      if (!realPathWithin(config.profileDir, target)) {
+        return {
+          ok: false,
+          mode,
+          reason_code: ZIP_ARCHIVE_CODES.RESTORE_PATH_UNSAFE,
+          detail: `refusing to follow a symlink/junction out of the profile: ${rel}`,
+        };
+      }
+      let exists = false;
+      let targetInfo = null;
+      try {
+        targetInfo = fs.lstatSync(target);
+      } catch (error) {
+        if (error?.code !== 'ENOENT') {
+          return {
+            ok: false,
+            mode,
+            reason_code: ZIP_ARCHIVE_CODES.WRITE_FAILED,
+            detail: `cannot inspect the profile target ${target}: ${error instanceof Error ? error.message : String(error)}`,
+          };
+        }
+      }
+      if (targetInfo !== null) {
+        // lstat sees a dangling symlink as an entry, unlike existsSync. Refuse it instead of letting
+        // writeFileAtomic follow the link to a target outside the profile.
+        if (targetInfo.isSymbolicLink() || !targetInfo.isFile()) {
+          return {
+            ok: false,
+            mode,
+            reason_code: ZIP_ARCHIVE_CODES.WRITE_FAILED,
+            detail: `refusing to replace a non-file profile target: ${target}`,
+          };
+        }
+        exists = true;
+      }
+      profileTargets.push({ file, target, data, exists, rel });
       plan.profile.files += 1;
     }
   }
@@ -671,30 +1121,47 @@ export function restoreZipBackup(input) {
   // not going to be touched, so it is not in the list.
   const preRestoreCandidates = [];
   for (const entry of projectFiles) {
-    if (entry.exists && !entry.same && overwrite) preRestoreCandidates.push({ scope: 'project', rel: entry.rel, source: entry.target });
+    if (entry.exists && !entry.blocked && !entry.same && overwrite) {
+      preRestoreCandidates.push({ scope: 'project', rel: entry.rel, source: entry.target });
+    }
   }
   for (const entry of profileTargets) {
-    if (entry.exists) preRestoreCandidates.push({ scope: 'profile', rel: entry.file.rel.slice(PROFILE_PREFIX.length), source: entry.target });
+    if (entry.exists) preRestoreCandidates.push({ scope: 'profile', rel: entry.rel, source: entry.target });
   }
   plan.pre_restore.files = preRestoreCandidates.map((entry) => `${entry.scope}/${entry.rel}`);
 
   const sessionRecords = [];
-  const existing = storedSessionIds(config.dshHome);
-  for (const file of manifest.files ?? []) {
-    if (file.kind !== 'session') continue;
-    const data = entries.get(file.rel);
-    if (data === undefined) {
-      return { ok: false, mode, reason_code: ZIP_ARCHIVE_CODES.ARCHIVE_UNREADABLE, detail: `${file.rel} is missing from the archive` };
+  if (includeSessions) {
+    const existing = storedSessionIds(config.dshHome);
+    for (const file of manifest.files ?? []) {
+      if (file.kind !== 'session') continue;
+      const data = entries.get(file.rel);
+      if (data === undefined) {
+        return { ok: false, mode, reason_code: ZIP_ARCHIVE_CODES.ARCHIVE_UNREADABLE, detail: `${file.rel} is missing from the archive` };
+      }
+      const decoded = decodeStoredSession(data);
+      if (decoded.ok !== true) {
+        return { ok: false, mode, reason_code: ZIP_ARCHIVE_CODES.SESSION_UNREADABLE, detail: `${file.rel}: ${decoded.detail}` };
+      }
+      const headerId = typeof decoded.header.id === 'string' ? decoded.header.id : file.session_id;
+      if (keepSessionIds && !isSafeSessionId(headerId)) {
+        return {
+          ok: false,
+          mode,
+          reason_code: ZIP_ARCHIVE_CODES.SESSION_ID_INVALID,
+          detail: `keepSessionIds cannot use ${JSON.stringify(headerId)} as a directory name`,
+        };
+      }
+      sessionRecords.push({ header: decoded.header, events: decoded.events, rel: file.rel, headerId });
+      plan.sessions.planned += 1;
+      if (decoded.header.parentSession === undefined || decoded.header.parentSession === null) plan.sessions.roots += 1;
+      if (keepSessionIds && existing.has(headerId)) plan.sessions.existing_ids.push(headerId);
     }
-    const decoded = decodeStoredSession(data);
-    if (decoded.ok !== true) {
-      return { ok: false, mode, reason_code: ZIP_ARCHIVE_CODES.SESSION_UNREADABLE, detail: `${file.rel}: ${decoded.detail}` };
-    }
-    const headerId = typeof decoded.header.id === 'string' ? decoded.header.id : file.session_id;
-    sessionRecords.push({ header: decoded.header, events: decoded.events, rel: file.rel, headerId });
-    plan.sessions.planned += 1;
-    if (decoded.header.parentSession === undefined || decoded.header.parentSession === null) plan.sessions.roots += 1;
-    if (keepSessionIds && existing.has(headerId)) plan.sessions.existing_ids.push(headerId);
+  } else {
+    // A project-only restore must not fail because an unrelated archived session is corrupt, and it must not
+    // scan the home for id collisions it will never use.
+    plan.sessions.planned = (manifest.files ?? []).filter((file) => file.kind === 'session').length;
+    plan.sessions.decode_skipped = true;
   }
   if (keepSessionIds && plan.sessions.existing_ids.length > 0) {
     if (!forceRunning) {
@@ -738,19 +1205,60 @@ export function restoreZipBackup(input) {
 
   let restoredFiles = 0;
   let skippedConflicts = 0;
-  for (const { file, target, exists, same } of projectFiles) {
-    if (exists && same) continue;
-    if (exists && !overwrite) {
+  const createdTargets = [];
+  const overwrittenTargets = [];
+  const rollbackFiles = () =>
+    rollbackFileWrites({ created: createdTargets, overwritten: overwrittenTargets, preRestoreDir });
+  const failFiles = (reason_code, detail) => {
+    const rollback = rollbackFiles();
+    return {
+      ok: false,
+      mode,
+      reason_code: rollback.ok ? reason_code : ZIP_ARCHIVE_CODES.RESTORE_ROLLBACK_FAILED,
+      cause_reason_code: rollback.ok ? undefined : reason_code,
+      detail: rollback.ok ? detail : `${detail}; rollback incomplete (${rollback.failures.length} path(s))`,
+      plan,
+      verification,
+      rolled_back: rollback.ok,
+      rollback,
+    };
+  };
+
+  // Profile first: it is the smallest set, so a failure there happens before any project file is touched.
+  let profileFiles = 0;
+  for (const entry of profileTargets) {
+    try {
+      writeFileAtomic(entry.target, entry.data);
+      profileFiles += 1;
+      if (entry.exists) overwrittenTargets.push({ target: entry.target, scope: 'profile', rel: entry.rel });
+      else createdTargets.push(entry.target);
+    } catch (error) {
+      return failFiles(ZIP_ARCHIVE_CODES.WRITE_FAILED, error?.detail ?? String(error instanceof Error ? error.message : error));
+    }
+  }
+
+  for (const entry of projectFiles) {
+    if (entry.blocked) continue;
+    if (entry.exists && entry.same) continue;
+    if (entry.exists && !overwrite) {
       skippedConflicts += 1;
       continue;
     }
-    const data = entries.get(file.rel);
-    if (data === undefined) continue;
+    // A file created between plan and apply was not in the pre-restore list; refusing is safer than
+    // overwriting bytes this apply never saw.
+    if (!entry.exists && fs.existsSync(entry.target)) {
+      skippedConflicts += 1;
+      continue;
+    }
+    const data = entries.get(entry.file.rel);
+    if (data === undefined) return failFiles(ZIP_ARCHIVE_CODES.ARCHIVE_UNREADABLE, `${entry.file.rel} is missing from the archive`);
     try {
-      writeFileAtomic(target, data);
+      writeFileAtomic(entry.target, data);
       restoredFiles += 1;
+      if (entry.exists) overwrittenTargets.push({ target: entry.target, scope: 'project', rel: entry.rel });
+      else createdTargets.push(entry.target);
     } catch (error) {
-      return { ok: false, mode, reason_code: ZIP_ARCHIVE_CODES.WRITE_FAILED, detail: error?.detail ?? String(error instanceof Error ? error.message : error) };
+      return failFiles(ZIP_ARCHIVE_CODES.WRITE_FAILED, error?.detail ?? String(error instanceof Error ? error.message : error));
     }
   }
 
@@ -763,19 +1271,58 @@ export function restoreZipBackup(input) {
       replaceExisting: forceRunning,
       now: input.now,
     });
-    if (written.ok !== true) return { ok: false, mode, reason_code: written.reason_code, detail: written.detail, plan, verification };
-    const attach = attachRootSessions({ dshHome: config.dshHome, workspacePath: projectTarget, written: written.written });
-    sessionRestore = { written: written.written, replaced: written.replaced, attach };
-  }
-
-  let profileFiles = 0;
-  for (const entry of profileTargets) {
-    try {
-      writeFileAtomic(entry.target, entry.data);
-      profileFiles += 1;
-    } catch (error) {
-      return { ok: false, mode, reason_code: ZIP_ARCHIVE_CODES.WRITE_FAILED, detail: error?.detail ?? String(error instanceof Error ? error.message : error) };
+    if (written.ok !== true) {
+      const sessionRollback = rollbackSessionWrites({
+        dshHome: config.dshHome,
+        written: written.written,
+        replaced: written.replaced,
+      });
+      const fileRollback = rollbackFiles();
+      const rollback = { sessions: sessionRollback, files: fileRollback, ok: sessionRollback.ok && fileRollback.ok };
+      return {
+        ok: false,
+        mode,
+        reason_code: rollback.ok ? written.reason_code : ZIP_ARCHIVE_CODES.RESTORE_ROLLBACK_FAILED,
+        cause_reason_code: rollback.ok ? undefined : written.reason_code,
+        detail: rollback.ok ? written.detail : `${written.detail}; rollback incomplete`,
+        plan,
+        verification,
+        rolled_back: rollback.ok,
+        rollback,
+      };
     }
+    let attach;
+    try {
+      attach = attachRootSessions({ dshHome: config.dshHome, workspacePath: projectTarget, written: written.written });
+    } catch (error) {
+      attach = {
+        ok: false,
+        reason_code: ZIP_ARCHIVE_CODES.WRITE_FAILED,
+        detail: `the workspace registry threw while attaching the restored sessions: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+    if (attach.ok !== true) {
+      const sessionRollback = rollbackSessionWrites({
+        dshHome: config.dshHome,
+        written: written.written,
+        replaced: written.replaced,
+      });
+      const fileRollback = rollbackFiles();
+      const rollback = { sessions: sessionRollback, files: fileRollback, ok: sessionRollback.ok && fileRollback.ok };
+      return {
+        ok: false,
+        mode,
+        reason_code: rollback.ok ? (attach.reason_code ?? ZIP_ARCHIVE_CODES.WRITE_FAILED) : ZIP_ARCHIVE_CODES.RESTORE_ROLLBACK_FAILED,
+        cause_reason_code: rollback.ok ? undefined : (attach.reason_code ?? ZIP_ARCHIVE_CODES.WRITE_FAILED),
+        detail: `the sessions were written but could not be attached to the workspace registry: ${attach.detail ?? attach.reason ?? 'unknown reason'}${rollback.ok ? '' : '; rollback incomplete'}`,
+        plan,
+        verification,
+        attach,
+        rolled_back: rollback.ok,
+        rollback,
+      };
+    }
+    sessionRestore = { written: written.written, replaced: written.replaced, attach };
   }
 
   return {

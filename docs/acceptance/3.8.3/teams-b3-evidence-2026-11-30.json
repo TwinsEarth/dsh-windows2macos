@@ -1,5 +1,23 @@
 {
   "schema": "w2m.teams-b3.evidence.v1",
+  "version": "3.8.3",
+  "case": "TEAMS-B3-383",
+  "kind": "positive",
+  "requirement": "verify the Teams six-skill surface, session governance, and D8 broadcast boundaries on real machines for v3.8.3",
+  "machines": ["TOFUTURE", "IM2A", "HSD", "macmini"],
+  "executed_at": "2026-11-30T07:10:00+08:00",
+  "executor": "agent",
+  "task_id": "01M8MQYWA8Z1ERMKNVBH43P55N",
+  "result": {
+    "outcome": "partial",
+    "assertions": {
+      "six_skills_listed": true,
+      "all_routes_matched_by_action": true,
+      "status_online_expected_4": true,
+      "narrowed_dispatch_live_4_leases": true,
+      "known_issues_recorded": true
+    }
+  },
   "generated_at": "2026-11-30T07:10:00+08:00",
   "phase": "3.8.3-closure-b3",
   "release_executed": false,

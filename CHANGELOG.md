@@ -2,6 +2,52 @@
 
 All notable changes to this project are documented here.
 
+## [3.8.4] — 2026-11-30
+
+> 3.8.4 是备份&还原子插件的加固版：不改变六个工具的名称、面板路由或仓库布局，重点收紧归档写入、
+> 路径安全、manifest 校验、还原事务和导入/保留策略。备份仍以 [BACKUP-DESIGN.md](docs/BACKUP-DESIGN.md)
+> 与 [BACKUP-SUBPLUGIN.md](docs/BACKUP-SUBPLUGIN.md) 为准。
+
+### 备份&还原加固
+
+- **流式归档写入**：`writeZipFile` 逐条目写临时文件、fsync 后 rename，边写边算整包 SHA-256；
+  保留 `writeZip` 的 `Buffer` 返回 API，旧调用方不受影响。
+- **大小与 Zip64 边界**：新增 `maxTotalBytes` / `maxImportBytes` 配置；非 Zip64 归档最多 65534 个条目，
+  `0xffff` 作为 Zip64 哨兵拒绝；单条目、偏移或中央目录达到或超过 4 GiB 时拒绝。
+- **源文件一致性**：扫描哈希与实际写入之间源文件变化或消失时，分别返回
+  `BACKUP_ZIP_SOURCE_CHANGED` / `BACKUP_SOURCE_CHANGED`，不再静默写入不一致归档。
+- **归档读取与枚举**：归档路径为目录、无权限或读取失败时返回结构化 `BACKUP_ARCHIVE_UNREADABLE`；
+  `pruneArchives`、`backup_list`、`status.health` 使用 `lstat`，只统计普通文件，symlink 不参与归档计数、
+  列表和删除；`backup_list` 支持 `limit` / `offset` / `total` / `truncated`。
+- **manifest 与路径安全**：manifest 拒绝 NUL 字节、非法 `kind`/`rel` 前缀、空段、`.`、`..`、重复目标和
+  非法 `size`/`sha256`；`project_root` / `workspace` / `profile_dir` 非字符串或含 NUL 也拒绝。
+  `realPathDeepest` 改用 `lstat`，可识别悬空 symlink；project 目标为 symlink、悬空 symlink 或非普通文件时
+  进入 blocked/conflicts，profile 目标为 symlink/非普通文件时直接 `BACKUP_WRITE_FAILED`。
+- **还原事务与回滚**：project/profile apply 顺序保持 profile → project → sessions；失败时删除本次新建文件、
+  从 pre-restore 副本恢复被覆盖文件，并回滚会话目录/`forceRunning` 替换目录；回滚失败明确返回
+  `BACKUP_RESTORE_ROLLBACK_FAILED`，不再伪装成成功。
+- **会话与导入**：`writeSessionSet` 写入前用 `lstat` 检查会话目录和日志目标，拒绝 symlink、非目录、
+  非普通文件；`runImportSessionZip` 对 workspace 路径解析异常、上传解码超限和 attach 失败均转为结构化失败
+  并回滚。`includeSessions:false` 时不解析损坏会话，非法 `keepSessionIds` 在 plan 阶段报
+  `BACKUP_SESSION_ID_INVALID`。
+- **归档命名与保留**：`backup-YYYYMMDD-HHMMSS[-label][-N].zip` 在同秒同 label 时自动 `-2`、`-3`；
+  `pruneArchives` 的 `protect` 避免刚写入归档被本轮保留策略删除。
+- **兼容性**：六个工具名与面板路由未变：`backup_status` / `backup_list` / `backup_create` / `backup_verify` /
+  `backup_restore` / `backup_import_session_zip`；面板仍为
+  `/api/w2m/backup/archive/{status,create,verify,restore,import-zip,health}`。本版不涉及 relay 变更。
+
+### 验证（2026-11-30）
+
+- 备份全量回归：**153 suites / 688 tests / 679 pass / 9 skipped / 0 fail**，约 174 秒。
+- subplugin 定向回归：**9 suites / 61 tests / 61 pass / 0 fail**。
+- 全仓 ESLint：**0 errors / 314 warnings**（均为仓库既有 warning）。
+- `scripts/check-entrypoints.mjs`：全部 PASS；`git diff --check`：通过。
+- 发布门禁：把 `test:fleet-joint` / `test:misc` 的 20 个既有 suite 并入 `scripts.test`，使
+  `ci.yml` / `release.yml` 的 suite wiring 与 `claims.test.mjs` 的覆盖检查一致；没有新增或改写测试行为。
+- 发布资料：3.8.3 的 `fleet-closure` / `fleet-round-sync` / `teams-b3` 三份自定义证据文件补充验收 schema
+  必填元数据，原始观测内容未改写。
+- 完整发布门禁以 Release workflow 的 `preflight`、`test:e2e` 和打包核验输出为准。
+
 ## [3.8.3] — 2026-11-29
 
 > 3.8.3 把 Teams 从“工具集合”升级为编队协作技能层，并补齐 PlanB 二次审批、langgraph adapter 与

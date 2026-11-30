@@ -47,6 +47,7 @@ export const SESSION_CODES = Object.freeze({
   UNREADABLE: 'BACKUP_SESSION_UNREADABLE',
   FORMAT: 'BACKUP_SESSION_FORMAT_UNSUPPORTED',
   ID_CONFLICT: 'BACKUP_SESSION_ID_CONFLICT',
+  ID_INVALID: 'BACKUP_SESSION_ID_INVALID',
   NO_ROOT: 'BACKUP_SESSION_NO_ROOT',
   ROOT_AMBIGUOUS: 'BACKUP_SESSION_ROOT_AMBIGUOUS',
   EMPTY_ZIP: 'BACKUP_SESSION_ZIP_EMPTY',
@@ -92,6 +93,27 @@ export function canonicalPath(target) {
   } catch {
     return absolute;
   }
+}
+
+/**
+ * Whether a session id can be used as one directory name under `sessions/`.
+ *
+ * Kept deliberately narrow: a backup/export is untrusted input, and `keepIds` would otherwise let a header
+ * `id` such as `../../outside` choose where the restored log is written. The accepted shape covers the
+ * client's `session-<uuid>` roots and bare `<uuid>` sub-agents without admitting separators, `..`, a drive
+ * letter, or a Windows device name.
+ *
+ * @param {unknown} id
+ * @returns {boolean}
+ */
+export function isSafeSessionId(id) {
+  if (typeof id !== 'string' || id.length === 0 || id.length > 128) return false;
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(id)) return false;
+  if (id === '.' || id === '..' || id.includes('..')) return false;
+  // Windows drops trailing dots/spaces when opening a path, so `session-a.` would alias `session-a`;
+  // device names are reserved with or without an extension (`CON`, `CON.txt`).
+  if (/[. ]$/u.test(id)) return false;
+  return !/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/iu.test(id);
 }
 
 /**
@@ -263,15 +285,25 @@ export function writeSessionSet(records, options) {
   const replaceExisting = options.replaceExisting === true;
   const stored = storedSessionIndex(dshHome);
   const existing = stored.ids;
+  const written = [];
+  const replaced = [];
+  const refuse = (reason_code, detail) => ({ ok: false, reason_code, detail, written, replaced });
   const idMap = new Map();
   for (const record of records) {
-    const oldId = typeof record.header.id === 'string' ? record.header.id : null;
-    if (oldId === null) {
-      return { ok: false, reason_code: SESSION_CODES.UNREADABLE, detail: 'a session header without an id cannot be restored' };
+    const oldId = typeof record?.header?.id === 'string' ? record.header.id : null;
+    if (oldId === null || oldId === '') {
+      return refuse(SESSION_CODES.UNREADABLE, 'a session header without a non-empty id cannot be restored');
+    }
+    if (idMap.has(oldId)) {
+      return refuse(SESSION_CODES.UNREADABLE, `duplicate session id in the archive: ${oldId}`);
     }
     if (keepIds) {
+      // `keepIds` is the one path where an untrusted header id becomes a directory name verbatim.
+      if (!isSafeSessionId(oldId)) {
+        return refuse(SESSION_CODES.ID_INVALID, `session id is not a safe directory name: ${JSON.stringify(oldId)}`);
+      }
       if (existing.has(oldId) && !replaceExisting) {
-        return { ok: false, reason_code: SESSION_CODES.ID_CONFLICT, detail: `session id already exists in this home: ${oldId}` };
+        return refuse(SESSION_CODES.ID_CONFLICT, `session id already exists in this home: ${oldId}`);
       }
       idMap.set(oldId, oldId);
     } else {
@@ -279,8 +311,6 @@ export function writeSessionSet(records, options) {
     }
   }
   const pairs = [...idMap.entries()].sort(([left], [right]) => right.length - left.length);
-  const written = [];
-  const replaced = [];
   let replaceBase = null;
   for (const record of records) {
     const oldId = record.header.id;
@@ -293,14 +323,39 @@ export function writeSessionSet(records, options) {
     }
     const dir = path.join(dshHome, 'sessions', projectKey(workspace), newId);
     const file = path.join(dir, STORED_SESSION_FILE);
+    let dirInfo = null;
+    try {
+      dirInfo = fs.lstatSync(dir);
+    } catch (error) {
+      if (error?.code !== 'ENOENT') {
+        return refuse(SESSION_CODES.WRITE_FAILED, `cannot inspect the session target ${dir}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    const createdDir = dirInfo === null;
+    if (dirInfo !== null && (dirInfo.isSymbolicLink() || !dirInfo.isDirectory())) {
+      return refuse(SESSION_CODES.WRITE_FAILED, `the session target is not a directory: ${dir}`);
+    }
     // The target directory plus every other workspace that already holds this id. With keepIds the collision is
     // global, so leaving an untouched copy in another workspace would restore the id without resolving the collision.
     const occupants = new Set();
-    if (fs.existsSync(file)) occupants.add(dir);
+    let fileInfo = null;
+    try {
+      fileInfo = fs.lstatSync(file);
+    } catch (error) {
+      if (error?.code !== 'ENOENT') {
+        return refuse(SESSION_CODES.WRITE_FAILED, `cannot inspect the session log target ${file}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    if (fileInfo !== null) {
+      if (fileInfo.isSymbolicLink() || !fileInfo.isFile()) {
+        return refuse(SESSION_CODES.WRITE_FAILED, `the session log target is not a regular file: ${file}`);
+      }
+      occupants.add(dir);
+    }
     if (keepIds) for (const other of stored.dirs.get(newId) ?? []) occupants.add(other);
     if (occupants.size > 0) {
       if (!replaceExisting) {
-        return { ok: false, reason_code: SESSION_CODES.ID_CONFLICT, detail: `refusing to overwrite an existing session log: ${file}` };
+        return refuse(SESSION_CODES.ID_CONFLICT, `refusing to overwrite an existing session log: ${file}`);
       }
       replaceBase ??= sessionReplaceDir(dshHome, options.now ?? new Date());
       try {
@@ -308,21 +363,22 @@ export function writeSessionSet(records, options) {
           const backup = path.join(replaceBase, path.basename(path.dirname(occupant)), path.basename(occupant));
           fs.mkdirSync(path.dirname(backup), { recursive: true });
           fs.cpSync(occupant, backup, { recursive: true });
+          // Record the recovery copy before removing the original. If the removal fails halfway, rollback must
+          // still know that this target has a backup and put it back instead of leaving a truncated directory.
+          replaced.push({ session_id: newId, backup, file, occupant_file: path.join(occupant, STORED_SESSION_FILE) });
           fs.rmSync(occupant, { recursive: true, force: true });
-          replaced.push({ session_id: newId, backup, file });
         }
       } catch (error) {
-        return {
-          ok: false,
-          reason_code: SESSION_CODES.WRITE_FAILED,
-          detail: `could not back up the session being replaced: ${error instanceof Error ? error.message : String(error)}`,
-        };
+        return refuse(
+          SESSION_CODES.WRITE_FAILED,
+          `could not back up the session being replaced: ${error instanceof Error ? error.message : String(error)}`,
+        );
       }
     }
     try {
       writeFileAtomic(file, encodeStoredSession(header, record.events.map((line) => rewriteLine(line, pairs))));
     } catch (error) {
-      return { ok: false, reason_code: SESSION_CODES.WRITE_FAILED, detail: error?.detail ?? String(error instanceof Error ? error.message : error) };
+      return refuse(SESSION_CODES.WRITE_FAILED, error?.detail ?? String(error instanceof Error ? error.message : error));
     }
     written.push({
       old_id: oldId,
@@ -331,9 +387,71 @@ export function writeSessionSet(records, options) {
       events: record.events.length,
       workspace: projectKey(workspace),
       file,
+      created_dir: createdDir,
     });
   }
   return { ok: true, written, replaced, idMap };
+}
+
+/**
+ * Undo `writeSessionSet`'s writes after a later step failed.
+ *
+ * A session write is per-file atomic, but a set is not one transaction: record 3 can fail after records 1-2
+ * were written. This removes every newly created session directory and copies back every directory that
+ * `forceRunning` replaced, so a failed restore does not leave a half-imported set behind.
+ *
+ * @param {{dshHome: string, written?: Array<object>, replaced?: Array<object>}} input
+ * @returns {{ok: boolean, removed: string[], restored: string[], failures: Array<{path: string, reason: string}>}}
+ */
+export function rollbackSessionWrites(input) {
+  const home = path.resolve(input.dshHome);
+  const sessionsRoot = path.join(home, 'sessions');
+  const backupsRoot = path.join(home, '.w2m-restore-backups');
+  const inside = (root, target) => {
+    const relative = path.relative(root, target);
+    return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  };
+  const removed = [];
+  const restored = [];
+  const failures = [];
+  const replaced = Array.isArray(input.replaced) ? input.replaced : [];
+  const replacedTargets = new Set(replaced.map((entry) => path.dirname(entry.occupant_file ?? entry.file)));
+  for (const entry of input.written ?? []) {
+    const dir = path.dirname(entry.file);
+    if (replacedTargets.has(dir)) continue;
+    if (!inside(sessionsRoot, dir)) {
+      failures.push({ path: dir, reason: 'outside the sessions root' });
+      continue;
+    }
+    try {
+      if (entry.created_dir === false) {
+        // The directory existed before this write (it may hold client files or another log version).
+        // Remove only the log this call wrote, never the pre-existing directory.
+        fs.rmSync(entry.file, { force: true });
+        removed.push(entry.file);
+      } else {
+        fs.rmSync(dir, { recursive: true, force: true });
+        removed.push(dir);
+      }
+    } catch (error) {
+      failures.push({ path: dir, reason: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  for (const entry of replaced) {
+    const target = path.dirname(entry.occupant_file ?? entry.file);
+    if (!inside(sessionsRoot, target) || !inside(backupsRoot, entry.backup)) {
+      failures.push({ path: target, reason: 'outside the sessions or recovery root' });
+      continue;
+    }
+    try {
+      fs.rmSync(target, { recursive: true, force: true });
+      fs.cpSync(entry.backup, target, { recursive: true });
+      restored.push(target);
+    } catch (error) {
+      failures.push({ path: target, reason: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return { ok: failures.length === 0, removed, restored, failures };
 }
 
 /**
@@ -433,7 +551,16 @@ export function importOfficialSessionZip(buffer, options) {
     keepIds: options.keepIds === true,
     replaceExisting: options.replaceExisting === true,
   });
-  if (written.ok !== true) return written;
+  if (written.ok !== true) {
+    // `writeSessionSet` reports the records it already wrote/replaced. Do not leave those half-imported
+    // session directories behind just because a later record collided or failed.
+    const rollback = rollbackSessionWrites({
+      dshHome: options.dshHome,
+      written: written.written,
+      replaced: written.replaced,
+    });
+    return { ...written, rolled_back: rollback.ok, rollback };
+  }
 
   const attachmentsRoot = path.join(options.dshHome, 'attachments', 'v1');
   const attachments = { media: 0, files: 0, skipped: [] };

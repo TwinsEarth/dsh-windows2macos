@@ -1,0 +1,33 @@
+{
+  "version": "3.8.4",
+  "case": "W2M-384-BACKUP-HARDENING",
+  "kind": "positive",
+  "requirement": "backup and restore subplugin hardening: streaming archive writes, size and Zip64 guards, manifest and path validation, transactional restore, import rollback, retention and status/list integrity",
+  "machines": ["TOFUTURE"],
+  "executed_at": "2026-11-30T14:22:00+08:00",
+  "executor": "agent",
+  "task_id": "w2m-task-384-backup-hardening-2026-11-30",
+  "commands": [
+    ["node", "--test", "--test-force-exit", "test/backup-*.test.mjs"],
+    ["node", "--test", "--test-force-exit", "test/backup-subplugin.test.mjs", "test/backup-subplugin-e2e.test.mjs"],
+    ["node", "--test", "--test-force-exit", "test/claims.test.mjs"],
+    ["node", "scripts/check-entrypoints.mjs"]
+  ],
+  "result": {
+    "outcome": "ok",
+    "assertions": {
+      "backup_suites": 153,
+      "backup_tests": 688,
+      "backup_pass": 679,
+      "backup_skipped": 9,
+      "backup_failed": 0,
+      "subplugin_suites": 9,
+      "subplugin_tests": 61,
+      "subplugin_failed": 0,
+      "eslint_errors": 0,
+      "eslint_warnings": 314,
+      "check_entrypoints": "ALL ENTRY POINTS OK"
+    }
+  },
+  "reproduce": "docs/BACKUP-SUBPLUGIN.md and CHANGELOG.md [3.8.4] verification section"
+}

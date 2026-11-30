@@ -160,7 +160,7 @@ function serviceConfig(overrides = {}) {
 
 describe('dsh-teams wiring', () => {
   it('declares the export, the lib seam, and the 41-tool package description', () => {
-    assert.equal(pkg.version, '3.8.3');
+    assert.equal(pkg.version, '3.8.4');
     assert.equal(pkg.exports['./dsh-teams'], './lib/teams-plugin.js');
     assert.ok(existsSync(join(ROOT, 'lib/teams-plugin.js')));
     assert.ok(existsSync(join(ROOT, 'src/plugin/teams-plugin.mjs')));

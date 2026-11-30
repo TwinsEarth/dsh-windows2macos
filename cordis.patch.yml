@@ -296,6 +296,11 @@
         keepBackups: 0
         # Per-entry size cap (64 MiB): a larger project file is reported as skipped, never truncated.
         maxFileBytes: 67108864
+        # Uncompressed archive ceiling (2 GiB). The container is not Zip64; a larger selection is refused before
+        # a corrupt 32-bit offset could be written. Raise only up to just under 4 GiB.
+        maxTotalBytes: 2147483648
+        # Import ZIP ceiling (256 MiB), checked before the file is read; the panel applies the same cap to uploads.
+        maxImportBytes: 268435456
 
     # P2P 优先传输层 · WebRTC (dsh-p2p-webrtc): an opt-in second transport stack. It is **not** a
     # replacement for the UDP punch or the relay: `deliver.mjs` still owns dispatch, and the row

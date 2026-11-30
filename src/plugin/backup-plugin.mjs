@@ -9,8 +9,9 @@
  * `backup_import_session_zip`, `backup_status` and `backup_list` -- whose backups are self-contained ZIP
  * files rather than a repository. They are different products with different blast radii, so they are two
  * rows, each `disabled: true` in `cordis.patch.yml`: the package carrying a fleet plugin never arms either
- * one on install, and an operator enables whichever it wants. Because this row has no timer and no panel
- * route, the two rows **coexist**: one scheduled repository plus one on-demand archive surface.
+ * one on install, and an operator enables whichever it wants. Because this row has no timer and no
+ * repository, the two rows **coexist**: one scheduled repository plus one on-demand archive surface. The
+ * archive row owns its own panel routes (v3.5.6), so "no timer/repository" is not "no interface".
  *
  * ## What it owns, and what it deliberately delegates
  *
@@ -52,6 +53,8 @@ import os from 'node:os';
 import path from 'node:path';
 
 import {
+  DEFAULT_MAX_TOTAL_BYTES,
+  isArchiveFileName,
   listZipBackups,
   createZipBackup,
   restoreZipBackup,
@@ -59,7 +62,7 @@ import {
   RESTORE_CONFIRM_TOKEN,
   ZIP_ARCHIVE_CODES,
 } from '../backup/zip-archive.mjs';
-import { attachRootSessions, importOfficialSessionZip, sessionWorkspaceSlug } from '../backup/session-zip.mjs';
+import { attachRootSessions, importOfficialSessionZip, rollbackSessionWrites, sessionWorkspaceSlug } from '../backup/session-zip.mjs';
 import { defaultBackupDir, resolveDshHome } from './backup.mjs';
 import { loadDefineTool } from './tools/shared.mjs';
 
@@ -100,6 +103,12 @@ export const DEFAULT_EXCLUDE = Object.freeze([
 /** Default per-entry size cap (64 MiB), matching the contract this surface implements. */
 export const DEFAULT_MAX_FILE_BYTES = 64 * 1024 * 1024;
 
+/** Default uncompressed archive ceiling (2 GiB), below the container's non-Zip64 4 GiB boundary. */
+export const DEFAULT_MAX_TOTAL_BYTES_PLUGIN = DEFAULT_MAX_TOTAL_BYTES;
+
+/** Default maximum size of an import ZIP (256 MiB); the panel applies the same number to an upload. */
+export const DEFAULT_MAX_IMPORT_BYTES = 256 * 1024 * 1024;
+
 /**
  * The panel routes this row owns (v3.5.6), all below one exact path prefix.
  *
@@ -132,6 +141,9 @@ const NO_STORE = { 'cache-control': 'no-store' };
 
 /** The refusal an import path outside every allowed root gets (never a read, never an import). */
 export const IMPORT_PATH_REFUSED = 'BACKUP_IMPORT_PATH_REFUSED';
+
+/** The refusal an import larger than the configured ceiling gets (checked before reading it). */
+export const IMPORT_TOO_LARGE = 'BACKUP_IMPORT_TOO_LARGE';
 
 /** `true`/`false`, plus the strings YAML users write when they quote a boolean. */
 function asBool(value, fallback) {
@@ -191,6 +203,8 @@ export function normalizePluginConfig(config = {}, deps = {}) {
     asString(source.backupRoot) || asString(source.backupDir) || asString(env.W2M_BACKUP_DIR) || path.join(dshHome, 'backups', 'w2m-dsh-backup-plugin'),
   );
   const maxFileBytes = asInt(source.maxFileBytes, DEFAULT_MAX_FILE_BYTES);
+  const maxTotalBytes = asInt(source.maxTotalBytes, DEFAULT_MAX_TOTAL_BYTES_PLUGIN);
+  const maxImportBytes = asInt(source.maxImportBytes, DEFAULT_MAX_IMPORT_BYTES);
   return {
     ok: true,
     dsh_home: dshHome,
@@ -204,6 +218,8 @@ export function normalizePluginConfig(config = {}, deps = {}) {
     include_profile: asBool(source.includeProfile, false),
     exclude: asList(source.exclude, DEFAULT_EXCLUDE),
     max_file_bytes: maxFileBytes < 1024 ? 1024 : maxFileBytes,
+    max_total_bytes: Math.max(1024 * 1024, Math.min(maxTotalBytes, 0xffffffff)),
+    max_import_bytes: Math.max(1024, Math.min(maxImportBytes, 0xffffffff)),
     keep_backups: asInt(source.keepBackups, 0),
     default_backup_dir: defaultBackupDir(platform),
   };
@@ -234,6 +250,7 @@ export function engineConfig(cfg, overrides = {}) {
     includeProfile: overrides.includeProfile === undefined ? cfg.include_profile : overrides.includeProfile === true,
     exclude: cfg.exclude,
     maxFileBytes: cfg.max_file_bytes,
+    maxTotalBytes: cfg.max_total_bytes,
     keepBackups: cfg.keep_backups,
   };
 }
@@ -253,7 +270,123 @@ function describeConfig(cfg) {
     include_profile: cfg.include_profile,
     exclude: cfg.exclude,
     max_file_bytes: cfg.max_file_bytes,
+    max_total_bytes: cfg.max_total_bytes,
+    max_import_bytes: cfg.max_import_bytes,
     keep_backups: cfg.keep_backups,
+  };
+}
+
+/** The nearest existing ancestor, so a not-yet-created archive root can still be checked for writability. */
+function existingAncestor(target) {
+  let current = path.resolve(target);
+  while (!fs.existsSync(current)) {
+    const parent = path.dirname(current);
+    if (parent === current) return null;
+    current = parent;
+  }
+  return current;
+}
+
+/**
+ * A read-only health view of the archive root.
+ *
+ * `backup_status` used to report only a count; an operator could not tell whether the root exists, whether
+ * it is writable, how much space the archives take, or how old the newest one is. This adds those facts
+ * without creating anything (the old status path's contract).
+ */
+function archiveHealth(cfg, listed) {
+  const root = cfg.backup_root;
+  const exists = fs.existsSync(root);
+  let writable = null;
+  let totalBytes = 0;
+  let archiveFiles = 0;
+  const warnings = [];
+  if (exists) {
+    let rootIsDirectory = false;
+    try {
+      rootIsDirectory = fs.statSync(root).isDirectory();
+    } catch {
+      rootIsDirectory = false;
+    }
+    if (!rootIsDirectory) {
+      writable = false;
+      warnings.push('the archive root is not a directory');
+    } else {
+      try {
+        fs.accessSync(root, fs.constants.W_OK);
+        writable = true;
+      } catch {
+        writable = false;
+        warnings.push('the archive root is not writable');
+      }
+      try {
+        for (const name of fs.readdirSync(root)) {
+          if (!isArchiveFileName(name)) continue;
+          try {
+            const info = fs.lstatSync(path.join(root, name));
+            if (info.isFile() && !info.isSymbolicLink()) {
+              archiveFiles += 1;
+              totalBytes += info.size;
+            }
+          } catch {
+            /* a file that disappears during the scan is simply not counted */
+          }
+        }
+      } catch (error) {
+        warnings.push(`the archive root could not be listed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  } else {
+    const parent = existingAncestor(path.dirname(root));
+    if (parent === null) {
+      warnings.push('neither the archive root nor an ancestor exists');
+    } else {
+      let parentIsDirectory = false;
+      try {
+        parentIsDirectory = fs.statSync(parent).isDirectory();
+      } catch {
+        parentIsDirectory = false;
+      }
+      if (!parentIsDirectory) {
+        writable = false;
+        warnings.push('the archive root does not exist and its nearest ancestor is not a directory');
+      } else {
+        try {
+          fs.accessSync(parent, fs.constants.W_OK);
+          writable = true;
+        } catch {
+          writable = false;
+          warnings.push('the archive root does not exist and its nearest ancestor is not writable');
+        }
+      }
+    }
+    warnings.push('the archive root has not been created yet');
+  }
+  const latest = Array.isArray(listed.archives) && listed.archives.length > 0 ? listed.archives[0] : null;
+  let newestAgeSeconds = null;
+  if (latest?.mtime) {
+    const time = Date.parse(latest.mtime);
+    if (Number.isFinite(time)) newestAgeSeconds = Math.max(0, Math.round((Date.now() - time) / 1000));
+  }
+  let freeBytes = null;
+  try {
+    const stats = fs.statfsSync(exists ? root : path.dirname(root));
+    freeBytes = Number(stats.bavail) * Number(stats.bsize);
+  } catch {
+    /* statfs is not available on every platform/filesystem; null means "not measured" */
+  }
+  return {
+    archive_root: root,
+    archive_root_exists: exists,
+    archive_root_writable: writable,
+    archive_files: archiveFiles,
+    archive_total_bytes: totalBytes,
+    archive_total: listed.total ?? archiveFiles,
+    newest_age_seconds: newestAgeSeconds,
+    free_bytes: freeBytes,
+    max_total_bytes: cfg.max_total_bytes,
+    keep_backups: cfg.keep_backups,
+    warnings,
   };
 }
 
@@ -288,9 +421,9 @@ const textOutput = {
  */
 
 /** List archives: the call `backup_list` and `backup_status` already make. */
-export function runListArchives({ cfg, limit = 50 } = {}) {
+export function runListArchives({ cfg, limit = 50, offset = 0 } = {}) {
   try {
-    return listZipBackups({ backupRoot: cfg.backup_root, limit: Number(limit) || 50 });
+    return listZipBackups({ backupRoot: cfg.backup_root, limit: Number(limit) || 50, offset: Number(offset) || 0 });
   } catch (error) {
     return failed(ZIP_ARCHIVE_CODES.ARCHIVE_UNREADABLE, error);
   }
@@ -350,20 +483,36 @@ export function runRestoreArchive({ cfg, args = {} } = {}) {
  * Both go through this one function so the collision rules (`keepIds` / `forceRunning`) and the
  * workspace-registry attachment cannot differ between the two faces.
  */
-export function runImportSessionZip({ cfg, zip = '', buffer = null, args = {} } = {}) {
+export function runImportSessionZip({ cfg, zip = '', buffer = null, args = {}, maxBytes = cfg.max_import_bytes } = {}) {
   const zipFile = String(zip ?? '');
+  const limit = Number.isSafeInteger(maxBytes) && maxBytes > 0 ? maxBytes : DEFAULT_MAX_IMPORT_BYTES;
   let bytes = buffer;
+  if (bytes !== null && bytes !== undefined && bytes.length > limit) {
+    return { ok: false, reason_code: IMPORT_TOO_LARGE, detail: `the import is ${bytes.length} bytes, over the ${limit}-byte ceiling` };
+  }
   if (bytes === null || bytes === undefined) {
     if (zipFile === '' || !fs.existsSync(zipFile)) {
       return { ok: false, reason_code: ZIP_ARCHIVE_CODES.ARCHIVE_MISSING, detail: `zip not found: ${zipFile || '(empty)'}` };
     }
     try {
+      const info = fs.statSync(zipFile);
+      if (info.size > limit) {
+        return { ok: false, reason_code: IMPORT_TOO_LARGE, detail: `${zipFile} is ${info.size} bytes, over the ${limit}-byte ceiling` };
+      }
       bytes = fs.readFileSync(zipFile);
+      if (bytes.length > limit) {
+        return { ok: false, reason_code: IMPORT_TOO_LARGE, detail: `${zipFile} grew to ${bytes.length} bytes while being read, over the ${limit}-byte ceiling` };
+      }
     } catch (error) {
       return failed(ZIP_ARCHIVE_CODES.ARCHIVE_UNREADABLE, error);
     }
   }
-  const workspace = path.resolve(asString(args.workspace) || cfg.workspace);
+  let workspace;
+  try {
+    workspace = path.resolve(asString(args.workspace) || cfg.workspace);
+  } catch (error) {
+    return failed(ZIP_ARCHIVE_CODES.ARCHIVE_UNREADABLE, error);
+  }
   let imported;
   try {
     imported = importOfficialSessionZip(bytes, {
@@ -376,10 +525,39 @@ export function runImportSessionZip({ cfg, zip = '', buffer = null, args = {} } 
     return failed(ZIP_ARCHIVE_CODES.ARCHIVE_UNREADABLE, error);
   }
   if (imported.ok !== true) return { ...imported, workspace };
-  const attach =
-    args.attach === false
-      ? null
-      : attachRootSessions({ dshHome: cfg.dsh_home, workspacePath: workspace, written: imported.written });
+  let attach = null;
+  if (args.attach !== false) {
+    try {
+      attach = attachRootSessions({ dshHome: cfg.dsh_home, workspacePath: workspace, written: imported.written });
+    } catch (error) {
+      attach = {
+        ok: false,
+        reason_code: ZIP_ARCHIVE_CODES.WRITE_FAILED,
+        detail: `the workspace registry threw while attaching the imported sessions: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+  }
+  if (attach !== null && attach.ok !== true) {
+    // The sessions are on disk but the workspace registry did not accept them. That is not a successful
+    // import: undo the session directories (and any forceRunning replacements) instead of reporting ok:true.
+    const rollback = rollbackSessionWrites({
+      dshHome: cfg.dsh_home,
+      written: imported.written,
+      replaced: imported.replaced,
+    });
+    return {
+      ok: false,
+      reason_code: attach.reason_code ?? ZIP_ARCHIVE_CODES.WRITE_FAILED,
+      detail: `the sessions were imported but could not be attached to the workspace registry: ${attach.detail ?? attach.reason ?? 'unknown reason'}`,
+      workspace,
+      written: imported.written,
+      replaced: imported.replaced,
+      attachments: imported.attachments,
+      attach,
+      rolled_back: rollback.ok,
+      rollback,
+    };
+  }
   return {
     ok: true,
     workspace,
@@ -419,6 +597,7 @@ export function buildTools(input) {
       const listed = runListArchives({ cfg, limit: 500 });
       const archives = Array.isArray(listed.archives) ? listed.archives : [];
       const latest = archives[0] ?? null;
+      const health = archiveHealth(cfg, listed);
       return jsonText({
         plugin: name,
         config: describeConfig(cfg),
@@ -429,8 +608,10 @@ export function buildTools(input) {
           workspace: cfg.workspace,
           profile_dir: cfg.profile_dir,
         },
-        archive_count: archives.length,
+        archive_count: listed.total ?? health.archive_files,
+        archive_truncated: listed.truncated ?? false,
         latest,
+        health,
         tools: [...TOOL_NAMES],
         routes: ARCHIVE_ROUTE_PATHS,
       });
@@ -459,11 +640,12 @@ export function buildTools(input) {
     name: 'backup_list',
     description: 'List existing backup archives (newest first) with their manifest summary; unreadable archives are reported with an error field.',
     parameters: {
-      limit: { type: 'number', description: 'Maximum archives to return (default 50).' },
+      limit: { type: 'number', description: 'Maximum archives to return (default 50, capped at 500).' },
+      offset: { type: 'number', description: 'Number of newest archives to skip (default 0).' },
     },
     output: textOutput,
     async execute(args = {}) {
-      return jsonText(runListArchives({ cfg, limit: Number(args.limit) || 50 }));
+      return jsonText(runListArchives({ cfg, limit: Number(args.limit) || 50, offset: Number(args.offset) || 0 }));
     },
   });
 
@@ -552,7 +734,22 @@ export function resolveImportPath(zipPath, roots) {
   if (!resolved.toLowerCase().endsWith('.zip')) {
     return { ok: false, reason_code: IMPORT_PATH_REFUSED, detail: `not a .zip path: ${resolved}` };
   }
-  const inside = (roots ?? []).some((root) => resolved === root || resolved.startsWith(root + path.sep));
+  // Resolve the file and every allowed root through the filesystem as well: a lexical prefix check would
+  // accept a symlink under the archive root that actually points at a file outside it. A missing file is
+  // left lexical here and refused later as ARCHIVE_MISSING, which keeps "not found" distinct from "outside".
+  const realOrResolved = (target) => {
+    try {
+      return fs.realpathSync.native(target);
+    } catch {
+      return path.resolve(target);
+    }
+  };
+  const realResolved = realOrResolved(resolved);
+  const inside = (roots ?? []).some((root) => {
+    const base = realOrResolved(root);
+    const relative = path.relative(base, realResolved);
+    return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+  });
   if (!inside) {
     return { ok: false, reason_code: IMPORT_PATH_REFUSED, detail: `path is outside the allowed roots (${(roots ?? []).join(', ')}): ${resolved}` };
   }
@@ -587,7 +784,8 @@ export function registerArchiveRoutes(ctx, cfg, deps = {}) {
       status.reason = 'the connection service carries no fetch registry';
       return;
     }
-    const maxImportBytes = Number.isSafeInteger(deps.maxImportBytes) ? deps.maxImportBytes : 256 * 1024 * 1024;
+    const maxImportBytes =
+      Number.isSafeInteger(deps.maxImportBytes) && deps.maxImportBytes > 0 ? deps.maxImportBytes : cfg.max_import_bytes;
     const json = (payload, init = {}) => Response.json(payload, { headers: NO_STORE, ...init });
     const refuse = (reason_code, detail, code = 400) => json({ ok: false, reason_code, detail }, { status: code });
     const readBody = async (request) => {
@@ -602,13 +800,16 @@ export function registerArchiveRoutes(ctx, cfg, deps = {}) {
     const describe = () => {
       const listed = runListArchives({ cfg, limit: 50 });
       const archives = Array.isArray(listed.archives) ? listed.archives : [];
+      const health = archiveHealth(cfg, listed);
       return {
         ok: true,
         row: ARCHIVE_ROW_ID,
         route_prefix: ARCHIVE_ROUTE_PREFIX,
         config: describeConfig(cfg),
         archive_root: cfg.backup_root,
-        archive_count: archives.length,
+        archive_count: listed.total ?? health.archive_files,
+        archive_truncated: listed.truncated ?? false,
+        health,
         latest: archives[0] ?? null,
         archives,
         restore_confirm_token: RESTORE_CONFIRM_TOKEN,
@@ -651,7 +852,10 @@ export function registerArchiveRoutes(ctx, cfg, deps = {}) {
       requestBody: 'buffered',
       fetch: async (request) => {
         if (request.method !== 'POST') return refuse('METHOD_NOT_ALLOWED', `${request.method} is not a method this route answers`, 405);
-        return json(runVerifyArchive({ args: await readBody(request) }));
+        const body = await readBody(request);
+        const checked = resolveImportPath(body.archive, allowedRoots());
+        if (checked.ok !== true) return refuse(checked.reason_code, checked.detail, 403);
+        return json(runVerifyArchive({ args: { ...body, archive: checked.path } }));
       },
     });
     registry.register({
@@ -660,9 +864,12 @@ export function registerArchiveRoutes(ctx, cfg, deps = {}) {
       requestBody: 'buffered',
       fetch: async (request) => {
         if (request.method !== 'POST') return refuse('METHOD_NOT_ALLOWED', `${request.method} is not a method this route answers`, 405);
+        const body = await readBody(request);
+        const checked = resolveImportPath(body.archive, allowedRoots());
+        if (checked.ok !== true) return refuse(checked.reason_code, checked.detail, 403);
         // `mode` and `confirm` travel unchanged: the engine is the only place that decides whether an apply
         // is allowed, so this route cannot be more permissive than the tool.
-        return json(runRestoreArchive({ cfg, args: await readBody(request) }));
+        return json(runRestoreArchive({ cfg, args: { ...body, archive: checked.path } }));
       },
     });
     registry.register({
@@ -681,13 +888,16 @@ export function registerArchiveRoutes(ctx, cfg, deps = {}) {
           }
           buffer = Buffer.from(encoded, 'base64');
           if (buffer.length === 0) return refuse(ZIP_ARCHIVE_CODES.ARCHIVE_UNREADABLE, 'data_base64 did not decode to any bytes');
+          if (buffer.length > maxImportBytes) {
+            return refuse('BACKUP_IMPORT_TOO_LARGE', `the upload decodes to ${buffer.length} bytes, over the ${maxImportBytes}-byte ceiling`, 413);
+          }
         } else if (zipPath !== '') {
           const checked = resolveImportPath(zipPath, allowedRoots());
           if (checked.ok !== true) return refuse(checked.reason_code, checked.detail, 403);
         } else {
           return refuse(ZIP_ARCHIVE_CODES.ARCHIVE_MISSING, 'a JSON body with {"zip": "<server path>"} or {"data_base64": "…"} is required');
         }
-        return json(runImportSessionZip({ cfg, zip: zipPath, buffer, args: body }));
+        return json(runImportSessionZip({ cfg, zip: zipPath, buffer, args: body, maxBytes: maxImportBytes }));
       },
     });
     status.mounted = true;

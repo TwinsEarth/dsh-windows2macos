@@ -1,6 +1,6 @@
 # 备份子插件（`dsh-backup-plugin`）：独立挂载的归档工具面
 
-> 状态：**v3.5.5 实现**。定时仓库引擎的协议与仓库布局不变，仍以 [BACKUP-DESIGN.md](BACKUP-DESIGN.md) 为准；
+> 状态：**v3.5.5 实现，v3.8.4 加固**。定时仓库引擎的协议与仓库布局不变，仍以 [BACKUP-DESIGN.md](BACKUP-DESIGN.md) 为准；
 > 本文只描述 `dsh-backup` 与 `dsh-backup-plugin` **两个 bundle 行**、它们各自的默认值，以及归档行对外暴露的
 > 六个 `backup_*` 工具。v3.5.4 的草稿把归档行描述成"定时器 + 面板路由 + 工具"，那是把两个产品写成了一个；
 > 本版按实现改正，`test/backup-subplugin.test.mjs` 是这份描述的规格来源。
@@ -33,7 +33,8 @@ v3.5.4 的草稿说两行互斥、第二个挂载会以 `BACKUP_ALREADY_MOUNTED`
 
 两行的工作目录也不同：仓库行写 `backupDir`（仓库布局，见 BACKUP-DESIGN），归档行写 `backupRoot`（一堆
 `backup-<stamp>-<label>.zip`）。它们可以指向同一个父目录下的不同子目录，但**不要指向同一个目录**：归档工具
-只把 `*.zip` 当自己的文件，仓库目录里的对象/快照不是 ZIP。
+只把符合 `backup-…zip` 命名的文件当自己的归档，仓库目录里的对象/快照不是 ZIP；用户自己放进 `backupRoot`
+的其它 ZIP 既不会被列出，也不会被保留策略删除。
 
 ## 3. 归档行的默认配置
 
@@ -50,6 +51,8 @@ v3.5.4 的草稿说两行互斥、第二个挂载会以 `BACKUP_ALREADY_MOUNTED`
     includeProfile: false
     keepBackups: 0
     maxFileBytes: 67108864
+    maxTotalBytes: 2147483648
+    maxImportBytes: 268435456
 ```
 
 `src/plugin/backup-plugin.mjs#normalizePluginConfig()` 决定解析后的默认值（测试直接核对行与解析器两边）：
@@ -66,6 +69,8 @@ v3.5.4 的草稿说两行互斥、第二个挂载会以 `BACKUP_ALREADY_MOUNTED`
 | `includeProfile` | `false` | profile 的 `package.json` / `cordis.patch.yml` / `cordis.yml` |
 | `keepBackups` | `0` | 0 = 全部保留；正整数 = 只留最新 N 个归档 |
 | `maxFileBytes` | `67108864` | 单条目上限（64 MiB）；超过的条目记入 `skipped`，**绝不截断** |
+| `maxTotalBytes` | `2147483648` | 整包**未压缩**字节上限（2 GiB，钳制在 1 MiB–`0xffffffff`）；超限在写盘前返回 `BACKUP_ARCHIVE_TOO_LARGE`。容器不是 Zip64，上限不能达到或超过 4 GiB |
+| `maxImportBytes` | `268435456` | 导入 ZIP 上限（256 MiB，钳制在 1 KiB–`0xffffffff`）；内存 buffer 与服务器路径都先验大小再读，超限返回 `BACKUP_IMPORT_TOO_LARGE` |
 | `exclude` | 见下 | 项目扫描跳过的目录名（大小写不敏感） |
 
 默认排除目录：`node_modules`、`.git`、`dist`、`build`、`sessions`、`scratch`、`archive`、`runtime`、`.secrets`、
@@ -86,11 +91,11 @@ dispose 归属。`backup_status` 同样只做只读解析，所以"挂载/查询
 
 | 工具 | 参数 | 行为 |
 |---|---|---|
-| `backup_status` | 无 | 解析后的配置/目录、归档数量、最新归档、六个工具名；**不创建目录** |
-| `backup_list` | `limit?` | `backupRoot` 下的归档（新→旧），带清单摘要；读不懂的归档仍列出并带 `error` |
-| `backup_create` | `label?`, `projectRoot?`, `workspace?`, `includeProject?`, `includeSessions?`, `includeProfile?` | 写一个 `backup-<stamp>[-label].zip`；返回路径、字节数、sha256、每类计数与 `skipped` |
+| `backup_status` | 无 | 解析后的配置/目录、归档数量、最新归档、`health`（归档根是否存在/可写、总占用、最新归档年龄、剩余空间、警告）、六个工具名；**不创建目录** |
+| `backup_list` | `limit?`, `offset?` | `backupRoot` 下**由本引擎命名**的归档（新→旧）；`total` 是完整计数，`truncated` 表示还有下一页；读不懂的归档仍列出并带 `error` |
+| `backup_create` | `label?`, `projectRoot?`, `workspace?`, `includeProject?`, `includeSessions?`, `includeProfile?` | 写一个 `backup-<stamp>[-label][-N].zip`；同秒同 label 自动追加 `-2`、`-3`，**不覆盖**；返回路径、字节数、sha256、每类计数与 `skipped` |
 | `backup_verify` | `archive`（必填） | 用归档自己的 `manifest.json` 重算每个条目的 sha256；返回 `missing` / `mismatched` / `extras` |
-| `backup_restore` | `archive`（必填）, `mode?`, `confirm?`, `targetProject?`, `overwrite?`, `includeSessions?`, `includeProfile?`, `keepSessionIds?`, `forceRunning?` | `plan` 只读；`apply` 必须带 `confirm: "restore"`，先写 pre-restore 副本再写目标；`keepSessionIds` 冲突默认拒绝，`forceRunning` 先备份会话目录再替换 |
+| `backup_restore` | `archive`（必填）, `mode?`, `confirm?`, `targetProject?`, `overwrite?`, `includeSessions?`, `includeProfile?`, `keepSessionIds?`, `forceRunning?` | `plan` 只读；`apply` 必须带 `confirm: "restore"`，按 profile → project → sessions 写入，先写 pre-restore 副本；中途失败自动回滚已写文件/会话，结果带 `rolled_back`；`keepSessionIds` 冲突默认拒绝，`forceRunning` 先备份会话目录再替换 |
 | `backup_import_session_zip` | `zip`（必填）, `workspace?`, `keepIds?`, `attach?`, `forceRunning?` | 导入 DSH 官方会话导出 ZIP；默认分配新 id，`keepIds` 冲突默认拒绝，`forceRunning` 先备份会话目录再替换；附件一并落盘并挂到 workspace 注册表 |
 
 ### 4.1 `backup_restore` 的确认令牌与 pre-restore 副本
@@ -105,12 +110,24 @@ dispose 归属。`backup_status` 同样只做只读解析，所以"挂载/查询
 的目录树。目标里不存在的文件不需要副本，因此全新目标的第一轮 `apply` 的 `pre_restore.dir` 是 `null`。
 `.w2m-restore-backups` 与仓库还原共用同一个 home 根目录，位于所有扫描根之外，后续备份不会把恢复副本当成会话。
 
+写入顺序是 **profile → project → sessions**：先把最小的身份文件放好，再铺项目，最后写会话（会话可能触发
+注册表 attach，是整条链路里最可能失败的一步）。任何一步失败，`apply` 都删除本次新建的文件、从 pre-restore 副本
+恢复被覆盖的文件，并用 `rollbackSessionWrites` 删除本次新建的会话目录、恢复 `forceRunning` 替换掉的目录；
+如果会话目标目录在本次写入前就已存在（例如客户端留下的 marker 或另一种版本的日志），回滚只删除本次写出的
+`session.v4.jsonl.zstd`，不会删掉整个目录。成功回滚时返回 `rolled_back: true` 与 `rollback: {files, sessions}`。回滚本身失败则返回
+`BACKUP_RESTORE_ROLLBACK_FAILED`，并在 `rollback.failures` 里逐项列出未能撤销的路径——不会把"回滚失败"说成成功。
+
 ### 4.2 会话还原
 
 归档里的会话以磁盘存储形态（zstd 帧序列，首帧恰好一行 header）保存，还原时直接解码、重编码写入：
 
 - 默认分配新 id（根 `session-<uuid>`，子代理 `<uuid>`），并把事件行与 `parentSession` 里的旧 id 一起重写；
-- `keepSessionIds: true` 沿用原 id，但目标 home 已存在同 id 时**拒绝**（`BACKUP_SESSION_ID_CONFLICT`），不覆盖；
+- `keepSessionIds: true` 沿用原 id，但 id 必须是安全的目录名（`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`，拒绝
+  `.`/`..`/Windows 设备名/路径分隔符）；非法 id 在任何写盘前返回 `BACKUP_SESSION_ID_INVALID`。目标 home 已存在
+  同 id 时**拒绝**（`BACKUP_SESSION_ID_CONFLICT`），不覆盖；
+- `includeSessions: false` 时**完全不解析**归档里的会话字节，也不扫描 home 做 id 冲突检查；`plan.sessions`
+  只按 manifest 报 `planned` 并标记 `decode_skipped: true`。因此一个无关的损坏会话不会挡住"只还原项目文件"；
+  显式 `includeSessions: true` 时损坏会话仍然返回 `BACKUP_SESSION_UNREADABLE`，不会静默跳过；
 - `forceRunning: true` 是这条拒绝的**显式出路**，不是"接受并回报"：先把已存在的会话目录整个复制到
   `<DSH_HOME>/.w2m-restore-backups/sessions-<UTC>/<projectKey>/<id>/`（保留客户端留在目录里的每个文件），
   删除原目录，再写入还原日志；每个被替换的会话在结果里以
@@ -145,6 +162,32 @@ dispose 归属。`backup_status` 同样只做只读解析，所以"挂载/查询
 它**不**表示"停止 DSH 客户端"或"绕过注册表竞态"：注册表仍然走"计划 → 原子写 → 读回 → 报告残留风险"，
 因为本实现没有任何办法阻止客户端用内存里的副本覆盖 `storages/workspace.json`。
 
+### 4.4 路径、命名、保留与状态（加固边界）
+
+- **清单校验**：`manifest.files` 的每一条先检查 `kind` 与 `rel` 前缀一致（`project/`、`sessions/`、
+  `profile/`）、没有空段/`.`/`..`/NUL 字节、没有重复目标、`size` 与 `sha256` 合法；不合法在任何写盘之前返回
+  `BACKUP_ARCHIVE_UNREADABLE`。通过后才进入路径解析。
+- **还原路径**：project/profile 条目先过词法 `safeArchiveTarget`，再对目标目录取"最深存在前缀"的
+  `realpath` 并按 `path.relative` 判断包含；`lstat` 会识别悬空符号链接，`realpath` 失败即拒绝。
+  项目目标里的 symlink/junction 指向外部、或 profile 条目逃出 profile 时，返回
+  `BACKUP_RESTORE_PATH_UNSAFE`，在任何写入之前拒绝。目标已存在但不是普通文件、是符号链接（含悬空链接）、
+  或目标文件是目录/不可读时，profile 直接返回 `BACKUP_WRITE_FAILED`；project 进入
+  `plan.project.conflicts` / `unreadable` 并跳过，不再抛出 `EISDIR/EACCES`。
+- **会话目录名**：只有 `keepSessionIds` / `keepIds` 会把归档 header 的 `id` 当目录名；这条路径统一走
+  `isSafeSessionId`，不安全的 id 返回 `BACKUP_SESSION_ID_INVALID`（见 §4.2）。
+- **归档命名**：`backup-YYYYMMDD-HHMMSS[-label][-N].zip`。同一秒同一 label 的第二次 create 自动追加
+  `-2`、`-3`，不会经 `writeFileAtomic` 静默覆盖第一个归档。
+- **保留策略**：`pruneArchives` 只匹配并删除上述命名、且是普通文件（`lstat`，不跟随符号链接）的归档；`backupRoot` 里用户自己放的
+  `notes.zip` 之类不会被当成备份删除，符号链接也不会进入 `prune`/`list`/`health` 的归档计数。`backup_list` 也只列出同样命名的归档，`total` 是完
+  整计数，`limit`/`offset` 只切页，`truncated` 表示还有下一页。刚写入的归档会被显式保护：即使它的 mtime
+  与旧归档相同，本轮 prune 也不会把它删掉。
+- **状态体检**：`backup_status` 与面板 `…/archive/status` 的 `health` 报告 `archive_root_exists`、
+  `archive_root_writable`、`archive_files`、`archive_total_bytes`、`archive_total`、`newest_age_seconds`、
+  `free_bytes`、`max_total_bytes`、`keep_backups` 与 `warnings`；归档根不存在时只报告状态，不创建目录。
+- **导入路径**：面板的 `verify` / `restore` 只接受位于 `backup_root`、`dsh_home`、`project_root`、
+  `workspace` 或系统临时目录内的归档；`resolveImportPath` 用 `path.relative` 做包含判断，Windows 大小写
+  不敏感路径不会被误判。导入 ZIP 先验 `maxImportBytes` 再读入，服务器路径同样受上限约束。
+
 ## 5. 启用
 
 只启用归档行（`dsh-backup` 保持关闭）：
@@ -178,12 +221,18 @@ node --test --test-force-exit test/backup-wiring.test.mjs
 
 端到端用例全部跑在临时目录里（临时 `DSH_HOME` + 临时项目 + 临时归档根），不碰真实的 home、真实的仓库和
 真实注册表；官方 ZIP 由 `test/helpers/official-session-zip.mjs` 的独立 stored-ZIP 写入器生成，不复用生产写入器。
+`backup-subplugin-e2e.test.mjs` 的 hardening 组还覆盖：总大小拒绝、同秒同名防覆盖、保留策略不误删外部 ZIP、
+`limit`/`offset` 分页、apply 中途失败回滚、profile 路径穿越、junction 逃逸、manifest 的 NUL 路径、
+归档路径为目录时的结构化拒绝、损坏会话在
+`includeSessions:false` 下跳过、非法 session id、会话集合/替换目录回滚。
 
 ## 7. 边界
 
 - **不复制**仓库布局、清单格式、加密信封：那些仍是 BACKUP-DESIGN 的协议，本文不改一个字。
 - **不新增**第二条写盘实现：归档写 `backupRoot`，还原写目标项目/`$DSH_HOME`，导入写 `$DSH_HOME`，都走
-  `src/backup/zip.mjs`、`session-zip.mjs`、`atomic.mjs` 这些被其它测试覆盖的底层。
+  `src/backup/zip.mjs`、`session-zip.mjs`、`atomic.mjs` 这些被其它测试覆盖的底层。归档写入用
+  `writeZipFile` 逐条目读/压缩/写临时文件，峰值内存是"最大单文件 + 压缩副本"而不是"整个项目 + 整个 ZIP"；
+  总大小、条目数（非 Zip64 最多 65534，0xffff 是哨兵）与单条目/偏移（4 GiB）在写盘前检查，容器仍是普通 ZIP（非 Zip64）。
 - 归档是**明文** ZIP（按契约）；需要信封/账户绑定的场景是 `dsh-backup` 的 sealed 仓库，不是这个工具面。
 - 导入/还原**默认不会修改已有会话**：只创建新 id 的目录；`keepIds`/`keepSessionIds` 冲突时拒绝而不是覆盖。
   唯一的替换路径是显式 `forceRunning: true`：先整目录备份到 `.w2m-restore-backups/sessions-<UTC>/`，再替换，

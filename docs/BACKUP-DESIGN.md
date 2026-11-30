@@ -233,6 +233,23 @@
 4. 加密参数（scrypt N/r/p、salt）**永远随文件**，不是程序常量；算法替换 = 新 `cipher`/`kdf.algo` 值，旧文件继续可读。
 5. 任何协议字段变更必须同时改：本文、`test/backup-protocol.test.mjs`、`docs/DEV-PLAN` 的版本计划。
 
+### 9.1 归档 ZIP 的兼容边界（`dsh-backup-plugin`）
+
+归档工具面复用同一套 ZIP 容器与清单，但它是**独立协议族**，不与仓库快照共用版本号：
+
+- 清单标识保持 `format: "w2m-dsh-backup/archive"`、`version: 1`、`tool: "w2m-dsh-backup-plugin"`；
+  v1 只新增可选字段。`limits: {max_file_bytes, max_total_bytes}`、`skipped`、`counts` 都是可选/加法字段，
+  旧读方忽略它们仍能读归档。条目布局不变：`manifest.json` + `project/…` + `sessions/…` + `profile/…`。
+- 容器是**普通 ZIP，不是 Zip64**。写方在写盘前拒绝：条目数达到 65535（0xffff 是 Zip64 哨兵，非 Zip64 最多 65534）、
+  单条目/偏移/中央目录达到或超过 4 GiB、未压缩总字节超过 `maxTotalBytes`（默认 2 GiB）。读方对超过 32 位字段的归档返回不可读，不"尽力解析"。
+- 写方对每个条目核对清单 `sha256`；源文件在扫描哈希与实际写入之间变化或消失时返回
+  `BACKUP_ZIP_SOURCE_CHANGED` / `BACKUP_SOURCE_CHANGED`，不写出清单与内容不一致的归档。
+- 新增错误码均为加法：`BACKUP_ARCHIVE_TOO_LARGE`、`BACKUP_SOURCE_CHANGED`、`BACKUP_SESSION_ID_INVALID`、
+  `BACKUP_RESTORE_PATH_UNSAFE`、`BACKUP_RESTORE_ROLLBACK_FAILED`、`BACKUP_IMPORT_TOO_LARGE`、
+  `BACKUP_ZIP_TOO_LARGE`、`BACKUP_ZIP_SOURCE_CHANGED`。UI 未识别的码按 `detail` 展示即可。
+- 归档命名、保留策略、`backup_list` 分页与 `backup_status.health` 是工具面行为，不是仓库协议；
+  详见 [BACKUP-SUBPLUGIN.md](BACKUP-SUBPLUGIN.md) §4.4。
+
 ## 10. 组件边界（v3.4.7）
 
 | 模块 | 职责 | 写盘？ |
