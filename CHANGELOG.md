@@ -16,6 +16,8 @@ All notable changes to this project are documented here.
 - 版本号推进到 `3.8.5`，避免复用已存在但未发布的 `v3.8.4` tag；5 个版本引用文件同步更新。
 - clean-runner 工具面修复：`w2m_joint_round` 仍只在可读到本机设备身份时挂载；`tools-surface` 快照与
   `defineTool` shim 用例显式注入一次性 `device.json`，不再依赖宿主 `~/.dsh/xclient/device.json`。
+- `backup-subplugin-e2e` 的回滚用例改为跨平台触发真实写入失败：Windows 用文件占位，Linux/macOS 用
+  只读父目录；并让可写文件排在阻塞项之前，回滚断言不再因归档排序而空跑。
 - 没有新增工具名、面板路由或 relay 协议变更；备份仍以 [BACKUP-DESIGN.md](docs/BACKUP-DESIGN.md) 与
   [BACKUP-SUBPLUGIN.md](docs/BACKUP-SUBPLUGIN.md) 为准。
 

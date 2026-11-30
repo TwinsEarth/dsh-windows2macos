@@ -32,7 +32,7 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { apply, TOOL_NAMES } from '../src/plugin/backup-plugin.mjs';
@@ -846,23 +846,45 @@ describe('dsh-backup-plugin hardening: bounds, collision, traversal and rollback
   });
 
   it('rolls project files back when a later target cannot be written', () => {
-    put(join(project, 'rollback-a.txt'), 'A');
-    put(join(project, 'blocked', 'b.txt'), 'B');
-    writeFileSync(join(target, 'blocked'), 'this is a file, so the child directory cannot be created');
-    const built = createZipBackup({ config: config(), label: 'rollback' });
-    assert.equal(built.ok, true, built.detail);
-    const applied = restoreZipBackup({
-      archive: built.archive,
-      config: config(),
-      mode: 'apply',
-      confirm: 'restore',
-      targetProject: target,
-    });
-    assert.equal(applied.ok, false);
-    assert.equal(applied.reason_code, 'BACKUP_WRITE_FAILED');
-    assert.equal(applied.rolled_back, true, JSON.stringify(applied.rollback));
-    assert.equal(existsSync(join(target, 'rollback-a.txt')), false, 'the file written before the failure was removed');
-    assert.equal(readFileSync(join(target, 'blocked'), 'utf8'), 'this is a file, so the child directory cannot be created');
+    // Keep the writable file ahead of the blocker in manifest order: the archive is sorted by rel, so
+    // "a-rollback.txt" is written first and "z-blocked/b.txt" is the later failure that must undo it.
+    put(join(project, 'a-rollback.txt'), 'A');
+    put(join(project, 'z-blocked', 'b.txt'), 'B');
+    const blocker = join(target, 'z-blocked');
+    const readOnlyDirectory = process.platform !== 'win32';
+    if (readOnlyDirectory) {
+      // POSIX has no "file blocks a child path" write failure: lstat reports ENOTDIR, which the restore
+      // planner correctly classifies as a blocked target before any write. A read-only parent reaches
+      // the same rollback path through an actual EACCES at write time, on both Linux CI and macOS.
+      rmSync(blocker, { recursive: true, force: true });
+      mkdirSync(blocker, { recursive: true });
+      chmodSync(blocker, 0o555);
+    } else {
+      writeFileSync(blocker, 'this is a file, so the child directory cannot be created');
+    }
+    try {
+      const built = createZipBackup({ config: config(), label: 'rollback' });
+      assert.equal(built.ok, true, built.detail);
+      const applied = restoreZipBackup({
+        archive: built.archive,
+        config: config(),
+        mode: 'apply',
+        confirm: 'restore',
+        targetProject: target,
+      });
+      assert.equal(applied.ok, false);
+      assert.equal(applied.reason_code, 'BACKUP_WRITE_FAILED');
+      assert.equal(applied.rolled_back, true, JSON.stringify(applied.rollback));
+      assert.equal(existsSync(join(target, 'a-rollback.txt')), false, 'the file written before the failure was removed');
+      if (readOnlyDirectory) {
+        assert.equal(statSync(blocker).isDirectory(), true);
+        assert.equal(existsSync(join(blocker, 'b.txt')), false, 'the blocked child was not created');
+      } else {
+        assert.equal(readFileSync(blocker, 'utf8'), 'this is a file, so the child directory cannot be created');
+      }
+    } finally {
+      if (readOnlyDirectory) chmodSync(blocker, 0o755);
+    }
   });
 
   it('refuses a profile entry that traverses out of the profile directory', () => {
