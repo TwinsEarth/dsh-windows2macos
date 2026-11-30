@@ -69,6 +69,12 @@ export function buildSignalingUrl(url, { room, role, peerId, token = '', protoco
       detail: `signalUrl must be ws: or wss:, got ${parsed.protocol}`,
     };
   }
+  // The signaling server matches the upgrade path byte-for-byte. A trailing slash is the easiest
+  // configuration mistake to make and used to surface only as an opaque `error` event before join,
+  // so normalise it here rather than asking an operator to rediscover the rule from a 404.
+  if (parsed.pathname.length > 1 && parsed.pathname.endsWith('/')) {
+    parsed.pathname = parsed.pathname.replace(/\/+$/, '');
+  }
   if (typeof room !== 'string' || room.trim() === '') {
     return { ok: false, code: SIGNAL_CODE.BAD_URL, detail: 'room is empty' };
   }
@@ -112,6 +118,33 @@ export function redactSignalingUrl(url) {
  */
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Turn a WebSocket `error` event into a bounded, useful sentence.
+ *
+ * A browser-style event exposes almost nothing; Node's undici implementation puts the reason on
+ * `event.error` or `event.message` (for a 401/404 the text is "Received network error or non-101
+ * status code"). Before 3.8.6 the client collapsed all of these to "WebSocket error", which made a
+ * rejected upgrade indistinguishable from a torn TCP connection. The URL is deliberately not
+ * repeated here: `diagnostics()` already carries it with the token redacted.
+ *
+ * @param {any} event
+ * @returns {string}
+ */
+function describeSocketError(event) {
+  const pieces = [];
+  const message = event?.message;
+  if (typeof message === 'string' && message !== '') pieces.push(message);
+  const inner = event?.error;
+  const innerMessage = inner instanceof Error ? inner.message : typeof inner === 'string' ? inner : '';
+  if (innerMessage !== '' && !pieces.includes(innerMessage)) pieces.push(innerMessage);
+  const code = inner?.code ?? event?.code;
+  if (typeof code === 'string' && code !== '') pieces.push(`code=${code}`);
+  if (typeof event?.type === 'string' && event.type !== '' && event.type !== 'error') {
+    pieces.push(`type=${event.type}`);
+  }
+  return pieces.length === 0 ? 'WebSocket error' : `WebSocket error: ${pieces.join(' / ')}`;
 }
 
 /**
@@ -202,6 +235,12 @@ export class SignalingClient extends EventEmitter {
     this.state = 'idle';
     this.peer = null;
     this.joinedAt = null;
+    this.connectStartedAt = null;
+    this.openedAt = null;
+    this.joinSentAt = null;
+    this.closeCode = null;
+    this.closeReason = null;
+    this.timings = { connect_ms: null, join_ms: null };
     this.closedReason = null;
     this.lastError = null;
     this.pendingConnect = null;
@@ -248,6 +287,7 @@ export class SignalingClient extends EventEmitter {
     this.state = 'connecting';
     this.closedReason = null;
     this.lastError = null;
+    this.connectStartedAt = this.now();
     this.pendingConnect = new Promise((resolve) => {
       let settled = false;
       const finish = (value) => {
@@ -281,6 +321,11 @@ export class SignalingClient extends EventEmitter {
       this.socket = socket;
       const onOpen = () => {
         this.state = 'joining';
+        this.openedAt = this.now();
+        this.joinSentAt = this.openedAt;
+        if (this.connectStartedAt !== null) {
+          this.timings.connect_ms = Math.max(0, this.openedAt - this.connectStartedAt);
+        }
         this.#sendRaw({
           type: 'join',
           room: this.room,
@@ -301,6 +346,9 @@ export class SignalingClient extends EventEmitter {
             clearTimeout(joinTimer);
             this.state = 'joined';
             this.joinedAt = this.now();
+            if (this.joinSentAt !== null) {
+              this.timings.join_ms = Math.max(0, this.joinedAt - this.joinSentAt);
+            }
             this.peer = typeof message.peer === 'string' ? message.peer : null;
             this.#startHeartbeat();
             finish({ ok: true, peer: this.peer, room: this.room, role: this.role });
@@ -312,14 +360,14 @@ export class SignalingClient extends EventEmitter {
         };
       };
       const onMessage = (event) => this.#onMessage(event);
-      const onError = () => {
-        const detail = 'WebSocket error';
+      const onError = (event) => {
+        const detail = describeSocketError(event);
         this.#reportError({ code: SIGNAL_CODE.SEND_FAILED, detail });
         if (this.pendingConnect !== null) {
           finish({
             ok: false,
             code: SIGNAL_CODE.SEND_FAILED,
-            detail: 'WebSocket error before the join completed',
+            detail: `WebSocket error before the join completed (${detail})`,
           });
           try {
             socket.close();
@@ -328,15 +376,23 @@ export class SignalingClient extends EventEmitter {
           }
         }
       };
-      const onClose = () => {
+      const onClose = (event) => {
+        const closeCode = Number.isInteger(event?.code) ? event.code : null;
+        const closeReason = typeof event?.reason === 'string' ? event.reason : null;
+        const closeDetail =
+          closeCode === null && closeReason === null
+            ? 'socket closed before join'
+            : `socket closed before join (code=${closeCode ?? '?'}${closeReason ? `, reason=${closeReason}` : ''})`;
+        this.closeCode = closeCode;
+        this.closeReason = closeReason;
         const wasJoined = this.state === 'joined';
         this.state = 'closed';
         this.#clearHeartbeat();
         if (this.pendingConnect !== null) {
-          finish({ ok: false, code: SIGNAL_CODE.CLOSED, detail: 'socket closed before join' });
+          finish({ ok: false, code: SIGNAL_CODE.CLOSED, detail: closeDetail });
         }
         if (this.pendingJoin !== null) {
-          this.pendingJoin.reject(SIGNAL_CODE.CLOSED, 'socket closed before join');
+          this.pendingJoin.reject(SIGNAL_CODE.CLOSED, closeDetail);
           this.pendingJoin = null;
         }
         this.#rejectPeer(SIGNAL_CODE.CLOSED, 'socket closed while waiting for a peer');
@@ -436,6 +492,10 @@ export class SignalingClient extends EventEmitter {
       peer: this.peer,
       url: redactSignalingUrl(this.url),
       joined_at: this.joinedAt,
+      opened_at: this.openedAt,
+      close_code: this.closeCode,
+      close_reason: this.closeReason,
+      timings: { ...this.timings },
       last_pong_at: this.lastPongAt,
       reason: this.closedReason,
       last_error: this.lastError,

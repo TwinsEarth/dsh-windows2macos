@@ -2,6 +2,75 @@
 
 All notable changes to this project are documented here.
 
+## [3.8.6] — 2026-12-01
+
+> 3.8.6 是 P2P/WebRTC 的可观测性与恢复力版本。它不新增工具名、面板路由或 relay 协议，只修正
+> 2026-11-30 夜测暴露的三类问题：信令失败被折叠成一句 `WebSocket error`、信令服务把普通 GET
+> 误报成 404、以及 pool 把“已挂载”当成“可用”导致 `p2p_webrtc_probe` 在 3 个 peer 全 failed
+> 时仍显示 ready。
+
+### 信令与恢复力
+
+- **失败原因可读**：`SignalingClient` 现在把 WebSocket `error` 事件的 `message` / `error.message` /
+  `code` 带进 `last_error.detail`，401、404、非 101 响应和 TCP 断开不再都显示为 `WebSocket error`。
+  `close` 事件同时记录 `close_code` / `close_reason`。
+- **路径规范化**：`buildSignalingUrl` 去掉信令路径末尾的 `/`，避免 `ws://host:8790/w2m/webrtc/`
+  在服务端按字节匹配时落到 404。
+- **服务端不再误报 404**：`/healthz` 与 `/health` 一样返回 200；对升级路径的普通 HTTP GET 返回
+  `426 Upgrade Required` 和 `websocket_path`，而不是让运维误以为路由消失。
+- **有界重试**：`WebRtcTransportPool` 对可恢复的 `WEBRTC_SIGNAL_*` 启动失败默认重试 3 次（线性
+  500 ms 退避），`startAttempts` / `retryBackoffMs` 可调；缺少 peer key、provider 未安装等确定性
+  失败不重试，仍立即返回命名错误。
+- **可用性与挂载分离**：`pool.diagnostics()` 新增 `ready` / `state` / `ready_peers` / `failed_peers`；
+  `ready` 只在所有已跟踪 peer 都 ready 时为 true，空 pool 或全 failed 不再显示 ready。插件公开状态
+  用 `pool.ready` 表示可用、`pool.mounted` 表示 pool 已挂载；修复路由仍以 `mounted` 判断是否需要重建。
+- **性能字段**：每个 peer 的 `connect_ms`、`join_ms`、`handshake_ms` 进入诊断快照，便于在四机矩阵中
+  固化阈值，而不是只看 `rtt_ms`。
+
+### 没有改变
+
+- 没有新增或重命名任何 `w2m_*` / `backup_*` / `p2p_webrtc_*` 工具。
+- 没有改变 relay HTTP/SSE 协议、任务派发字段、PlanA/PlanB 轮次格式或 fail-closed 语义。
+- 没有改变 3.8.5 的备份&还原加固内容。
+
+### 验证（2026-12-01）
+
+- P2P WebRTC 定向回归：**25 suites / 115 tests / 115 pass / 0 fail**。
+- 信令新增用例覆盖 `/healthz`、升级路径 426、失败原因保留、尾斜杠规范化和 connect/join 计时。
+- Pool 新增用例覆盖瞬时 `WEBRTC_SIGNAL_SEND_FAILED` 重试与“全 failed 不等于 ready”。
+- 四机 3.8.6 真机矩阵（ToFuture / macmini / IM2A / HSD）：3/3 peer ready，6 对 1 MB 双向回显
+  6/6 成功、12 方向校验通过；`connect_ms` 23–29、`join_ms` 9–12、`rtt_ms` 8–28；路径 direct/relay 混合。
+- 四机 PlanB 完整闭环：4 份 proposal 经 P2P 到达，4/4 票 tally，winner `pr_a9c003c7930d5782`，
+  final plan sha `12e0a5f4…` 已落到全部参与节点（3 个远端 `tallied`）。
+- 完整发布门禁以 `scripts/preflight.mjs` 与 Release workflow 的干净 CI 输出为准。
+
+## [3.8.5] — 2026-11-30
+
+> 3.8.5 是 3.8.4 发布候选的重新切版。3.8.4 的 tag 已创建，但 Release preflight 在干净 CI 环境失败，
+> npm 与 GitHub Packages 均未发布；本版承接同一份备份&还原加固，并带上 clean-runner 工具面隔离修复，
+> 作为可发布的稳定版。六个 `backup_*` 工具名、面板路由和 relay 协议均未变化。
+
+### 与 3.8.4 的差异
+
+- 备份&还原加固内容与 3.8.4 相同：流式 ZIP 写入与整包 SHA-256、大小/Zip64 上限、源文件变化检测、
+  结构化归档读取失败、manifest/path 安全、悬空 symlink、还原事务回滚、导入回滚、会话 symlink 拒绝、
+  归档命名防覆盖、`pruneArchives` protect、`backup_list` 分页和 `status.health`。
+- 版本号推进到 `3.8.5`，避免复用已存在但未发布的 `v3.8.4` tag；5 个版本引用文件同步更新。
+- clean-runner 工具面修复：`w2m_joint_round` 仍只在可读到本机设备身份时挂载；`tools-surface` 快照与
+  `defineTool` shim 用例显式注入一次性 `device.json`，不再依赖宿主 `~/.dsh/xclient/device.json`。
+- `backup-subplugin-e2e` 的回滚用例改为跨平台触发真实写入失败：Windows 用文件占位，Linux/macOS 用
+  只读父目录；并让可写文件排在阻塞项之前，回滚断言不再因归档排序而空跑。
+- Release preflight 的 DPAPI 跳过预算从 7 校正为 8：`backup-machine-key` 实际已有 3 条真实 Windows
+  DPAPI 断言（另 1 条在 `backup-access`、4 条在 subplugin 路由），原注释仍按 2 条统计。
+- 没有新增工具名、面板路由或 relay 协议变更；备份仍以 [BACKUP-DESIGN.md](docs/BACKUP-DESIGN.md) 与
+  [BACKUP-SUBPLUGIN.md](docs/BACKUP-SUBPLUGIN.md) 为准。
+
+### 验证（2026-11-30）
+
+- 完整发布门禁以 Release workflow 的 `preflight`、`test:e2e` 和打包核验输出为准。
+- 3.8.4 的备份回归基线：**153 suites / 688 tests / 679 pass / 9 skipped / 0 fail**；subplugin 定向
+  **9 suites / 61 tests / 61 pass / 0 fail**；全仓 ESLint **0 errors / 314 warnings**。
+
 ## [3.8.4] — 2026-11-30
 
 > 3.8.4 是备份&还原子插件的加固版：不改变六个工具的名称、面板路由或仓库布局，重点收紧归档写入、

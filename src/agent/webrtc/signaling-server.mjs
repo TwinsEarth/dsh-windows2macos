@@ -217,20 +217,51 @@ export async function createSignalingServer({
   const counters = { connections: 0, joins: 0, signals: 0, rejected: 0, max_rooms: 0 };
 
   const httpServer = createServer((request, response) => {
-    if (request.url === '/health' || request.url?.startsWith('/health?')) {
+    const requestUrl = request.url ?? '/';
+    if (requestUrl === '/health' || requestUrl.startsWith('/health?') || requestUrl === '/healthz' || requestUrl.startsWith('/healthz?')) {
       const body = JSON.stringify({
         ok: true,
         protocol: WEBRTC_PROTOCOL,
+        service: 'w2m-webrtc-signal',
+        websocket_path: path,
         rooms: rooms.size,
         peers: [...rooms.values()].reduce((total, room) => total + room.size, 0),
         uptime_ms: Date.now() - startedAt,
+        counters: { ...counters },
       });
       response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
       response.end(body);
       return;
     }
+    // A plain GET to the upgrade path is not a missing route. Returning 404 here is what made the
+    // 2026-11-30 fleet test blame a healthy server: the only way to use this path is an RFC 6455
+    // upgrade, so the honest answer is 426 with the path and the protocol in the body.
+    if (requestUrl === path || requestUrl.startsWith(`${path}?`)) {
+      const body = JSON.stringify({
+        ok: false,
+        error: 'upgrade_required',
+        protocol: WEBRTC_PROTOCOL,
+        websocket_path: path,
+        detail: 'this path only accepts a WebSocket upgrade (RFC 6455), not a plain HTTP GET',
+      });
+      response.writeHead(426, {
+        'content-type': 'application/json',
+        'cache-control': 'no-store',
+        connection: 'close',
+        upgrade: 'websocket',
+      });
+      response.end(body);
+      return;
+    }
     response.writeHead(404, { 'content-type': 'application/json' });
-    response.end(JSON.stringify({ ok: false, error: 'not_found' }));
+    response.end(
+      JSON.stringify({
+        ok: false,
+        error: 'not_found',
+        health_paths: ['/health', '/healthz'],
+        websocket_path: path,
+      }),
+    );
   });
 
   /**

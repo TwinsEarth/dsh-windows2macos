@@ -662,7 +662,9 @@ export class P2PWebRtcService {
     const peers = Array.isArray(diagnostics?.peers) ? diagnostics.peers : [];
     return {
       mode: 'pool',
-      ready: status.ready === true,
+      ready: status.usable === true,
+      mounted: status.mounted === true || status.ready === true,
+      state: status.state ?? (status.usable === true ? 'ready' : 'idle'),
       owner: status.owner ?? null,
       machine_id: status.machine_id ?? null,
       signal_url: status.signal_url ?? null,
@@ -996,7 +998,7 @@ export class P2PWebRtcService {
         plugin: name,
         mode: this.mode,
         config: describeConfig(this.cfg),
-        state: pool.ready === true ? (peerStatus?.state ?? 'pool-ready') : 'idle',
+        state: pool.ready === true ? (peerStatus?.state ?? 'pool-ready') : (pool.state ?? 'idle'),
         transport: null,
         pool,
         peer: peerStatus,
@@ -1239,7 +1241,7 @@ export function registerP2pWebRtcRepairRoute(ctx, service) {
       fetch: async () => {
         let before = null;
         try { before = service.status(); } catch { /* status is best-effort */ }
-        if (before?.pool?.ready === true) {
+        if (before?.pool?.mounted === true || before?.pool?.ready === true) {
           return Response.json(
             {
               ok: true,
@@ -1247,7 +1249,7 @@ export function registerP2pWebRtcRepairRoute(ctx, service) {
               pool: before.pool,
               status: before,
               provider: null,
-              stages: [{ name: 'pool', ok: true, detail: 'already ready' }],
+              stages: [{ name: 'pool', ok: true, detail: 'already mounted' }],
             },
             { headers: { 'cache-control': 'no-store' } },
           );
@@ -1309,7 +1311,7 @@ export function registerP2pWebRtcRepairRoute(ctx, service) {
         }
         let after = null;
         try { after = service.status(); } catch { /* status is best-effort */ }
-        const ok = result?.ok === true && after?.pool?.ready === true;
+        const ok = result?.ok === true && (after?.pool?.mounted === true || after?.pool?.ready === true);
         const payload = {
           ...result,
           ok,
@@ -1328,14 +1330,14 @@ export function registerP2pWebRtcRepairRoute(ctx, service) {
         if (!ok && typeof payload.code !== 'string') {
           payload.code = 'WEBRTC_REPAIR_FAILED';
           if (payload.detail === undefined || payload.detail === null) {
-            payload.detail = 'the repair call did not publish a ready shared pool';
+            payload.detail = 'the repair call did not publish a mounted shared pool';
           }
         }
         stages.push({
           name: 'pool',
           ok,
           code: ok ? null : (payload.code ?? null),
-          detail: ok ? 'pool ready' : (payload.detail ?? null),
+          detail: ok ? 'pool mounted' : (payload.detail ?? null),
         });
         return Response.json(payload, {
           status: ok ? 200 : 502,

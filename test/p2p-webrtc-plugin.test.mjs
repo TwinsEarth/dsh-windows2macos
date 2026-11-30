@@ -504,7 +504,8 @@ describe('dsh-p2p-webrtc pool mode (v3.6.0 P2)', () => {
       await definitions.find((definition) => definition.name === 'p2p_webrtc_status').execute({}),
     );
     assert.equal(status.mode, 'pool');
-    assert.equal(status.pool.ready, true);
+    assert.equal(status.pool.mounted, true);
+    assert.equal(status.pool.ready, false, 'a mounted pool with no peers is not usable');
     assert.equal(status.pool.owner, P2P_WEBRTC_POOL_OWNER);
     assert.equal(status.pool.machine_id, 'machine-a');
     assert.deepEqual(status.pool.peers, []);
@@ -639,7 +640,8 @@ describe('dsh-p2p-webrtc pool mode (v3.6.0 P2)', () => {
     assert.equal(registry.state().pool, pool);
 
     const status = service.status();
-    assert.equal(status.pool.ready, true);
+    assert.equal(status.pool.mounted, true);
+    assert.equal(status.pool.ready, false, 'a mounted pool with no peers is not usable');
     assert.equal(status.pool.owner, P2P_WEBRTC_POOL_OWNER);
 
     const stopped = await service.stop({ confirm: 'pool-stop' });

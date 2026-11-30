@@ -26,6 +26,7 @@ import { TOOL_NAMES as P2P_TOOL_NAMES } from '../src/plugin/p2p-webrtc-plugin.mj
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
+const pluginPkg = JSON.parse(readFileSync(join(ROOT, 'plugin.json'), 'utf8'));
 const patch = readFileSync(join(ROOT, 'cordis.patch.yml'), 'utf8');
 const NOW = Date.parse('2026-11-23T10:00:00.000Z');
 
@@ -160,7 +161,7 @@ function serviceConfig(overrides = {}) {
 
 describe('dsh-teams wiring', () => {
   it('declares the export, the lib seam, and the 41-tool package description', () => {
-    assert.equal(pkg.version, '3.8.4');
+    assert.equal(pkg.version, pluginPkg.version);
     assert.equal(pkg.exports['./dsh-teams'], './lib/teams-plugin.js');
     assert.ok(existsSync(join(ROOT, 'lib/teams-plugin.js')));
     assert.ok(existsSync(join(ROOT, 'src/plugin/teams-plugin.mjs')));

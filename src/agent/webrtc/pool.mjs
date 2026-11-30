@@ -62,6 +62,32 @@ export const WEBRTC_POOL_CODE = Object.freeze({
 /** How long a resolved peer key is reused before the relay is asked again. */
 export const PEER_KEY_CACHE_TTL_MS = 5 * 60 * 1000;
 
+/** A transient signaling failure is retried this many times inside one `ensure()`. */
+export const DEFAULT_START_ATTEMPTS = 3;
+
+/** Linear backoff between start attempts. Short enough for a dispatch, long enough to clear a blip. */
+export const DEFAULT_RETRY_BACKOFF_MS = 500;
+
+const sleep = (ms) =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+/**
+ * Whether a start failure may succeed on a second attempt.
+ *
+ * A missing peer key, a bad config and a provider that is not installed are facts about this
+ * machine, not a blip; retrying them only delays the caller's error. Signaling codes are the
+ * opposite: a WebSocket that was rejected before join (proxy, DNS, server restart, a brief 5xx) is
+ * exactly what the 2026-11-30 fleet run produced, and one retry would have kept the round alive.
+ *
+ * @param {string} code
+ * @returns {boolean}
+ */
+export function isRetryableStartCode(code) {
+  return typeof code === 'string' && (code.startsWith('WEBRTC_SIGNAL_') || code === 'WEBRTC_POOL_START_FAILED');
+}
+
 /**
  * Which side of a pair is the signaling host.
  *
@@ -199,6 +225,14 @@ export class WebRtcTransportPool {
     this.maxPeers =
       Number.isInteger(options.maxPeers) && options.maxPeers > 0 ? options.maxPeers : Number.MAX_SAFE_INTEGER;
     this.deviceKey = options.deviceKey ?? null;
+    this.startAttempts =
+      Number.isInteger(options.startAttempts) && options.startAttempts > 0
+        ? Math.min(options.startAttempts, 5)
+        : DEFAULT_START_ATTEMPTS;
+    this.retryBackoffMs =
+      Number.isFinite(Number(options.retryBackoffMs)) && Number(options.retryBackoffMs) >= 0
+        ? Number(options.retryBackoffMs)
+        : DEFAULT_RETRY_BACKOFF_MS;
     this.iceServersForPeer =
       typeof options.iceServersForPeer === 'function' ? options.iceServersForPeer : null;
     this.transportOptions = {
@@ -317,7 +351,7 @@ export class WebRtcTransportPool {
       bytes_sent: 0,
     };
     this.peers.set(peerMachineId, record);
-    record.inflight = this.#startPair(record);
+    record.inflight = this.#startPairWithRetry(record);
     const result = await record.inflight;
     record.inflight = null;
     return result;
@@ -462,6 +496,12 @@ export class WebRtcTransportPool {
       secure: diagnostics?.secure?.state ?? null,
       provider_ready: diagnostics?.provider?.ready ?? null,
       signal_peer: diagnostics?.signal_peer ?? null,
+      connect_ms: diagnostics?.signal?.timings?.connect_ms ?? null,
+      join_ms: diagnostics?.signal?.timings?.join_ms ?? null,
+      handshake_ms:
+        typeof diagnostics?.started_at === 'number' && typeof diagnostics?.secure_at === 'number'
+          ? Math.max(0, diagnostics.secure_at - diagnostics.started_at)
+          : null,
       started_at: record.last_started_at,
       last_used_at: record.last_used_at,
       starts: record.starts,
@@ -476,8 +516,20 @@ export class WebRtcTransportPool {
 
   /** A diagnostics snapshot for the whole pool. */
   diagnostics() {
+    const peers = [...this.peers.keys()]
+      .sort()
+      .map((peer) => this.peerStatus(peer))
+      .filter((entry) => entry !== null);
+    const readyPeers = peers.filter((entry) => entry.ok === true && entry.state === 'ready').length;
+    const failedPeers = peers.filter((entry) => entry.state === 'failed').length;
+    const ready = !this.closed && peers.length > 0 && readyPeers === peers.length;
+    const state = this.closed ? 'closed' : peers.length === 0 ? 'empty' : ready ? 'ready' : 'degraded';
     return {
       ok: !this.closed,
+      ready,
+      state,
+      ready_peers: readyPeers,
+      failed_peers: failedPeers,
       name: 'webrtc-v1-pool',
       machine_id: this.machineId,
       signal_url: this.signalUrl === '' ? '' : redactSignalingUrl(this.signalUrl),
@@ -486,12 +538,46 @@ export class WebRtcTransportPool {
       created_at: this.createdAt,
       max_peers: this.maxPeers === Number.MAX_SAFE_INTEGER ? null : this.maxPeers,
       peer_count: this.peers.size,
-      peers: [...this.peers.keys()]
-        .sort()
-        .map((peer) => this.peerStatus(peer))
-        .filter((entry) => entry !== null),
+      peers,
       stats: { ...this.stats },
     };
+  }
+
+  /**
+   * Start one pair, retrying only the failures that can clear on their own.
+   *
+   * `#startPair` already stops a half-built transport before returning a failure, so a retry starts
+   * from a clean provider and a fresh room connection. `record.starts` is the attempt count the
+   * status tool shows; `last_error.attempts` says how many were spent.
+   *
+   * @param {object} record
+   * @returns {Promise<object>}
+   */
+  async #startPairWithRetry(record) {
+    let last = null;
+    for (let attempt = 1; attempt <= this.startAttempts; attempt += 1) {
+      last = await this.#startPair(record);
+      if (last.ok === true) {
+        if (attempt > 1) record.last_error = null;
+        return last;
+      }
+      const retryable = isRetryableStartCode(last.code);
+      if (!retryable || attempt >= this.startAttempts) break;
+      await sleep(this.retryBackoffMs * attempt);
+    }
+    if (last !== null && last.ok !== true) {
+      last = {
+        ...last,
+        detail: `${last.detail ?? 'start failed'} (after ${Math.max(1, record.starts)} attempts)`,
+        attempts: Math.max(1, record.starts),
+      };
+      record.last_error = {
+        code: last.code,
+        detail: last.detail,
+        attempts: last.attempts,
+      };
+    }
+    return last;
   }
 
   /**

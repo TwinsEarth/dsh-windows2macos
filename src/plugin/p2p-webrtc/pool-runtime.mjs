@@ -419,7 +419,14 @@ export class WebRtcPoolRuntime {
     }
     return {
       ok: true,
+      // Compatibility: `ready` has always meant "a pool object is mounted". The health of that
+      // pool is `usable` (every tracked peer is ready); 3.8.5's fleet status used `ready` for both
+      // and therefore said ready while all three peers were failed. The plugin's public pool status
+      // reads `usable`, while the repair route still uses `mounted` to avoid rebuilding needlessly.
       ready: pool !== null,
+      mounted: pool !== null,
+      usable: diagnostics?.ready === true,
+      state: diagnostics?.state ?? (pool === null ? 'empty' : 'unknown'),
       owner: current.owner ?? this.owner,
       machine_id: this.machineId === '' ? null : this.machineId,
       signal_url: this.config.signal_url === '' ? null : redactSignalingUrl(this.config.signal_url),
