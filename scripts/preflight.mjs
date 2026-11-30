@@ -1042,10 +1042,10 @@ export const ACCEPTED_SKIPS = [
     key: 'dpapi-transport-is-windows-only',
     suite: /.*/,
     match: /^DPAPI is Windows-only$/,
-    maxCount: 7,
+    maxCount: 8,
     platforms: ['linux', 'darwin'],
     why:
-      'seven assertions drive the real DPAPI transport (two in backup-machine-key, one in backup-access, four ' +
+      'eight assertions drive the real DPAPI transport (three in backup-machine-key, one in backup-access, four ' +
       'subplugin route cases); DPAPI exists only on Windows. The file-lifecycle paths run everywhere with an ' +
       'injected runner, and the real transport runs on Windows in the compatibility job',
   },

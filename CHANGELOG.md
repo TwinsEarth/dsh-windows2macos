@@ -18,6 +18,8 @@ All notable changes to this project are documented here.
   `defineTool` shim 用例显式注入一次性 `device.json`，不再依赖宿主 `~/.dsh/xclient/device.json`。
 - `backup-subplugin-e2e` 的回滚用例改为跨平台触发真实写入失败：Windows 用文件占位，Linux/macOS 用
   只读父目录；并让可写文件排在阻塞项之前，回滚断言不再因归档排序而空跑。
+- Release preflight 的 DPAPI 跳过预算从 7 校正为 8：`backup-machine-key` 实际已有 3 条真实 Windows
+  DPAPI 断言（另 1 条在 `backup-access`、4 条在 subplugin 路由），原注释仍按 2 条统计。
 - 没有新增工具名、面板路由或 relay 协议变更；备份仍以 [BACKUP-DESIGN.md](docs/BACKUP-DESIGN.md) 与
   [BACKUP-SUBPLUGIN.md](docs/BACKUP-SUBPLUGIN.md) 为准。
 
