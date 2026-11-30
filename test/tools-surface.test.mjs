@@ -17,14 +17,31 @@
 
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, it } from 'node:test';
+import { after, describe, it } from 'node:test';
 
 // Same isolation as the behaviour suite: these tests own their operator-token input.
 process.env.W2M_OPERATOR_TOKEN_FILE = path.join(os.tmpdir(), 'w2m-tool-surface-test-no-token-' + process.pid);
 
 import * as plugin from '../src/plugin/tools.mjs';
+
+// `w2m_joint_round` is only mounted when a local device identity is readable. The snapshot must not
+// depend on the host that runs it (the first clean CI run exposed exactly that: 20 tools on a runner
+// with no `~/.dsh/xclient/device.json`). Pin a throwaway paired identity for every registration.
+const identityDir = fs.mkdtempSync(path.join(os.tmpdir(), 'w2m-tool-surface-identity-'));
+fs.writeFileSync(
+  path.join(identityDir, 'device.json'),
+  JSON.stringify({
+    machine_id: '3f2a9c14-6d1e-4a77-9f10-2c8b1d5e7a30',
+    machine_name: 'surface-fixture',
+    device_token: 'tok-surface-fixture',
+    rabbit_url: 'http://127.0.0.1:8787',
+  }),
+  'utf8',
+);
+after(() => fs.rmSync(identityDir, { recursive: true, force: true }));
 
 /** The 21 tools this release registers. Order is irrelevant; names are not. */
 const EXPECTED_NAMES = [
@@ -88,7 +105,7 @@ async function registerTools() {
       callback(ctx);
     },
   };
-  await plugin.apply(ctx, { autoStartAgent: false });
+  await plugin.apply(ctx, { autoStartAgent: false, stateDir: identityDir });
   return { tools, warnings };
 }
 

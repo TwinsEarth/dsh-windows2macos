@@ -44,6 +44,9 @@ All notable changes to this project are documented here.
 - `scripts/check-entrypoints.mjs`：全部 PASS；`git diff --check`：通过。
 - 发布门禁：把 `test:fleet-joint` / `test:misc` 的 20 个既有 suite 并入 `scripts.test`，使
   `ci.yml` / `release.yml` 的 suite wiring 与 `claims.test.mjs` 的覆盖检查一致；没有新增或改写测试行为。
+- CI 工具面隔离：`w2m_joint_round` 只在可读到本机设备身份时挂载；`tools-surface` 快照与
+  `defineTool` shim 用例现在显式注入一次性 `device.json`，使干净 checkout / CI 与已配对开发机都得到
+  同一 21 工具面，避免测试结果依赖宿主 `~/.dsh/xclient/device.json`。
 - 发布资料：3.8.3 的 `fleet-closure` / `fleet-round-sync` / `teams-b3` 三份自定义证据文件补充验收 schema
   必填元数据，原始观测内容未改写。
 - 完整发布门禁以 Release workflow 的 `preflight`、`test:e2e` 和打包核验输出为准。
