@@ -1,0 +1,55 @@
+{
+  "version": "3.8.5",
+  "case": "W2M-385-RELEASE-CANDIDATE",
+  "kind": "positive",
+  "requirement": "v3.8.5 四方发布前验证：版本引用一致、工具面隔离、验收证据校验、入口加载与发布包可构建。",
+  "machines": [
+    "MacMini (macOS)"
+  ],
+  "executed_at": "2026-11-30T17:49:06+08:00",
+  "executor": "agent",
+  "task_id": "w2m-385-release-2026-11-30",
+  "commands": [
+    [
+      "node",
+      "--test",
+      "--test-force-exit",
+      "test/claims.test.mjs",
+      "test/evidence.test.mjs",
+      "test/teams-plugin.test.mjs",
+      "test/tools-surface.test.mjs",
+      "test/tools.test.mjs"
+    ],
+    [
+      "node",
+      "scripts/check-entrypoints.mjs"
+    ],
+    [
+      "npx",
+      "eslint",
+      "."
+    ],
+    [
+      "npm",
+      "run",
+      "pack"
+    ]
+  ],
+  "result": {
+    "outcome": "ok",
+    "assertions": {
+      "version_refs": "package.json / plugin.json / .claude-plugin/plugin.json / marketplace.json / codex mcp-servers.toml = 3.8.5",
+      "focused_tests": 213,
+      "focused_suites": 35,
+      "focused_pass": 209,
+      "focused_skipped": 4,
+      "focused_fail": 0,
+      "entrypoints": "ALL ENTRY POINTS OK",
+      "eslint": "0 errors / 314 warnings",
+      "tarball_files": 723,
+      "tarball_bytes": 3382829,
+      "pack": "built"
+    }
+  },
+  "reproduce": "cd /Users/fang/w2m-3.8.5 && node --test --test-force-exit test/claims.test.mjs test/evidence.test.mjs test/teams-plugin.test.mjs test/tools-surface.test.mjs test/tools.test.mjs && node scripts/check-entrypoints.mjs && npm run pack"
+}

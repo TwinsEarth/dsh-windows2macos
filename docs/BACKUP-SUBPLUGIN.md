@@ -1,6 +1,6 @@
 # 备份子插件（`dsh-backup-plugin`）：独立挂载的归档工具面
 
-> 状态：**v3.5.5 实现，v3.8.4 加固**。定时仓库引擎的协议与仓库布局不变，仍以 [BACKUP-DESIGN.md](BACKUP-DESIGN.md) 为准；
+> 状态：**v3.5.5 实现，v3.8.5 加固**。定时仓库引擎的协议与仓库布局不变，仍以 [BACKUP-DESIGN.md](BACKUP-DESIGN.md) 为准；
 > 本文只描述 `dsh-backup` 与 `dsh-backup-plugin` **两个 bundle 行**、它们各自的默认值，以及归档行对外暴露的
 > 六个 `backup_*` 工具。v3.5.4 的草稿把归档行描述成"定时器 + 面板路由 + 工具"，那是把两个产品写成了一个；
 > 本版按实现改正，`test/backup-subplugin.test.mjs` 是这份描述的规格来源。

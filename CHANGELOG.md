@@ -2,6 +2,29 @@
 
 All notable changes to this project are documented here.
 
+## [3.8.5] — 2026-11-30
+
+> 3.8.5 是 3.8.4 发布候选的重新切版。3.8.4 的 tag 已创建，但 Release preflight 在干净 CI 环境失败，
+> npm 与 GitHub Packages 均未发布；本版承接同一份备份&还原加固，并带上 clean-runner 工具面隔离修复，
+> 作为可发布的稳定版。六个 `backup_*` 工具名、面板路由和 relay 协议均未变化。
+
+### 与 3.8.4 的差异
+
+- 备份&还原加固内容与 3.8.4 相同：流式 ZIP 写入与整包 SHA-256、大小/Zip64 上限、源文件变化检测、
+  结构化归档读取失败、manifest/path 安全、悬空 symlink、还原事务回滚、导入回滚、会话 symlink 拒绝、
+  归档命名防覆盖、`pruneArchives` protect、`backup_list` 分页和 `status.health`。
+- 版本号推进到 `3.8.5`，避免复用已存在但未发布的 `v3.8.4` tag；5 个版本引用文件同步更新。
+- clean-runner 工具面修复：`w2m_joint_round` 仍只在可读到本机设备身份时挂载；`tools-surface` 快照与
+  `defineTool` shim 用例显式注入一次性 `device.json`，不再依赖宿主 `~/.dsh/xclient/device.json`。
+- 没有新增工具名、面板路由或 relay 协议变更；备份仍以 [BACKUP-DESIGN.md](docs/BACKUP-DESIGN.md) 与
+  [BACKUP-SUBPLUGIN.md](docs/BACKUP-SUBPLUGIN.md) 为准。
+
+### 验证（2026-11-30）
+
+- 完整发布门禁以 Release workflow 的 `preflight`、`test:e2e` 和打包核验输出为准。
+- 3.8.4 的备份回归基线：**153 suites / 688 tests / 679 pass / 9 skipped / 0 fail**；subplugin 定向
+  **9 suites / 61 tests / 61 pass / 0 fail**；全仓 ESLint **0 errors / 314 warnings**。
+
 ## [3.8.4] — 2026-11-30
 
 > 3.8.4 是备份&还原子插件的加固版：不改变六个工具的名称、面板路由或仓库布局，重点收紧归档写入、
