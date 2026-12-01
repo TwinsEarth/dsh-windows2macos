@@ -292,7 +292,7 @@ function printProblems(problems) {
   for (const problem of problems) process.stderr.write(`  FAIL ${problem}\n`);
 }
 
-function report(version, result) {
+function report(version, result, success = 'GREEN: manifests, CHANGELOG, acceptance and packed tree agree') {
   const label = result.path === undefined ? '' : ` ${result.bytes} B  sha256 ${result.sha256}`;
   process.stdout.write(`\nrelease gate ${version}${label}\n`);
   if (result.problems.length > 0) {
@@ -300,13 +300,13 @@ function report(version, result) {
     process.stdout.write(`\nRED: ${result.problems.length} problem(s); do not tag\n`);
     return 1;
   }
-  process.stdout.write('  GREEN: manifests, CHANGELOG, acceptance and packed tree agree\n');
+  process.stdout.write(`  ${success}\n`);
   return 0;
 }
 
 function check(version) {
   const content = contentCheck(version);
-  return report(version, { problems: content.problems });
+  return report(version, { problems: content.problems }, 'GREEN: manifests, CHANGELOG and acceptance agree');
 }
 
 function prepare(version) {
