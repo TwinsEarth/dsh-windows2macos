@@ -12,9 +12,10 @@
  *   2. **The selection is per session and survives** what a re-render does to the browser: it lives
  *      in the host process, keyed by session id, and a read after a write returns it.
  *   3. **The selection reaches the dispatch path, and only when the caller named nothing.**
- *      `w2m_run` sends `target_machines: [id]` for replicate/split/pipeline and
- *      `executor_machine_id: id` for broadcast, an explicit `executor_machine_id` wins, and a
- *      dispatch belonging to another session is untouched.
+ *      `w2m_run` sends `target_machines: [id]` for every mode. Under broadcast it also sends
+ *      `executor_machine_id: id`, because the selected machine is both the target set and the one
+ *      machine that runs; an explicit `executor_machine_id` wins, and a dispatch belonging to
+ *      another session is untouched.
  *
  * The relay calls are stubbed at `globalThis.fetch` (the same harness shape `test/tools.test.mjs`
  * uses), so these tests assert the exact bytes this plugin would put on the wire.
@@ -443,11 +444,14 @@ describe('fleet-target: a selection becomes the dispatch fields the relay alread
     }
   });
 
-  it('names the executor for broadcast, and does not remove the observers', () => {
+  it('narrows broadcast to the selected machine instead of leaving the whole fleet as observers', () => {
     const routed = dispatchSelectionFields(selection, 'broadcast');
-    assert.deepEqual(routed.fields, { executor_machine_id: 'm1' });
-    assert.equal(routed.applied_as, 'executor_machine_id');
-    assert.equal('target_machines' in routed.fields, false, 'observers stay in the task');
+    assert.deepEqual(routed.fields, {
+      target_machines: ['m1'],
+      executor_machine_id: 'm1',
+    });
+    assert.equal(routed.applied_as, 'target_machines');
+    assert.equal(routed.fields.target_machines.length, 1, 'one selected machine is one target');
   });
 
   it('sends nothing at all when there is no selection', () => {
@@ -836,12 +840,12 @@ describe('fleet-target: the selection routes w2m_run', () => {
     assert.equal('target_machines' in noSession.body, false);
   });
 
-  it('elects the selected machine under broadcast, where the relay reads the executor field', async () => {
+  it('elects the selected machine under broadcast and constrains the target set with it', async () => {
     defaultSelectionStore.set('sess-1', { machine_id: REMOTE_MACHINE_ID, machine_name: 'macmini' }, {});
     const { body, value } = await dispatch({ mode: 'broadcast' }, execFor('sess-1'));
     assert.equal(body.executor_machine_id, REMOTE_MACHINE_ID);
-    assert.equal('target_machines' in body, false, 'the other machines stay as observers');
-    assert.equal(value.selection.field, 'executor_machine_id');
+    assert.deepEqual(body.target_machines, [REMOTE_MACHINE_ID], 'the selected machine is the whole target set');
+    assert.equal(value.selection.field, 'target_machines');
     assert.equal(value.selection.reason_code, 'SELECTION_APPLIED');
   });
 

@@ -1215,6 +1215,44 @@ describe('leases (§4.3)', () => {
     assert.equal(lease.state, 'running');
   });
 
+  it('de-duplicates a caller-supplied target list before building leases', () => {
+    const state = new RabbitState({ now: () => T0 });
+    state.pair({ pairing_code: state.createPairingCode(), machine_id: 'm1' });
+    state.pair({ pairing_code: state.createPairingCode(), machine_id: 'm2' });
+    const created = state.createTask(taskBody({ target_machines: ['m2', 'm2'] }));
+    const task = state.getTask(created.task_id);
+    assert.equal(task.leases.size, 1, 'a repeated id is one target, not two');
+    assert.equal(task.leases.has('m2'), true);
+  });
+
+  it('a terminal result after lease expiry is a late report, not a dead machine', () => {
+    const clock = makeClock();
+    const state = new RabbitState({ now: clock.now });
+    state.pair({ pairing_code: state.createPairingCode(), machine_id: 'm1' });
+    const created = state.createTask(taskBody());
+    const task = state.getTask(created.task_id);
+    const lease = task.leases.get('m1');
+
+    clock.advance(50_000);
+    assert.equal(state.sweepExpired().length, 1);
+    assert.equal(lease.state, 'expired');
+    assert.equal(task.degraded, 'partial');
+
+    clock.advance(10_000);
+    state.submitResult(envelopeForTask(created.task_id, 'm1'));
+
+    assert.equal(lease.state, 'done');
+    assert.equal(lease.late_result, true, 'the report arrived after the lease window');
+    assert.equal(lease.late_by_ms, 10_000, 'late by the distance past the lease deadline');
+    assert.equal(task.degraded, null, 'no failed lease remains, so the task is no longer degraded');
+
+    const agg = aggregateTask(state, created.task_id);
+    assert.equal(agg.status, 'consistent');
+    assert.equal(agg.counts.late_results, 1);
+    assert.equal(agg.machines[0].late_result, true);
+    assert.equal(agg.machines[0].late_by_ms, 10_000);
+  });
+
   it('heartbeat validates phase/progress and unknown tasks', async () => {
     const clock = makeClock();
     const state = new RabbitState({ now: clock.now });

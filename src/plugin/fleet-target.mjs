@@ -329,14 +329,20 @@ export function sessionKeyFor(exec) {
  * The mapping is per mode because the relay's two selection fields are not interchangeable:
  *
  *   replicate / split / pipeline  →  `target_machines: [id]` constrains **which machines run**.
- *   broadcast                     →  `executor_machine_id: id` names **which one runs**, while the
- *                                    others stay in the task as observers. Sending
- *                                    `target_machines` here would *remove* the observers, which is a
- *                                    different task than the caller asked for.
+ *   broadcast                     →  both `target_machines: [id]` and `executor_machine_id: id`.
+ *                                    The target set is the machine the operator selected; it is
+ *                                    the executor and nobody else. Sending only the executor used
+ *                                    to leave every other online machine in the task as an
+ *                                    observer, which produced one lease per registry row (273 at
+ *                                    fleet scale) and made the verdict depend on machines that
+ *                                    were never asked to run anything. A broadcast is still a
+ *                                    broadcast when its target set is one machine: the selected
+ *                                    machine runs, and the relay has no observers to wait for.
  *
  * Both fields already exist in the relay's `POST /v1/task` (§4.1, §4.3) and neither is invented
- * here, so no protocol moves. `null` in a field means "the caller said nothing"; the caller's own
- * value always wins, which is enforced by the call site, not here.
+ * here, so no protocol moves. The selected id is de-duplicated because it is the only member of
+ * the set. `null` in a field means "the caller said nothing"; the caller's own value always wins,
+ * which is enforced by the call site, not here.
  *
  * @param {object|null} selection A stored selection, or null for "no selection".
  * @param {string} mode The dispatch mode.
@@ -348,7 +354,10 @@ export function dispatchSelectionFields(selection, mode) {
     : null;
   if (machineId === null) return { fields: {}, applied_as: null };
   if (mode === 'broadcast') {
-    return { fields: { executor_machine_id: machineId }, applied_as: 'executor_machine_id' };
+    return {
+      fields: { target_machines: [machineId], executor_machine_id: machineId },
+      applied_as: 'target_machines',
+    };
   }
   return { fields: { target_machines: [machineId] }, applied_as: 'target_machines' };
 }

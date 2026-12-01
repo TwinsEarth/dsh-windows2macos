@@ -1646,8 +1646,9 @@ export function registerRun(ctx, deps) {
         const sessionKey = sessionKeyFor(exec);
         const selection = defaultSelectionStore.get(sessionKey);
         const routedBy = dispatchSelectionFields(selection, mode);
-        // broadcast reads the executor field; everything else reads `target_machines`. The relay
-        // ignores the field a mode does not read, and the two are never both set by a selection.
+        // broadcast reads both fields: `target_machines` fixes the set the operator selected and
+        // `executor_machine_id` names the one machine in it. The relay ignores the field a mode does
+        // not read; an explicit executor is handled below and wins over the selection entirely.
         const selectionFields =
           mode === 'broadcast' && executorMachineId !== null
             ? { fields: {}, applied_as: null }

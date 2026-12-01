@@ -2,6 +2,46 @@
 
 All notable changes to this project are documented here.
 
+## [3.8.7] — 2026-12-01
+
+> 3.8.7 是广播目标集与租约迟到归因的修复版本。它不新增工具名、面板路由或 relay 协议字段，
+> 只处理 2026-12-01 第五轮四机实测暴露的两项 P1：broadcast 仍按在线注册表全量写观察者租约，
+> 以及终端结果晚于租约窗口时被直接记成 `expired`，无法区分“机器没回”与“回得慢”。
+
+### 广播目标集
+
+- **目标集即选择集**：`dispatchSelectionFields` 对 `broadcast` 现在同时发送
+  `target_machines: [selected_id]` 与 `executor_machine_id: selected_id`。此前只发 executor，
+  relay 会把其余所有在线设备都当成 observer；第五轮因此出现 1 个 executor + 273 个 observer
+  租约，聚合要等一台从未被要求执行的机器。
+- **收敛后语义**：选择一台机器做 broadcast，就是“这一台执行、没有观察者”；目标集只有一项，
+  不再需要去重后再截断。调用方显式传入 `executor_machine_id` 时仍完全覆盖选择，行为不变。
+- **协议不变**：两个字段都自 v0.3.3/v0.4.1 起由 relay 接受，没有新增 wire 字段。
+
+### 租约超时与迟到回报
+
+- **迟到结果可归因**：同一 attempt 的终端结果在租约 `expired` 之后到达时，租约写回 `done`，
+  同时记录 `late_result: true` 与 `late_by_ms`（相对该租约 `lease_until_ms` 的超出量，非负）。
+  普通准时结果不带这两个字段，旧消费方无感。
+- **不再永久 degraded**：`task.degraded` 现在按当前租约重新计算；迟到结果把全部 expired 租约
+  治愈后置回 `null`，observer 租约不参与判定。此前 sweep 一旦写入 `partial` 就再也不会撤销。
+- **报告可见**：aggregate 的每台机器新增 `late_result` / `late_by_ms`，`counts` 新增
+  `late_results`。读到 `expired` 时可以先看这两个字段，再判断是执行失败还是回报延迟。
+
+### 没有改变
+
+- 没有新增或重命名任何 `w2m_*` / `backup_*` / `p2p_webrtc_*` 工具。
+- 没有改变 relay HTTP/SSE 协议、租约窗口默认值（10s 心跳 × 2 + 30s grace）、任务派发字段集合
+  或 fail-closed 语义。
+- 没有改变 3.8.6 的 P2P/WebRTC 信令、pool 可用性与跨平台还原修复。
+
+### 验证（2026-12-01）
+
+- `test/relay.test.mjs` + `test/fleet-target.test.mjs`：**253 tests / 253 pass / 0 fail**。
+- 新增用例覆盖：broadcast 选择收敛为单目标、迟到终端结果标记 `late_result` / `late_by_ms`、
+  `task.degraded` 自动清除、aggregate `late_results` 计数。
+- 完整发布门禁以 `scripts/preflight.mjs` 与 Release workflow 的干净 CI 输出为准。
+
 ## [3.8.6] — 2026-12-01
 
 > 3.8.6 是 P2P/WebRTC 的可观测性与恢复力版本。它不新增工具名、面板路由或 relay 协议，只修正

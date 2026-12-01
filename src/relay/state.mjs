@@ -1116,12 +1116,42 @@ export class RabbitState {
     if (machineId) {
       const lease = task.leases.get(machineId);
       if (lease) {
+        /**
+         * P1 v3.8.7: a terminal envelope that arrives after the lease window is a *late report*, not
+         * a silent machine. Before this, the lease was flipped from `expired` to `done` without any
+         * record of the transition, so a reader could not tell "IM2A never answered" from "IM2A
+         * answered 40s after the relay's 50s window". The distinction matters because only the first
+         * is an execution failure; the second is transport/report latency and must not be booked as
+         * the machine having died.
+         *
+         * `late_by_ms` is measured from the lease's own deadline, not from the task deadline, and is
+         * non-negative. Fields are absent on ordinary on-time results so old consumers see no change.
+         */
+        if (lease.state === 'expired') {
+          lease.late_result = true;
+          lease.late_by_ms = Math.max(0, now - (Number.isFinite(lease.lease_until_ms) ? lease.lease_until_ms : now));
+        }
         lease.state = effectiveStatus === 'refused' ? 'refused' : 'done';
         if (effectiveStatus === 'refused' && !lease.refusal_reason) {
           lease.refusal_reason = envelope.refusal_reason ?? 'REFUSED';
         }
         lease.finished_at_ms = now;
         lease.attempt = attempt;
+        /**
+         * Re-derive `task.degraded` from the leases that are actually still failed. The sweep sets it
+         * to `partial` the moment any lease expires and used to leave it there forever, so a task
+         * whose late envelopes later healed every expired lease still advertised itself as degraded.
+         * Observers are excluded: they were never asked to run and must not hold a verdict open.
+         */
+        let degraded = false;
+        for (const other of task.leases.values()) {
+          if (other.state === 'observing') continue;
+          if (other.state === 'expired' || other.state === 'refused' || other.state === 'cancelled') {
+            degraded = true;
+            break;
+          }
+        }
+        task.degraded = degraded ? 'partial' : null;
       }
       this.touchDevice(machineId);
     }

@@ -331,10 +331,19 @@ export function createTask(state, input = {}) {
     .filter(([, d]) => state.isOnlineDevice(d))
     .map(([id]) => id);
   const allIds = [...state.devices.keys()];
+  /**
+   * v3.8.7: a caller-supplied target list is de-duplicated before it becomes the set. A repeated id
+   * used to reach `targetsFor` twice; the lease map collapsed it, but the target count and the
+   * executor election saw the duplicate, so "one machine" could look like two targets. The order of
+   * the first occurrence is preserved because the broadcast executor is `targetIds[0]`.
+   */
+  const requestedTargetIds = Array.isArray(input.target_machines) && input.target_machines.length > 0
+    ? [...new Set(input.target_machines)]
+    : null;
   // The target set is narrowed before `targetsFor` runs; otherwise the broadcast executor is
   // chosen from the narrowed set while the leases are still built for every paired device (D8).
-  const targetIds = Array.isArray(input.target_machines) && input.target_machines.length > 0
-    ? input.target_machines
+  const targetIds = requestedTargetIds !== null
+    ? requestedTargetIds
     : input.include_offline === true
       ? allIds
       : mode === 'broadcast'
