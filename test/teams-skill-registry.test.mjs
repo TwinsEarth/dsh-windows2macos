@@ -41,24 +41,37 @@ function entry(overrides = {}) {
 }
 
 describe('Teams skill registry shipped with the plugin', () => {
-  it('loads six skills with no problems and binds every trigger event once', () => {
+  it('loads seven skills with no problems and binds every trigger event once', () => {
     const registry = loadTeamsSkillRegistry();
     assert.equal(registry.problems.length, 0, registry.problems.join('\n'));
-    assert.equal(registry.skills.length, 6);
+    assert.equal(registry.skills.length, 7);
     assert.equal(registry.upstream, 'https://github.com/humanlayer/skills');
     assert.equal(registry.license, 'MIT');
-    assert.deepEqual(
-      registry.skills.map((skill) => skill.name).sort(),
-      ['team-dispatch', 'team-reconcile', 'team-retro', 'team-review', 'team-status', 'teams'],
-    );
+    assert.deepEqual(registry.skills.map((skill) => skill.name).sort(), [
+      'show-me',
+      'team-dispatch',
+      'team-reconcile',
+      'team-retro',
+      'team-review',
+      'team-status',
+      'teams',
+    ]);
     for (const skill of registry.skills) {
       assert.equal(skill.fleet_aware, true);
-      assert.equal(skill.skill.model_invocable, false, `${skill.name} must be user-only in the portable loader too`);
+      assert.equal(
+        skill.skill.model_invocable,
+        false,
+        `${skill.name} must be user-only in the portable loader too`,
+      );
       assert.ok(skill.applies_to.length >= 1);
       assert.match(skill.body_sha256, /^[a-f0-9]{64}$/);
     }
     assert.equal(registry.events['w2m_reduce.divergent'], 'team-review');
     assert.equal(registry.events['task.reassigned'], 'team-reconcile');
+    const showMe = findTeamsSkill(registry, 'show-me');
+    assert.equal(showMe.invocation, 'result_driven');
+    assert.deepEqual(showMe.trigger_events, []);
+    assert.equal(showMe.applies_to.includes('w2m_reduce'), true);
   });
 
   it('routes every umbrella action to its owner and refuses an unknown action', () => {
@@ -208,6 +221,8 @@ describe('Teams registry validation', () => {
   });
 
   it('ships every default SKILL.md under the package skills root', () => {
-    assert.ok(DEFAULT_TEAMS_SKILL_ROOT.endsWith(join('W2M', 'skills')) || DEFAULT_TEAMS_SKILL_ROOT.includes('skills'));
+    assert.ok(
+      DEFAULT_TEAMS_SKILL_ROOT.endsWith(join('W2M', 'skills')) || DEFAULT_TEAMS_SKILL_ROOT.includes('skills'),
+    );
   });
 });

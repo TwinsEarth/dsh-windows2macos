@@ -126,6 +126,67 @@ describe('WebRTC pool runtime ensure', () => {
     assert.deepEqual(status.diagnostics, { peers: 0, name: 'built' });
   });
 
+  it('fetches a fresh TURN credential for each pair build instead of caching it in the pool', async () => {
+    const registry = createWebRtcPoolRegistry();
+    const calls = [];
+    let seenOptions = null;
+    let serial = 0;
+    const runtime = createWebRtcPoolRuntime(config({
+      turnCredentialsUrl: '/v1/turn-credentials',
+      getJson: async (path) => {
+        calls.push(path);
+        if (path !== '/v1/turn-credentials') return { json: { peer: { static_key: 'k' } } };
+        serial += 1;
+        return {
+          json: {
+            ok: true,
+            urls: ['turn:turn.example.test:3479'],
+            username: `exp-${serial}:machine-a`,
+            credential: `cred-${serial}`,
+          },
+        };
+      },
+    }), {
+      registry,
+      poolFactory: (options) => {
+        seenOptions = options;
+        return makePool('built');
+      },
+    });
+    await runtime.ensure();
+    assert.equal(typeof seenOptions.iceServersForPeer, 'function');
+    const first = await seenOptions.iceServersForPeer('machine-b');
+    const second = await seenOptions.iceServersForPeer('machine-b');
+    assert.equal(calls.filter((path) => path === '/v1/turn-credentials').length, 2);
+    assert.equal(first.find((server) => server.username !== undefined).username, 'exp-1:machine-a');
+    assert.equal(second.find((server) => server.username !== undefined).username, 'exp-2:machine-a');
+    assert.equal(first.find((server) => server.username !== undefined).credential, 'cred-1');
+  });
+
+  it('falls back to static TURN rows when the credential route is unreachable', async () => {
+    const registry = createWebRtcPoolRegistry();
+    let seenOptions = null;
+    const runtime = createWebRtcPoolRuntime(config({
+      turnServers: [{ urls: ['turn:static.example:3479'], username: 'u', credential: 'c' }],
+      turnCredentialsUrl: '/v1/turn-credentials',
+      getJson: async (path) => {
+        if (path === '/v1/turn-credentials') throw new Error('relay down');
+        return { json: { peer: { static_key: 'k' } } };
+      },
+    }), {
+      registry,
+      poolFactory: (options) => {
+        seenOptions = options;
+        return makePool('built');
+      },
+    });
+    await runtime.ensure();
+    const ice = await seenOptions.iceServersForPeer('machine-b');
+    const turn = ice.find((server) => server.username !== undefined);
+    assert.equal(turn.username, 'u');
+    assert.equal(turn.credential, 'c');
+  });
+
   it('borrows an existing process pool without building or loading a key', async () => {
     const registry = createWebRtcPoolRegistry();
     const existing = makePool('existing');

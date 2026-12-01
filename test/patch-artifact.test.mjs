@@ -30,6 +30,7 @@ describe('patch artifact', () => {
     assert.equal(artifact.empty, true);
     assert.equal(artifact.outcome, 'no_change');
     assert.equal(artifact.sha256, null);
+    assert.deepEqual(artifact.filesChanged, [], 'an empty patch still carries an empty changed-files list');
     const evidence = workspaceEvidence({ workspace: { cleaned: true }, patchArtifact: artifact });
     assert.deepEqual(evidence.artifacts, []);
   });

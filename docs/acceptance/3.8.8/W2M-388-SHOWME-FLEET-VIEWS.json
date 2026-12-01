@@ -1,0 +1,39 @@
+{
+  "version": "3.8.8",
+  "case": "W2M-388-SHOWME-FLEET-VIEWS",
+  "kind": "negative",
+  "requirement": "ShowMe rejects model-autonomous invocation, keeps failed and unverifiable verdicts undecorated, and selects only from the seven upstream visual views plus the fleet-aware result-driven path",
+  "machines": ["TOFUTURE"],
+  "executed_at": "2026-12-02T05:13:48+08:00",
+  "executor": "agent",
+  "commands": [
+    ["npm", "run", "test:show-me"],
+    ["node", "--test", "--test-force-exit", "test/tools-surface.test.mjs"],
+    ["npm", "run", "test:skills"],
+    ["npm", "run", "test:all"]
+  ],
+  "result": {
+    "outcome": "ok",
+    "assertions": {
+      "upstream_views": 7,
+      "fleet_verdicts": 6,
+      "show_me_targeted_tests": 45,
+      "show_me_targeted_pass": 45,
+      "show_me_targeted_failed": 0,
+      "model_autonomous_rejected": "USER_INVOCATION_REQUIRED",
+      "failed_rendered": false,
+      "unverifiable_rendered": false,
+      "registered_result_driven_skills": 1,
+      "tool_surface_tests": 3,
+      "tool_surface_pass": 3,
+      "skill_check_skills": 13,
+      "skill_check_problems": 0,
+      "full_suite_tests": 4443,
+      "full_suite_pass": 4396,
+      "full_suite_fail": 17,
+      "full_suite_skipped": 30,
+      "show_me_suite_failures": 0
+    }
+  },
+  "reproduce": "node --test --test-force-exit --test-concurrency=1 test/show-me-fleet.test.mjs test/show-me.test.mjs test/show-me-tool.test.mjs test/show-me-teams.test.mjs; node --test --test-force-exit test/tools-surface.test.mjs; npm run test:skills"
+}

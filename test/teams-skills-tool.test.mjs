@@ -17,18 +17,21 @@ describe('w2m_team_skills', () => {
   it('is registered on the legacy surface without a V2 service', () => {
     const names = definitions().map((definition) => definition.name);
     assert.ok(names.includes('w2m_team_skills'));
-    assert.equal(names.length, 4);
+    assert.equal(names.length, 5);
   });
 
-  it('lists six skills, their invocation class, and the event table without bodies', async () => {
+  it('lists seven skills, their invocation class, and the event table without bodies', async () => {
     const answer = json(await tool().execute({}));
     assert.equal(answer.ok, true);
-    assert.equal(answer.count, 6);
+    assert.equal(answer.count, 7);
     assert.equal(answer.problems.length, 0);
     assert.equal(answer.upstream, 'https://github.com/humanlayer/skills');
     const dispatch = answer.skills.find((skill) => skill.name === 'team-dispatch');
     assert.equal(dispatch.invocation, 'user_only');
     assert.equal(dispatch.body, undefined);
+    const showMe = answer.skills.find((skill) => skill.name === 'show-me');
+    assert.equal(showMe.invocation, 'result_driven');
+    assert.deepEqual(showMe.trigger_events, []);
     assert.deepEqual(Object.keys(answer.events).sort(), [
       'fleet.status.requested',
       'merge.conflict',
@@ -72,6 +75,22 @@ describe('w2m_team_skills', () => {
     const badAction = json(await tool().execute({ action: 'route', team_action: 'launch' }));
     assert.equal(badAction.ok, false);
     assert.equal(badAction.code, 'TEAM_ACTION_INVALID');
+  });
+
+  it('routes a result tool to the result-driven show-me skill without stealing events', async () => {
+    const byResult = json(await tool().execute({ action: 'route', result_tool: 'w2m_reduce' }));
+    assert.equal(byResult.ok, true);
+    assert.equal(byResult.matched_by, 'result');
+    assert.equal(byResult.skill.name, 'show-me');
+    assert.equal(byResult.skill.invocation, 'result_driven');
+    assert.equal(byResult.execution, 'not-performed');
+
+    const eventStillReview = json(await tool().execute({ action: 'route', event: 'w2m_reduce.divergent' }));
+    assert.equal(eventStillReview.skill.name, 'team-review');
+
+    const noTool = json(await tool().execute({ action: 'route', result_tool: '../etc/passwd' }));
+    assert.equal(noTool.ok, false);
+    assert.equal(noTool.code, 'TEAM_RESULT_TOOL_REQUIRED');
   });
 
   it('refuses an unknown action with a named code', async () => {

@@ -35,6 +35,12 @@ export const ERROR_STATUS = Object.freeze({
   GRANT_ARGV_MISMATCH: 400,
   GRANT_EXPIRED: 400,
   GRANT_REVOKED: 403,
+  // P0: role denials and merge-gate verdicts are verdicts, not relay faults. Without explicit
+  // entries they become 500, which makes a policy refusal look like a broken relay.
+  FORBIDDEN_ACTION: 403,
+  REVIEW_REQUIRED: 409,
+  MERGE_ITEM_CLAIMED: 409,
+  MERGE_ITEM_ALREADY_SETTLED: 409,
   NOT_FOUND: 404,
   PAIRING_INVALID: 400,
   PAIRING_EXPIRED: 400,

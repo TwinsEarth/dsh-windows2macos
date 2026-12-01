@@ -26,7 +26,7 @@ import { deviceFilePath } from '../src/agent/identity.mjs';
 import { resolveStateDir } from '../src/util/cli.mjs';
 
 import { buildControlEnvelopes, buildPlan } from '../src/plugin/joint-dev/dispatch.mjs';
-import { abortMerge, advanceTarget, mergePatches } from '../src/plugin/joint-dev/merge-engine.mjs';
+import { abortMerge, advanceTarget, mergePatches } from '../src/relay/merge-engine.mjs';
 import { consumeMergeApproval, createMergeApproval, loadMergeApproval } from '../src/plugin/joint-dev/merge-approval.mjs';
 import { resolve as resolvePath } from 'node:path';
 import { negotiateFeatures, readRelayCapabilities } from '../src/plugin/relay-capabilities.mjs';

@@ -12,7 +12,7 @@
  * approval as the manifest, so a patch from another execution cannot be grafted silently.
  */
 import { createHash } from 'node:crypto';
-import { verifyArtifactRef } from '../../util/artifact-ref.mjs';
+import { verifyArtifactRef } from '../util/artifact-ref.mjs';
 
 export const MERGE_PLAN_VERSION = 1;
 export const MERGE_PLAN_APPLY_MODE = 'operator_approved_patch_series';

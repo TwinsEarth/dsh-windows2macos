@@ -24,7 +24,7 @@ export const DEFAULT_TEAMS_SKILL_ROOT = fileURLToPath(new URL('../../../skills',
 const NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const EVENT_RE = /^[a-z0-9]+(?:[._:-][a-z0-9]+)*$/;
 const TOOL_RE = /^w2m_[a-z0-9_]+$/;
-const INVOCATIONS = new Set(['user_only', 'event_driven']);
+const INVOCATIONS = new Set(['user_only', 'event_driven', 'result_driven']);
 /** The umbrella's action vocabulary. `sync` and `assemble` are read-only summaries. */
 export const TEAM_ACTIONS = Object.freeze(['assemble', 'dispatch', 'sync', 'review', 'reconcile', 'retro']);
 /** Action -> owning skill. A caller never has to guess which file to read. */
@@ -76,7 +76,8 @@ export function validateTeamsSkill(raw, context = {}) {
   const { skillRoot = DEFAULT_TEAMS_SKILL_ROOT, seenEvents = new Map() } = context;
   if (!isRecord(raw)) return { ok: false, problem: 'entry is not an object' };
   const name = text(raw.name);
-  if (!NAME_RE.test(name)) return { ok: false, problem: `entry name ${JSON.stringify(raw.name)} is not a skill slug` };
+  if (!NAME_RE.test(name))
+    return { ok: false, problem: `entry name ${JSON.stringify(raw.name)} is not a skill slug` };
   const problems = [];
 
   if (text(raw.path) !== `${name}/SKILL.md`) {
@@ -84,7 +85,7 @@ export function validateTeamsSkill(raw, context = {}) {
   }
   const invocation = text(raw.invocation);
   if (!INVOCATIONS.has(invocation)) {
-    return { ok: false, problem: `${name}: invocation must be user_only or event_driven` };
+    return { ok: false, problem: `${name}: invocation must be user_only, event_driven, or result_driven` };
   }
   if (raw.fleet_aware !== true) {
     return { ok: false, problem: `${name}: fleet_aware must be true for a Teams skill` };
@@ -109,6 +110,12 @@ export function validateTeamsSkill(raw, context = {}) {
   if (invocation === 'event_driven' && triggerEvents.length === 0) {
     problems.push(`${name}: an event_driven skill needs at least one trigger event`);
   }
+  if (invocation === 'result_driven' && triggerEvents.length > 0) {
+    problems.push(`${name}: a result_driven skill must not own trigger events; it runs after a W2M result`);
+  }
+  if (invocation === 'result_driven' && appliesTo.length === 0) {
+    problems.push(`${name}: a result_driven skill must name the W2M result tools it consumes`);
+  }
   for (const event of triggerEvents) {
     const owner = seenEvents.get(event);
     if (owner !== undefined && owner !== name) {
@@ -120,7 +127,8 @@ export function validateTeamsSkill(raw, context = {}) {
   if (raw.actions !== undefined) {
     actions = stringList(raw.actions, { pattern: null, max: 8, field: 'actions', problems, name });
     for (const action of actions) {
-      if (!TEAM_ACTIONS.includes(action)) problems.push(`${name}: action ${JSON.stringify(action)} is not a Teams action`);
+      if (!TEAM_ACTIONS.includes(action))
+        problems.push(`${name}: action ${JSON.stringify(action)} is not a Teams action`);
     }
   }
 
@@ -167,7 +175,15 @@ export function validateTeamsRegistry(document, options = {}) {
   const skills = [];
   const events = {};
   if (!isRecord(document)) {
-    return { ok: false, v: null, upstream: null, license: null, skills, problems: ['registry is not an object'], events };
+    return {
+      ok: false,
+      v: null,
+      upstream: null,
+      license: null,
+      skills,
+      problems: ['registry is not an object'],
+      events,
+    };
   }
   if (document.v !== 1) problems.push(`registry.v must be 1 (got ${JSON.stringify(document.v)})`);
   const entries = document.skills;
@@ -175,7 +191,8 @@ export function validateTeamsRegistry(document, options = {}) {
     problems.push('registry.skills must be a non-empty array');
     return { ok: false, v: document.v ?? null, upstream: null, license: null, skills, problems, events };
   }
-  if (entries.length > MAX_SKILLS) problems.push(`registry.skills has ${entries.length} entries, over the ${MAX_SKILLS} limit`);
+  if (entries.length > MAX_SKILLS)
+    problems.push(`registry.skills has ${entries.length} entries, over the ${MAX_SKILLS} limit`);
 
   const seenNames = new Set();
   const seenEvents = new Map();
@@ -219,7 +236,9 @@ export function loadTeamsSkillRegistry(options = {}) {
       upstream: null,
       license: null,
       skills: [],
-      problems: [`registry unavailable at ${path.basename(file)} (${error?.code ?? error?.message ?? 'parse error'})`],
+      problems: [
+        `registry unavailable at ${path.basename(file)} (${error?.code ?? error?.message ?? 'parse error'})`,
+      ],
       events: {},
       file,
     };
@@ -252,6 +271,39 @@ export function routeTeamSkill(registry, input = {}) {
   const skill = registry?.skills?.find((entry) => entry.name === owner);
   if (skill === undefined) return { ok: false, code: 'TEAM_SKILL_NOT_REGISTERED', detail: { action, owner } };
   return { ok: true, skill, matched_by: 'action' };
+}
+
+/**
+ * Route a W2M result tool to the result-driven skill that consumes it.
+ *
+ * This is deliberately separate from `routeTeamSkill`: an event is a fleet occurrence, while a
+ * result tool is a post-processing mount point. Keeping them apart stops ShowMe from stealing a
+ * `w2m_reduce.divergent` event from `team-review`.
+ *
+ * @param {object} registry result of loadTeamsSkillRegistry
+ * @param {{result_tool?: string}} input
+ */
+export function routeResultSkill(registry, input = {}) {
+  const tool = text(input.result_tool).toLowerCase();
+  if (tool === '' || !TOOL_RE.test(tool)) {
+    return {
+      ok: false,
+      code: 'TEAM_RESULT_TOOL_REQUIRED',
+      detail: { result_tool: input.result_tool ?? null },
+    };
+  }
+  const matches = (registry?.skills ?? []).filter(
+    (entry) => entry.invocation === 'result_driven' && entry.applies_to.includes(tool),
+  );
+  if (matches.length === 0) return { ok: false, code: 'TEAM_SKILL_NO_MATCH', detail: { result_tool: tool } };
+  if (matches.length > 1) {
+    return {
+      ok: false,
+      code: 'TEAM_SKILL_AMBIGUOUS',
+      detail: { result_tool: tool, candidates: matches.map((entry) => entry.name) },
+    };
+  }
+  return { ok: true, skill: matches[0], matched_by: 'result' };
 }
 
 /** Tool-safe projection: metadata, no body. */

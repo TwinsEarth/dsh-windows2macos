@@ -17,7 +17,7 @@ function urlWithToken(url, token) {
   return token === '' ? url : `${url}${url.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`;
 }
 
-function makeClient(url, { room, role, peerId, token = '', joinTimeoutMs = 3000 }) {
+function makeClient(url, { room, role, peerId, token = '', joinTimeoutMs = 3000, capabilities = null }) {
   return new SignalingClient({
     url: urlWithToken(url, token),
     room,
@@ -26,6 +26,7 @@ function makeClient(url, { room, role, peerId, token = '', joinTimeoutMs = 3000 
     joinTimeoutMs,
     connectTimeoutMs: 3000,
     heartbeatMs: 0,
+    capabilities,
   });
 }
 
@@ -169,6 +170,49 @@ describe('signaling server and client', () => {
     assert.equal(typeof diagnostics.timings.join_ms, 'number');
     assert.equal(diagnostics.close_code, null);
     host.close('done');
+    await server.close();
+  });
+
+  it('negotiates transport capabilities over the control plane', async () => {
+    const server = await makeServer();
+    const host = makeClient(server.url, {
+      room: 'r6',
+      role: 'host',
+      peerId: 'host-1',
+      capabilities: {
+        'transport.p2p': true,
+        'transport.turn': false,
+        'transport.relay': true,
+        'transport.lan_accelerator': true,
+        'transport.unknown': true,
+      },
+    });
+    const client = makeClient(server.url, {
+      room: 'r6',
+      role: 'client',
+      peerId: 'client-1',
+      capabilities: {
+        'transport.p2p': true,
+        'transport.turn': true,
+        'transport.relay': true,
+        'transport.lan_accelerator': false,
+      },
+    });
+    assert.equal((await host.connect()).ok, true);
+    assert.equal((await client.connect()).ok, true);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const expected = {
+      'transport.p2p': true,
+      'transport.turn': false,
+      'transport.relay': true,
+      'transport.lan_accelerator': false,
+    };
+    assert.deepEqual(host.diagnostics().negotiated_capabilities, expected);
+    assert.deepEqual(client.diagnostics().negotiated_capabilities, expected);
+    assert.equal(host.diagnostics().capabilities['transport.unknown'], undefined);
+    assert.equal(client.diagnostics().peer_capabilities['transport.lan_accelerator'], true);
+    host.close('done');
+    client.close('done');
     await server.close();
   });
 

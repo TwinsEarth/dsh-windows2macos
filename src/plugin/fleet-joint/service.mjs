@@ -427,7 +427,7 @@ export class FleetJointService {
       if (built.ok !== true) return { ...built, round: publicRound(created.round) };
       const peers = created.round.participants.map((machine) => machine.machine_id);
       const sent = await this.bus.broadcast({ peers, frame: built.frame });
-      invite = { ok: sent.ok, code: sent.code ?? null, sent: sent.sent ?? [], failed: sent.failed ?? [] };
+      invite = { ok: sent.ok, code: sent.code ?? null, sent: sent.sent ?? [], failed: sent.failed ?? [], delivery: sent.delivery ?? [] };
       if (sent.ok !== true) {
         // No peer accepted the invite. Keeping a local `collecting` round would be a false state:
         // nobody can propose into it and an operator listing rounds would see work that never
@@ -439,7 +439,7 @@ export class FleetJointService {
           return {
             ok: false,
             code: sent.code,
-            detail: { sent: sent.sent ?? [], failed: sent.failed ?? [] },
+            detail: { sent: sent.sent ?? [], failed: sent.failed ?? [], delivery: sent.delivery ?? [] },
             round_id: created.round.round_id,
             aborted: aborted.ok === true,
             abort_error: aborted.ok === true ? null : aborted,
@@ -449,7 +449,7 @@ export class FleetJointService {
         return {
           ok: false,
           code: sent.code,
-          detail: { sent: sent.sent ?? [], failed: sent.failed ?? [] },
+          detail: { sent: sent.sent ?? [], failed: sent.failed ?? [], delivery: sent.delivery ?? [] },
           round: publicRound(created.round),
           invite,
         };
@@ -1371,7 +1371,7 @@ export class FleetJointService {
       return {
         ok: false,
         code: sent.code,
-        detail: { sent: sent.sent ?? [], failed: sent.failed ?? [] },
+        detail: { sent: sent.sent ?? [], failed: sent.failed ?? [], delivery: sent.delivery ?? [] },
         saved: true,
         round: publicRound(gate.round),
         proposal: normalized.proposal,
@@ -1384,7 +1384,7 @@ export class FleetJointService {
       round: publicRound(gate.round),
       proposal: normalized.proposal,
       reused,
-      p2p: { ok: true, sent: sent.sent, failed: sent.failed },
+      p2p: { ok: true, sent: sent.sent, failed: sent.failed, delivery: sent.delivery ?? [] },
     };
   }
 
@@ -1892,12 +1892,13 @@ export class FleetJointService {
             code: sent.code ?? null,
             sent: sent.sent ?? [],
             failed: sent.failed ?? [],
+            delivery: sent.delivery ?? [],
           };
           if (sent.ok !== true)
             return {
               ok: false,
               code: sent.code,
-              detail: { sent: sent.sent ?? [], failed: sent.failed ?? [] },
+              detail: { sent: sent.sent ?? [], failed: sent.failed ?? [], delivery: sent.delivery ?? [] },
               round: publicRound(next),
               gate,
               excluded: true,
@@ -1966,12 +1967,12 @@ export class FleetJointService {
       if (built.ok !== true) return { ...built, round: publicRound(next) };
       const peers = next.participants.map((machine) => machine.machine_id);
       const sent = await this.bus.broadcast({ peers, frame: built.frame });
-      notify = { ok: sent.ok, code: sent.code ?? null, sent: sent.sent ?? [], failed: sent.failed ?? [] };
+      notify = { ok: sent.ok, code: sent.code ?? null, sent: sent.sent ?? [], failed: sent.failed ?? [], delivery: sent.delivery ?? [] };
       if (sent.ok !== true)
         return {
           ok: false,
           code: sent.code,
-          detail: { sent: sent.sent ?? [], failed: sent.failed ?? [] },
+          detail: { sent: sent.sent ?? [], failed: sent.failed ?? [], delivery: sent.delivery ?? [] },
           round: publicRound(next),
           gate,
           scoring_skipped: scoringSkipped,
@@ -2087,7 +2088,7 @@ export class FleetJointService {
       return {
         ok: false,
         code: sent.code,
-        detail: { sent: sent.sent ?? [], failed: sent.failed ?? [] },
+        detail: { sent: sent.sent ?? [], failed: sent.failed ?? [], delivery: sent.delivery ?? [] },
         saved: true,
         round: publicRound(added.round),
       };
@@ -2098,7 +2099,7 @@ export class FleetJointService {
       reused: false,
       advisory: added.advisory === true,
       judge: loaded.round.judge_machine_id === this.machineId,
-      p2p: { ok: true, sent: sent.sent, failed: sent.failed },
+      p2p: { ok: true, sent: sent.sent, failed: sent.failed, delivery: sent.delivery ?? [] },
     };
   }
 
@@ -2152,7 +2153,7 @@ export class FleetJointService {
       return {
         ok: false,
         code: sent.code,
-        detail: { sent: sent.sent ?? [], failed: sent.failed ?? [] },
+        detail: { sent: sent.sent ?? [], failed: sent.failed ?? [], delivery: sent.delivery ?? [] },
         round: publicRound(next),
         candidates: next.refine_candidates,
       };
@@ -2167,7 +2168,7 @@ export class FleetJointService {
         next.refine_audit?.local_original_count ??
         next.refine_candidates.filter((candidate) => candidate.kind === 'original').length,
       reused,
-      p2p: { ok: true, sent: sent.sent, failed: sent.failed },
+      p2p: { ok: true, sent: sent.sent, failed: sent.failed, delivery: sent.delivery ?? [] },
     };
   }
 
@@ -2197,7 +2198,7 @@ export class FleetJointService {
       return {
         ok: false,
         code: sent.code,
-        detail: { sent: sent.sent ?? [], failed: sent.failed ?? [] },
+        detail: { sent: sent.sent ?? [], failed: sent.failed ?? [], delivery: sent.delivery ?? [] },
         saved: true,
         round: publicRound(refined.round),
         refine_tally: refined.refine_tally,
@@ -2208,7 +2209,7 @@ export class FleetJointService {
       round: publicRound(refined.round),
       refine_tally: refined.refine_tally,
       refined_final_plan: refined.refined_final_plan,
-      p2p: { ok: true, sent: sent.sent, failed: sent.failed },
+      p2p: { ok: true, sent: sent.sent, failed: sent.failed, delivery: sent.delivery ?? [] },
     };
   }
 
@@ -2271,7 +2272,7 @@ export class FleetJointService {
       return {
         ok: false,
         code: sent.code,
-        detail: { sent: sent.sent ?? [], failed: sent.failed ?? [] },
+        detail: { sent: sent.sent ?? [], failed: sent.failed ?? [], delivery: sent.delivery ?? [] },
         saved: true,
         round: publicRound(result.round),
         tally: result.tally,
@@ -2282,7 +2283,7 @@ export class FleetJointService {
       round: publicRound(result.round),
       tally: result.tally,
       final_plan: result.final_plan,
-      p2p: { ok: true, sent: sent.sent, failed: sent.failed },
+      p2p: { ok: true, sent: sent.sent, failed: sent.failed, delivery: sent.delivery ?? [] },
     };
   }
 
@@ -2579,6 +2580,7 @@ export class FleetJointService {
             state: sent.ok === true ? 'synced' : 'pending',
             sent: sent.sent ?? [],
             failed: sent.failed ?? [],
+            delivery: sent.delivery ?? [],
           };
           if (sent.ok === true)
             this.audit('memory.synced', loaded.round, { peers: (sent.sent ?? []).length });

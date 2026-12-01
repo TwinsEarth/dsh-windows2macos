@@ -23,6 +23,8 @@ export const PATH_KIND = Object.freeze({
   UNKNOWN: 'unknown',
 });
 
+import { classifyCandidatePair } from './path-class.mjs';
+
 /** Product-level path verdicts. */
 export const PATH_VERDICT = Object.freeze({
   DIRECT: 'direct',
@@ -318,6 +320,7 @@ export class PathSelector {
         selected: false,
       }));
     }
+    const classification = classifyCandidatePair(this.selected);
     return [
       {
         kind: 'ice-pair',
@@ -326,6 +329,9 @@ export class PathSelector {
         local: { ...this.local },
         remote: { ...this.remote },
         relay: this.isRelay(),
+        class: classification.path,
+        class_reason: classification.reason,
+        lan_accelerator: classification.lan_accelerator,
         rtt_ms: this.rttMs,
         verdict: this.verdict(),
       },
@@ -334,6 +340,7 @@ export class PathSelector {
 
   /** @returns {object} */
   diagnostics() {
+    const classification = this.selected === null ? null : classifyCandidatePair(this.selected);
     return {
       prefer_p2p: this.preferP2p,
       allow_relay: this.allowRelay,
@@ -343,6 +350,9 @@ export class PathSelector {
       selected: this.selected,
       relay: this.isRelay(),
       direct: this.isDirect(),
+      path_class: classification?.path ?? 'unknown',
+      path_class_reason: classification?.reason ?? 'no-selected-pair',
+      lan_accelerator: classification?.lan_accelerator ?? false,
       rtt_ms: this.rttMs,
       bytes_sent: this.bytesSent,
       bytes_received: this.bytesReceived,

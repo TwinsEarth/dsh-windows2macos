@@ -239,22 +239,26 @@ evidence is not a three-physical-node WebRTC pass. The P7 report keeps the physi
 real DataChannel with `typ relay`; Cloudflare tunnel `/health` and same-host multi-process runs do
 not substitute for that.
 
-## 8. Skill layer: six SKILL.md files over the control plane
+## 8. Skill layer: six coordination skills plus result-driven ShowMe
 
-3.8.3 adds `w2m_team_skills`, a read-only tool over six on-disk skills. The skill layer describes
+3.8.3 adds `w2m_team_skills`, a read-only tool over the on-disk skills. The skill layer describes
 coordination protocol; it does not execute `w2m_run` and does not become a second orchestrator.
+ShowMe is the seventh registry entry, but it is a result-driven post-processing skill rather than a
+coordination skill: it never owns an event or a team action.
 
-| skill            | invocation     | role                                                        |
-| ---------------- | -------------- | ----------------------------------------------------------- |
-| `teams`          | `user_only`    | entry point; routes six actions to the owning skill         |
-| `team-dispatch`  | `user_only`    | mode, target machines and transport for a confirmed task    |
-| `team-review`    | `event_driven` | non-self scoring gate after `divergent(-platform)`          |
-| `team-reconcile` | `event_driven` | claims and field-level diff after a conflict or reassign    |
-| `team-retro`     | `user_only`    | local error book plus majority-confirmed shared rules       |
-| `team-status`    | `event_driven` | read-only fleet summary in the smallest useful view         |
+| skill            | invocation      | role                                                        |
+| ---------------- | --------------- | ----------------------------------------------------------- |
+| `teams`          | `user_only`     | entry point; routes six actions to the owning skill         |
+| `team-dispatch`  | `user_only`     | mode, target machines and transport for a confirmed task    |
+| `team-review`    | `event_driven`  | non-self scoring gate after `divergent(-platform)`          |
+| `team-reconcile` | `event_driven`  | claims and field-level diff after a conflict or reassign    |
+| `team-retro`     | `user_only`     | local error book plus majority-confirmed shared rules       |
+| `team-status`    | `event_driven`  | read-only fleet summary in the smallest useful view         |
+| `show-me`        | `result_driven` | post-process a W2M result into the smallest useful view     |
 
 `src/plugin/teams/registry.json` carries the fields that the generic skill registry rejects:
-`invocation`, `fleet_aware`, `trigger_events` and `applies_to`. `src/plugin/teams/skill-registry.mjs`
+`invocation`, `fleet_aware`, `trigger_events` and `applies_to`. A `result_driven` skill must not own
+`trigger_events`; it names the result tools it consumes in `applies_to`. `src/plugin/teams/skill-registry.mjs`
 validates each entry and cross-checks that its `SKILL.md` exists, declares
 `disable-model-invocation: true`, and matches the declared name. A bad entry is reported as a problem
 and skipped; the loader does not throw.
@@ -272,9 +276,10 @@ Event table (no event may route to two skills):
 | `w2m_devices.changed`          | `team-status`    |
 
 Tool actions: `list` returns metadata, the event table and problems but never a body; `read` returns
-one body; `route` returns the owning skill and `execution: 'not-performed'`. Unknown names fail with
-`TEAM_SKILL_NOT_FOUND`, unknown events with `TEAM_SKILL_NO_MATCH`, unknown actions with
-`TEAM_ACTION_INVALID` or `TEAM_SKILL_ACTION_INVALID`.
+one body; `route` accepts `event`, `team_action`, or `result_tool` and returns the owning skill and
+`execution: 'not-performed'`. Unknown names fail with `TEAM_SKILL_NOT_FOUND`, unknown events or
+result tools with `TEAM_SKILL_NO_MATCH`, unknown actions with `TEAM_ACTION_INVALID` or
+`TEAM_SKILL_ACTION_INVALID`.
 
 ### 8.1 3.8.3 真机验证（2026-11-30 晚）
 

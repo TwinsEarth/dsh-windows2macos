@@ -19,6 +19,7 @@ import { EventEmitter } from 'node:events';
 import { randomBytes } from 'node:crypto';
 
 import { MAX_SIGNAL_BYTES, WEBRTC_PROTOCOL, parseBoundedJson, stringifyBounded } from './protocol.mjs';
+import { negotiateTransportCapabilities, TRANSPORT_CAPABILITY_KEYS } from './path-class.mjs';
 
 /** Named signaling failures. */
 export const SIGNAL_CODE = Object.freeze({
@@ -120,6 +121,16 @@ function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+/** Client-side twin of the server's capability filter: known keys, booleans only. */
+function outboundCapabilities(value) {
+  if (!isRecord(value)) return null;
+  const out = {};
+  for (const key of TRANSPORT_CAPABILITY_KEYS) {
+    if (typeof value[key] === 'boolean') out[key] = value[key];
+  }
+  return Object.keys(out).length === 0 ? null : out;
+}
+
 /**
  * Turn a WebSocket `error` event into a bounded, useful sentence.
  *
@@ -207,6 +218,7 @@ export class SignalingClient extends EventEmitter {
    * @param {number} [options.connectTimeoutMs]
    * @param {number} [options.joinTimeoutMs]
    * @param {number} [options.heartbeatMs]
+   * @param {Record<string, boolean>} [options.capabilities] Transport capabilities to advertise.
    * @param {() => number} [options.now]
    */
   constructor({
@@ -218,6 +230,7 @@ export class SignalingClient extends EventEmitter {
     connectTimeoutMs = 10_000,
     joinTimeoutMs = 10_000,
     heartbeatMs = 25_000,
+    capabilities = null,
     now = Date.now,
   }) {
     super();
@@ -229,6 +242,9 @@ export class SignalingClient extends EventEmitter {
     this.connectTimeoutMs = connectTimeoutMs;
     this.joinTimeoutMs = joinTimeoutMs;
     this.heartbeatMs = heartbeatMs;
+    this.capabilities = outboundCapabilities(capabilities);
+    this.peerCapabilities = null;
+    this.negotiatedCapabilities = null;
     this.now = now;
 
     this.socket = null;
@@ -332,6 +348,7 @@ export class SignalingClient extends EventEmitter {
           role: this.role,
           peer: this.peerId,
           protocol: WEBRTC_PROTOCOL,
+          ...(this.capabilities === null ? {} : { capabilities: this.capabilities }),
         });
         const joinTimer = setTimeout(() => {
           finish({
@@ -493,6 +510,9 @@ export class SignalingClient extends EventEmitter {
       url: redactSignalingUrl(this.url),
       joined_at: this.joinedAt,
       opened_at: this.openedAt,
+      capabilities: this.capabilities,
+      peer_capabilities: this.peerCapabilities,
+      negotiated_capabilities: this.negotiatedCapabilities,
       close_code: this.closeCode,
       close_reason: this.closeReason,
       timings: { ...this.timings },
@@ -548,12 +568,22 @@ export class SignalingClient extends EventEmitter {
     }
     const message = valid.value;
     if (message.type === 'joined') {
+      this.peerCapabilities = outboundCapabilities(message.capabilities);
+      this.negotiatedCapabilities =
+        this.peerCapabilities === null
+          ? null
+          : negotiateTransportCapabilities(this.capabilities ?? {}, this.peerCapabilities);
       this.pendingJoin?.resolve(message);
       this.pendingJoin = null;
       this.emit('joined', message);
       return;
     }
     if (message.type === 'peer-joined') {
+      this.peerCapabilities = outboundCapabilities(message.capabilities);
+      this.negotiatedCapabilities =
+        this.peerCapabilities === null
+          ? null
+          : negotiateTransportCapabilities(this.capabilities ?? {}, this.peerCapabilities);
       this.peer = typeof message.peer === 'string' ? message.peer : this.peer;
       if (this.pendingPeer !== null && this.peer !== null)
         this.pendingPeer.resolve({ ok: true, peer: this.peer });

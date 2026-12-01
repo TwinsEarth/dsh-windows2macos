@@ -2,6 +2,120 @@
 
 All notable changes to this project are documented here.
 
+## [3.8.8] — 2026-12-02
+
+> 3.8.8 是联合协作 P0 闭环与 ShowMe 子插件升级版本：review 门禁、自动 merge worker、
+> project room 写面、12 项指标与运行态清障；传输层补 LAN/P2P/TURN/Relay 分类、
+> hot/warm/cold 调度池与 Control 平面能力协商。第二轮把调度池接到真实 `send()`、
+> 补短期 TURN 凭据与 coturn 证据，并把 reap 与 merge worker 变成 relay 常驻；
+> 同时升级 ShowMe 为七视图 + 编队裁决优先。本版按 npm、GitHub Release、
+> GitHub Packages 三方发布。
+
+### ShowMe 子插件
+
+- **七视图补全**：新增 `component_tree`（UI 结构）、`file_tree`（浅层文件树）与
+  `code_block`（完整替换）；保留 `file_tree_diff` / `component_tree_diff` 旧类型。
+  `pseudocode` / `call_tree` / `mermaid_sequence` / `diff` / `html_infographic` 语义不变。
+- **裁决优先**：`resolveFleetVerdict()` 读取 `verdict`、`gate_state`、`six_state`、
+  `round.six_state`、`round.gate_state`、`tally.gate_state`、`tally.tally.gate_state`；
+  `consistent` → 文件树/时序/舰队表，`divergent-platform` → 平台分组 diff，
+  `divergent` → 调用树 + 伪代码，`partial` → 文件树 + 覆盖率损失，`failed` /
+  `unverifiable` → 不渲染、直接指向错误或锚点。`divergent_platform` 归一为
+  `divergent-platform`；任务态 `state=partial` 不当作裁决。
+- **编队传播**：新增 `src/plugin/show-me/dispatcher.mjs`：`user_command` 广播
+  `SKILL_INTENT`（`fleet_intent`），接收机用本地快照独立渲染；`model_autonomous` 拒绝
+  `USER_INVOCATION_REQUIRED`；多机选择不一致保留全部并标 `visualization_divergent`。
+- **注册表**：`teams/registry.json` 增第 7 条 `show-me`（`invocation:"result_driven"`、
+  `fleet_aware:true`、`applies_to` 六个 W2M 结果工具，无 `trigger_events`）；
+  `INVOCATIONS` 扩为三值；`w2m_team_skills` 支持 `result_tool` 路由，事件仍归
+  `team-review`。
+- **HTML 边界**：`w2m_show_me` 返回 `html_path` / `html_url`、`html_scope:"local"` 与
+  `html_cross_machine:"data_plane_not_ready"`；HTML 仍是最后手段，不跨机同步。
+- **契约**：`skills/show-me/SKILL.md` 增 `disable-model-invocation: true`，补七视图、
+  裁决映射、guidance 原文与触发语义；`docs/SHOW-ME.md` 同步；新增
+  `test/show-me-fleet.test.mjs` 覆盖七视图、六态裁决、dispatcher 与注册表。
+
+### 协作闭环
+
+- **Review 路由与门禁**：`/v1/projects/:id/reviews` 支持 list/get/create/decide/gate；
+  `approvedFor()` 的结论在 merge queue 入队和完成两处消费；`complete` 门禁绑定队列项自身
+  `patch_sha256`，调用方另传不一致 sha 返回 `MERGE_PATCH_BINDING_MISMATCH`；新增
+  `w2m_team_review` 工具。
+- **自动 merge worker**：`src/relay/merge-worker.mjs` + `bin/w2m-merge-worker.mjs`，
+  顺序为 gate → claim → apply → runTests → promote(CAS) → complete(evidence) → cleanup。
+- **Project room 写面**：`w2m_team_room` 从 3 个读动作扩为 9 个动作，新增 create、
+  add_member、remove_member、set_role、update_settings、append_event；创建者成为 owner。
+- **12 项关键指标**：review 4 项、merge 5 项、room 2 项、gate 1 项；另有
+  `wm_runtime_reaped_total`、`wm_merge_claim_expired_total` 等扩展指标。
+- **运行态清障**：`POST /v1/runtime/reap`（operator-only）+ `sweepRuntime()`，
+  回收过期 merge claim、lock 租约与到期 review。
+- **reap 定时器**：relay `listen()` 内置 60s 定时清障（`--runtime-reap-ms` 可调），
+  `close()` 先停 timer 再停 worker；HTTP 手动入口与定时器共用 `reapRuntime(source)`。
+- **常驻 merge worker**：`merge-worker-service.mjs` 随 relay 启停，`enabled:false` 时不校验
+  其余字段；`listen()` 返回 `merge_worker` 状态，CLI 增 `--merge-worker-*` 六项开关。
+
+### 传输层
+
+- **路径分类**：LAN/P2P/TURN/Relay/Unknown；RFC1918、loopback、link-local、CGNAT、
+  Tailscale ULA 分类；overlay 地址不误判为 LAN。
+- **调度池**：hot/warm/cold；Mandatory 立即切换；Discretionary K=1.5 / D=5s；
+  cold 路径不因一次 apply 被重新提升。
+- **SCTP**：`normalizeSctpConfig()` 统一 `max_fragment_bytes`、`max_buffered_amount`
+  和 partial reliability 字段。
+- **能力协商**：`join` / `joined` / `peer-joined` 携带并回传 `capabilities`，
+  双方求交集，结果进入 diagnostics。
+- **多路径接管真实 send**：`send-policy.mjs` 每 peer 派生 `p2p`（全部 ICE）与
+  `turn`（强制 `iceTransportPolicy:'relay'`）两份计划；`WebRtcTransportPool.send()`
+  按计划建连、发送，path 级失败 retire → 切计划 → 重建 → 同一调用内重发，frame 级错误
+  不切换。`ensure()` 检测计划漂移会重建 peer，`closePeer(..., {keep:true})` 让失败 peer
+  不丢诊断。`diagnostics()` 增 `send_policy`、`via`、`path_class`，指标增
+  `wm_transport_send_route_total{plan,path,result}`。冷却期（默认 60s）后主动回探更高优先计划。
+- **短期 TURN 凭据**：relay `GET /v1/turn-credentials`（device token）按
+  `username=<expiry>:<machineId>` + HMAC-SHA1 发放，TTL 60–86400s，未配置回
+  `TURN_NOT_CONFIGURED`；`pool-runtime` 每建 pair 取新凭据，失败回退静态配置。
+
+### 修复
+
+- MacMini 白名单精确豁免 `node --version`。
+- broadcast 仅向 assignee 派发；冲突返回 `W2M_BAD_EXECUTOR`。
+- IM2A artifact ACK 使用动态预算、75% 触发 `ack_request`、最多 64 条缓存、3 次重试。
+- `JOINT_P2P_PARTIAL` 始终返回按 peer 顺序的 `delivery` 表。
+- orchestrate 文档明确 `agent` 是步骤角色枚举。
+
+### 没有改变
+
+- 3.8.7 的 broadcast 目标集收敛、租约迟到归因与 `late_result` / `late_by_ms` 语义不变。
+- ShowMe 仍是 `disable-model-invocation: true`：只接受用户命令或结果驱动，模型自主调用继续拒绝。
+- HTML 仍只写本机 `showMe.artifactDir`；`html_cross_machine` 仍为
+  `data_plane_not_ready`，不跨机同步 HTML。
+- `backup_*` 与 `p2p_webrtc_*` 工具名不变。
+
+### 已知限制
+
+- Windows 全量套件为 4443 tests / 4396 pass / 17 fail / 30 skipped；17 个失败是既有
+  Git/release-tree/crossnetwork/e2e/fleet-sync/backup-worker 夹具问题，不是 3.8.8
+  新增功能失败。发布门禁以 Release workflow 的干净 CI 为准。
+- 本版包含 relay 侧代码；三方发布只覆盖 npm、GitHub Release 与 GitHub Packages，
+  不代表生产 relay 已部署。
+- ShowMe 的跨机 HTML 数据面尚未就绪；当前跨机只传播选择意图，不传播 HTML 内容。
+
+### 验证
+
+- Windows 定向组合：333 tests / 333 pass / 0 fail；`relay.test.mjs` 201/201；`test:p0` 32/32。
+- Mac P0 套件 32/32；Mac `relay.test.mjs` 201/201。
+- Mac 全量：5264 tests / 5197 pass / 35 fail / 32 skipped；35 个失败均为宿主机
+  `/Applications/DeepSeek Harness.app` 被误识别为可用 Harness 的 backup/renumber 用例。
+- 真实运行态清障：merge_claims=1、lock_leases=1、review_due_dates=1。
+- 第二轮 Windows：`test:p0` 61/61（9 suites）、`relay.test.mjs` 206/206（49 suites）、
+  定向批次 109/109、`lint` 0 error、`layer-check` EXIT=0；全量 4420 tests / 4374 pass /
+  16 fail / 30 skipped，16 个失败与第一轮同批（Git 夹具、待重打包的 release tree）。
+- ShowMe 升级定向：`test:show-me` 45/45，组合套件 104/104，`tools-surface` 3/3，
+  `skill-check` 13 skills / 0 problems；全量 4443 tests / 4396 pass / 17 fail / 30 skipped，
+  17 个失败全部落在既有非 ShowMe 批次（Git/release tree 夹具、crossnetwork、e2e、fleet sync、
+  backup worker），ShowMe 七个套件全部通过。
+- coturn 4.5.2 secret-auth 本机回环：`turnutils_uclient` 3 轮、收发 12/12、0 丢包；
+  错误凭据 `exit=255`（Allocation 失败）。
+
 ## [3.8.7] — 2026-12-01
 
 > 3.8.7 是广播目标集与租约迟到归因的修复版本。它不新增工具名、面板路由或 relay 协议字段，

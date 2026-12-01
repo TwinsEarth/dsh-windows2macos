@@ -27,6 +27,7 @@ import {
   findTeamsSkill,
   loadTeamsSkillRegistry,
   publicTeamsSkill,
+  routeResultSkill,
   routeTeamSkill,
 } from './teams/skill-registry.mjs';
 import { registerFrameworkAdapter } from './teams/frameworks.mjs';
@@ -52,6 +53,7 @@ export const inject = ['tools'];
 export const TOOL_NAMES = [
   'w2m_team_status',
   'w2m_team_room',
+  'w2m_team_review',
   'w2m_team_artifact',
   'w2m_team_orchestrate',
   'w2m_team_verify',
@@ -61,8 +63,8 @@ export const TOOL_NAMES = [
   'w2m_team_skills',
 ];
 
-/** The original three read/data tools, kept for callers that mount without a V2 service. */
-export const LEGACY_TOOL_NAMES = ['w2m_team_status', 'w2m_team_room', 'w2m_team_artifact'];
+/** The read/data tools present without a V2 service, before the skills index. */
+export const LEGACY_TOOL_NAMES = ['w2m_team_status', 'w2m_team_room', 'w2m_team_review', 'w2m_team_artifact'];
 
 /** Default threshold for a heartbeat to be called stale. */
 export const DEFAULT_STALE_AFTER_MS = 90_000;
@@ -186,7 +188,9 @@ function buildV2Tools({ v2, defineTool, output }) {
           type: 'array',
           items: { type: 'object', additionalProperties: true },
           description:
-            'create: step objects with step_id/title/agent and optional depends_on, framework, acceptance, max_attempts',
+            'create: step objects with step_id/title/agent and optional depends_on, framework, acceptance, max_attempts; ' +
+            '`agent` is the step ROLE (planner, executor, reviewer, critic, verifier, auditor, repairer, optimizer), ' +
+            'not a machine id or an executor name. Any other value is refused by name.',
         },
         framework: {
           type: 'string',
@@ -488,23 +492,55 @@ export function buildTools({ service, defineTool, output, v2, teamSkills } = {})
     defineTool({
       name: 'w2m_team_room',
       description:
-        'Read a shared project room (read-only): action=list returns the rooms this machine belongs to; ' +
-        'action=get returns one project and its members; action=events returns the incremental event ' +
-        'stream after since_seq. Mutations and dispatch are refused by design: project creation and ' +
-        'membership are operator acts, and `w2m-joint dispatch` is the human command.',
+        "Read and write a shared project room. Reads: list returns this machine's rooms; get returns one " +
+        'project and its members; events returns the incremental stream after since_seq. Writes: create a ' +
+        'project (the creating machine becomes owner); add_member / remove_member / set_role (owner); ' +
+        'update_settings (maintainer; merge_requires_review / merge_requires_tests); append_event (worker). ' +
+        "The relay checks the caller's project role, so a refusal is a role refusal, not a transport error.",
       parameters: {
         action: {
           type: 'string',
-          enum: ['list', 'get', 'events'],
-          description: 'list (default) | get | events',
+          enum: [
+            'list',
+            'get',
+            'events',
+            'create',
+            'add_member',
+            'remove_member',
+            'set_role',
+            'update_settings',
+            'append_event',
+          ],
+          description:
+            'list (default) | get | events | create | add_member | remove_member | set_role | update_settings | append_event',
         },
         project_id: {
           type: 'string',
-          description: 'project id for get/events; defaults are not guessed, the caller must name it',
+          description: 'project id; required for every action except list and create',
         },
         since_seq: {
           type: 'number',
           description: 'events: return events with seq strictly greater than this (default 0)',
+        },
+        name: { type: 'string', description: 'create: project name' },
+        member_id: { type: 'string', description: 'add_member/remove_member/set_role: machine id' },
+        member_kind: { type: 'string', description: 'optional member kind; default machine' },
+        role: {
+          type: 'string',
+          enum: ['observer', 'worker', 'maintainer', 'owner'],
+          description: 'add_member/set_role: project role',
+        },
+        settings: {
+          type: 'object',
+          additionalProperties: false,
+          description: 'update_settings: { merge_requires_review?: boolean, merge_requires_tests?: boolean }',
+        },
+        event_type: { type: 'string', description: 'append_event: event type, e.g. note.added' },
+        payload: { type: 'object', additionalProperties: true, description: 'append_event: JSON payload' },
+        members: {
+          type: 'array',
+          items: { type: 'object', additionalProperties: true },
+          description: 'create: optional initial members [{kind, id, role}]',
         },
       },
       output: resultOutput,
@@ -521,6 +557,62 @@ export function buildTools({ service, defineTool, output, v2, teamSkills } = {})
         }
       },
       presentCall: () => ({ card: 'generic', title: 'w2m team room', kind: 'read', rawInput: {} }),
+    }),
+    defineTool({
+      name: 'w2m_team_review',
+      description:
+        'Review one exact content-addressed patch/artifact before merge. A worker requests a review with ' +
+        'target_sha256 and reviewers; a listed maintainer/owner decides approve / changes_requested / comment. ' +
+        'The review is immutable history: an approval answers "may this exact sha merge?" and the merge queue ' +
+        'consumes that answer when the project sets merge_requires_review. gate returns ok:false with ' +
+        'REVIEW_REQUIRED when the sha has no approval.',
+      parameters: {
+        action: {
+          type: 'string',
+          enum: ['list', 'get', 'create', 'decide', 'gate'],
+          description: 'list (default) | get | create | decide | gate',
+        },
+        project_id: { type: 'string', description: 'project id' },
+        review_id: { type: 'string', description: 'get/decide: review id, e.g. rv-000001' },
+        target_sha256: { type: 'string', description: 'create/gate: 64-hex sha256 of the patch or artifact' },
+        target_kind: {
+          type: 'string',
+          enum: ['patch', 'artifact'],
+          description: 'create: target kind (default patch)',
+        },
+        reviewers: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'create: machine ids of maintainer/owner reviewers',
+        },
+        required_approvals: { type: 'number', description: 'create: approvals needed (default 1)' },
+        due_at: { type: 'string', description: 'create: optional ISO due time' },
+        decision: {
+          type: 'string',
+          enum: ['approve', 'changes_requested', 'comment'],
+          description: 'decide: verdict',
+        },
+        comment: { type: 'string', description: 'decide: optional comment' },
+        findings: {
+          type: 'array',
+          items: { type: 'object', additionalProperties: true },
+          description: 'decide: optional findings',
+        },
+      },
+      output: resultOutput,
+      async execute(args) {
+        try {
+          const result = await service.review(args ?? {});
+          return json(result);
+        } catch (error) {
+          return json({
+            ok: false,
+            code: 'TEAM_REVIEW_FAILED',
+            detail: error instanceof Error ? error.message : String(error),
+          });
+        }
+      },
+      presentCall: () => ({ card: 'generic', title: 'w2m team review', kind: 'read', rawInput: {} }),
     }),
     defineTool({
       name: 'w2m_team_artifact',
@@ -583,15 +675,16 @@ export function buildTools({ service, defineTool, output, v2, teamSkills } = {})
   const skillTool = defineTool({
     name: 'w2m_team_skills',
     description:
-      'Read the Teams skill registry: which collaboration skills exist, whether the user or a fleet event ' +
-      'starts each one, which W2M tools each may read, and which skill owns an event or one of the six ' +
-      'team actions (assemble/dispatch/sync/review/reconcile/retro). action=read returns one SKILL.md body. ' +
-      'Read-only: it never dispatches, approves, scores or writes fleet state.',
+      'Read the Teams skill registry: which collaboration skills exist, whether the user, a fleet event, or a ' +
+      'W2M result starts each one, which W2M tools each may read, and which skill owns an event, a result tool, ' +
+      'or one of the six team actions (assemble/dispatch/sync/review/reconcile/retro). action=read returns one ' +
+      'SKILL.md body. Read-only: it never dispatches, approves, scores or writes fleet state.',
     parameters: {
       action: {
         type: 'string',
         enum: ['list', 'read', 'route'],
-        description: 'list (default), read one skill body, or route an event/action to its owning skill',
+        description:
+          'list (default), read one skill body, or route an event/result tool/action to its owning skill',
       },
       name: {
         type: 'string',
@@ -600,6 +693,11 @@ export function buildTools({ service, defineTool, output, v2, teamSkills } = {})
       event: {
         type: 'string',
         description: 'action=route: fleet event such as w2m_reduce.divergent or task.reassigned',
+      },
+      result_tool: {
+        type: 'string',
+        description:
+          'action=route: a W2M result tool such as w2m_reduce, for result_driven skills like show-me',
       },
       team_action: {
         type: 'string',
@@ -623,18 +721,23 @@ export function buildTools({ service, defineTool, output, v2, teamSkills } = {})
       }
       if (action === 'read') {
         const skill = findTeamsSkill(registry, args.name);
-        if (skill === null) return json({ ok: false, code: 'TEAM_SKILL_NOT_FOUND', detail: { name: args.name ?? null } });
+        if (skill === null)
+          return json({ ok: false, code: 'TEAM_SKILL_NOT_FOUND', detail: { name: args.name ?? null } });
         return json({ ok: true, skill: publicTeamsSkill(skill), body: skill.skill.body });
       }
       if (action === 'route') {
-        const routed = routeTeamSkill(registry, { event: args.event, action: args.team_action });
+        const resultTool = typeof args.result_tool === 'string' ? args.result_tool.trim() : '';
+        const routed =
+          resultTool !== ''
+            ? routeResultSkill(registry, { result_tool: resultTool })
+            : routeTeamSkill(registry, { event: args.event, action: args.team_action });
         if (routed.ok !== true) return json(routed);
         return json({
           ok: true,
           matched_by: routed.matched_by,
           skill: publicTeamsSkill(routed.skill),
           execution: 'not-performed',
-          note: 'This routes work to a skill body; the caller still has to satisfy that skill\'s gate with the named W2M tool.',
+          note: "This routes work to a skill body; the caller still has to satisfy that skill's gate with the named W2M tool.",
         });
       }
       return json({ ok: false, code: 'TEAM_SKILL_ACTION_INVALID', detail: { action } });
@@ -672,14 +775,17 @@ export async function apply(ctx, config = {}, deps = {}) {
   // The shipped LangGraph adapter is a deterministic StateGraph subset. Registering it flips the
   // framework catalog to runnable; a graph step still needs a caller-supplied handler, which the
   // adapter reports as LANGGRAPH_HANDLER_REQUIRED rather than silently degrading to builtin.
-  const langgraph = deps.langgraphAdapter === null
-    ? { ok: false, code: 'LANGGRAPH_ADAPTER_DISABLED' }
-    : registerFrameworkAdapter('langgraph', deps.langgraphAdapter ?? createLangGraphAdapter());
+  const langgraph =
+    deps.langgraphAdapter === null
+      ? { ok: false, code: 'LANGGRAPH_ADAPTER_DISABLED' }
+      : registerFrameworkAdapter('langgraph', deps.langgraphAdapter ?? createLangGraphAdapter());
   if (langgraph.ok !== true) {
     ctx?.logger?.warn?.(`${name}: langgraph adapter not registered (${langgraph.code ?? 'unknown'})`);
   }
   if (teamSkills.problems.length > 0) {
-    ctx?.logger?.warn?.(`${name}: team skill registry has ${teamSkills.problems.length} problem(s): ${teamSkills.problems.join('; ')}`);
+    ctx?.logger?.warn?.(
+      `${name}: team skill registry has ${teamSkills.problems.length} problem(s): ${teamSkills.problems.join('; ')}`,
+    );
   } else {
     ctx?.logger?.info?.(`${name}: team skill registry loaded ${teamSkills.skills.length} skill(s)`);
   }

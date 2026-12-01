@@ -4,6 +4,8 @@
 
 [![CI](https://github.com/TwinsEarth/dsh-windows2macos/actions/workflows/ci.yml/badge.svg)](https://github.com/TwinsEarth/dsh-windows2macos/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/@twinsearth/w2m-dsh-plugin?label=npm)](https://www.npmjs.com/package/@twinsearth/w2m-dsh-plugin)
+[![DSH](https://img.shields.io/badge/DSH-0.2.x-4D6BFE?logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)
+[![awesome · DSH plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com/p/TwinsEarth/dsh-windows2macos/)
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 English | [中文说明](#中文说明)
@@ -94,14 +96,20 @@ DSH 默认的权限模型是“限制 or 全开”，一旦放开就难以精细
 
 ### 功能 9 · ShowMe：结果返回后自动选可视化（v3.8.x Skill 子插件）
 
-W2M 的 `w2m_wait` / `w2m_report` / `w2m_reduce` / `w2m_joint_status` 返回后，`skills/show-me` 自动调用
-`w2m_show_me`，由纯函数 `selectShowMe()` 按结果结构选择舰队状态表、评分矩阵、diff、步骤树、文件树、
-伪代码、Mermaid 时序/流程图或聚焦 HTML；不再把整段 JSON 当纯文本倾倒。
+W2M 的 `w2m_wait` / `w2m_report` / `w2m_reduce` / `w2m_joint_status` / `w2m_team_status` 返回后，输出层的
+`presentationMeta` 自动附加视图选择；需要落盘 HTML 或强制指定视图时调用 `w2m_show_me`。纯函数
+`selectShowMe()` 先从 `w2m_reduce` 六态裁决选视图，再退回话题形状：伪代码、调用树、组件树、浅层文件树、
+Mermaid 时序图、语义 diff、完整代码块；HTML 只作最后手段。
 
-- **结果驱动，不是 `/show-me` 驱动**：上游 HumanLayer 的 ShowMe 由用户显式触发；W2M 版本由结果自动触发。
+- **裁决优先**：`consistent` / `divergent` / `divergent-platform` / `partial` / `failed` / `unverifiable`
+  是第一优先级；`divergent-platform` 按平台分组 diff，不选赢家；`divergent` 调用树 + 伪代码。
+- **结果驱动，不是 `/show-me` 驱动**：上游 HumanLayer 的 ShowMe 由用户显式触发；W2M 版本由结果自动触发，
+  `model_autonomous` 仍被 `disable-model-invocation: true` 拒绝，用户命令只广播 `fleet_intent`。
 - **Teams 同样生效**：`w2m_team_status` 的 `roster.members` 会选舰队状态表，不再把 Teams JSON 当纯文本。
-- **可审计**：选择器不调用 LLM，同一结果每次选同一视图；工具返回 `visual_type` / `reason` / `markdown` / `html_sha256`。
-- **有边界**：failed/partial/unverifiable 不画装饰图；HTML 只写 `<stateDir>/show-me`，不承诺跨机同步；不输出凭据。
+- **可审计**：选择器不调用 LLM，同一结果每次选同一视图；工具返回 `visual_type` / `verdict` / `secondary` /
+  `reason` / `rationale` / `markdown` / `html_sha256`。
+- **有边界**：`failed` / `unverifiable` 不画装饰图；`partial` 只给文件树 + 覆盖率损失，不进入评分或择优；
+  HTML 只写 `<stateDir>/show-me`，跨机显式标 `data_plane_not_ready`；不输出凭据。
 - **可关闭**：设置页 `w2m` 组的 `showMe` JSON 字段可改 `enabled: false`，或配置 `showMe.enabled: false`。
 
 上游引用与差异：`THIRD_PARTY_NOTICES.md`、`docs/SHOW-ME.md`、`docs/SKILL-SUBPLUGIN.md`。上游仓库
@@ -254,7 +262,7 @@ Known gaps：
 6. **全局文件夹读写黑白名单**：保护系统盘和个人/工作文件夹，把“限制 or 全开”变成可配置的精细边界。
 7. **远程桌面（仅查看，1 帧/秒）**：设置里打开「远程桌面」后可在远程桌面页选择在线目标并连接；只传画面，不发送鼠标/键盘。
 8. **备份&还原（v3.5.0）**：左侧边栏面板 + 每天 22:00 全会话自动备份；内容寻址仓库、`old/` 旧版本与密封整文件副本、按会话还原（doctor + 注册表协议 + 安装 Harness 的运行时终审）、`.tar.zst` 归档与全量校验；三种保护状态（默认不加密 / 账户 ID 比对 / 4-6 位 PIN）。
-9. **ShowMe（v3.8.x Skill 子插件）**：`w2m_wait` / `w2m_report` / `w2m_reduce` / `w2m_joint_status` / `w2m_team_status` 返回后，在支持 `presentResult` 的宿主中工具卡按结果结构自动展示舰队状态表、评分矩阵、diff、树、伪代码、Mermaid；需要落盘 HTML 时可调用 `w2m_show_me`；选择器是纯函数，可关闭，不输出凭据。
+9. **ShowMe（v3.8.x Skill 子插件）**：`w2m_wait` / `w2m_report` / `w2m_reduce` / `w2m_joint_status` / `w2m_team_status` 返回后，输出层按 `w2m_reduce` 六态裁决优先、话题形状其次，自动展示伪代码、调用树、组件树、浅层文件树、Mermaid 时序图、语义 diff、完整代码块；`failed` / `unverifiable` 不画，`partial` 只标覆盖率损失。需要落盘 HTML 时调用 `w2m_show_me`；选择器是纯函数，可关闭，不输出凭据。
 10. **Skill 子插件注册表（v3.8.2）**：`skills/<name>/SKILL.md` 即一个技能；`w2m_skills` 只读列出/读取已校验技能，新增技能无需改代码。同一注册表通过 `ctx.inject(['skills'])` + `registerProvider` 挂进 DSH 原生 SkillRegistry（provider `w2m-plugin`，rank 500），原生技能目录与 `w2m_status.skills` 都能看到真实挂载结果。随包提供 `show-me`、`visual-pr`、`fleet-retro` 及四个既有技能；`node scripts/skill-check.mjs skills`、`test:skills` 与 `test/skill-provider.test.mjs` 守住目录与挂载契约。
 11. **Teams 协作技能层（v3.8.3）**：`w2m_team_skills` 只读暴露 `teams` 总入口加 `team-dispatch` / `team-review` / `team-reconcile` / `team-retro` / `team-status` 六个 SKILL.md，事件驱动技能由 `w2m_reduce.divergent`、`task.reassigned` 等事件路由；`team-dispatch` 的 `confirmed` 门禁和 `team-review` 的“有效评分者 ≥ 2”门禁是硬约束。同一版本补齐 PlanB final plan 二次 TTY 审批（`--stage final`，`APPROVE-FINAL` 短语）、原生 langgraph StateGraph adapter（无 Python 依赖，缺 handler 具名拒绝），以及 pool 模式 P2P peer 常驻（`p2p-residency.json`，mount 后台恢复，默认 pin/unpin）。
 

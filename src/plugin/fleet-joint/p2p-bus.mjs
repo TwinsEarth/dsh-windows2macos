@@ -219,8 +219,20 @@ export class FleetJointP2PBus {
     const recipients = [...new Set(peers)].filter(
       (peer) => typeof peer === 'string' && peer !== this.selfMachineId,
     );
-    if (recipients.length === 0) return { ok: true, sent: [], failed: [], code: 'JOINT_P2P_NO_PEERS' };
+    if (recipients.length === 0) {
+      return { ok: true, sent: [], failed: [], delivery: [], code: 'JOINT_P2P_NO_PEERS' };
+    }
     const results = await Promise.all(recipients.map((peer) => this.sendTo(peer, frame)));
+    // One row per named peer, in the order the caller supplied. `sent` and `failed` are convenient
+    // projections of this table; when a partial failure becomes normal, the table is what lets an
+    // operator see exactly which machine needs a retry without diffing two arrays.
+    const delivery = results.map((entry) => ({
+      peer: entry.peer,
+      ok: entry.ok === true,
+      code: entry.ok === true ? null : (entry.code ?? 'JOINT_P2P_SEND_FAILED'),
+      detail: entry.ok === true ? null : (entry.detail ?? null),
+      bytes: entry.ok === true ? (entry.bytes ?? null) : null,
+    }));
     const sent = results.filter((result) => result.ok === true);
     const failed = results.filter((result) => result.ok !== true);
     if (sent.length === 0) {
@@ -231,6 +243,7 @@ export class FleetJointP2PBus {
           : 'JOINT_P2P_ALL_FAILED',
         sent,
         failed: failed.map(({ peer, code, detail }) => ({ peer, code, detail })),
+        delivery,
       };
     }
     if (failed.length > 0) {
@@ -239,9 +252,10 @@ export class FleetJointP2PBus {
         code: 'JOINT_P2P_PARTIAL',
         sent: sent.map((entry) => entry.peer),
         failed: failed.map(({ peer, code, detail }) => ({ peer, code, detail })),
+        delivery,
       };
     }
-    return { ok: true, sent: sent.map((entry) => entry.peer), failed: [] };
+    return { ok: true, sent: sent.map((entry) => entry.peer), failed: [], delivery };
   }
 }
 

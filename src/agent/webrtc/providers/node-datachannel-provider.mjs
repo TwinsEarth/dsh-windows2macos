@@ -93,6 +93,9 @@ function makePeerConnection(params) {
   return new PeerConnection('w2m-webrtc', {
     iceServers: iceServersFor(params),
     maxMessageSize: params?.maxMessageBytes ?? 4 * 1024 * 1024,
+    // `relay` is the forced-TURN plan. The field is part of node-datachannel's constructor options;
+    // the 3.7.0 real matrix proved it restricts gathering to relay candidates.
+    ...(params?.iceTransportPolicy === 'relay' ? { iceTransportPolicy: 'relay' } : {}),
   });
 }
 

@@ -55,6 +55,20 @@
       "fleet_aware": true,
       "trigger_events": ["fleet.status.requested", "w2m_devices.changed"],
       "applies_to": ["w2m_team_status", "w2m_tasks", "w2m_joint_status"]
+    },
+    {
+      "name": "show-me",
+      "path": "show-me/SKILL.md",
+      "invocation": "result_driven",
+      "fleet_aware": true,
+      "applies_to": [
+        "w2m_reduce",
+        "w2m_joint_status",
+        "w2m_team_status",
+        "w2m_report",
+        "w2m_wait",
+        "w2m_tasks"
+      ]
     }
   ]
 }

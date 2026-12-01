@@ -63,6 +63,33 @@ import {
   sha256Hex,
 } from './state/shared.mjs';
 
+/**
+ * Project-room events that represent a member write, and the low-cardinality action label they
+ * contribute. Read events are deliberately absent: a room whose "writes" counter also counts
+ * reads cannot answer "is the write surface being used".
+ */
+export const ROOM_WRITE_EVENT_ACTIONS = Object.freeze({
+  'project.created': 'project_create',
+  'member.added': 'member_add',
+  'member.removed': 'member_remove',
+  'member.role_changed': 'member_role',
+  'project.settings_updated': 'settings_update',
+  'event.appended': 'event_append',
+  'review.requested': 'review_request',
+  'review.decided': 'review_decide',
+  'lock.acquired': 'lock_acquire',
+  'lock.released': 'lock_release',
+  'artifact.registered': 'artifact_register',
+  'decision.recorded': 'decision_record',
+  'memory.updated': 'memory_update',
+  'merge.queued': 'merge_enqueue',
+  'merge.claimed': 'merge_claim',
+  'merge.released': 'merge_release',
+  'merge.merged': 'merge_complete',
+  'merge.conflict': 'merge_complete',
+  'merge.failed': 'merge_complete',
+});
+
 export {
   ACTIVE_LEASE_STATES,
   COMPARABLE_FIELDS,
@@ -221,6 +248,55 @@ export class RabbitState {
     });
     const metricsEvent = (event) => {
       try { this.metrics.inc('wm_project_events_total', { type: event.type }); } catch { /* metrics never break the room */ }
+      // P0: every project-room mutation is counted once, at the room's single event seam. The
+      // action is the event family, never a project id (that would be unbounded cardinality).
+      const roomWrite = ROOM_WRITE_EVENT_ACTIONS[event.type];
+      if (roomWrite !== undefined) {
+        try { this.metrics.inc('wm_project_room_writes_total', { action: roomWrite }); } catch { /* metrics never break the room */ }
+      }
+      if (event.type === 'review.requested') {
+        try {
+          this.metrics.inc('wm_review_requested_total', { target_kind: String(event.payload?.target?.kind ?? 'unknown') });
+          this._refreshReviewGauges();
+        } catch { /* metrics never break the room */ }
+      } else if (event.type === 'review.decided') {
+        try {
+          this.metrics.inc('wm_review_decision_total', { decision: String(event.payload?.decision ?? 'unknown') });
+          const requestedMs = event.payload?.requested_at === undefined ? null : Date.parse(event.payload.requested_at);
+          const decidedMs = Date.parse(event.at);
+          if (requestedMs !== null && Number.isFinite(requestedMs) && Number.isFinite(decidedMs) && decidedMs >= requestedMs) {
+            this.metrics.observe('wm_review_latency_ms', {}, decidedMs - requestedMs);
+          }
+          this._refreshReviewGauges();
+        } catch { /* metrics never break the room */ }
+      } else if (event.type === 'review.approved' || event.type === 'review.changes_requested' || event.type === 'review.expired') {
+        try { this._refreshReviewGauges(); } catch { /* metrics never break the room */ }
+      } else if (event.type === 'merge.queued') {
+        try {
+          this.metrics.inc('wm_merge_enqueued_total', { branch: String(event.payload?.branch ?? 'unknown') });
+          this._refreshMergeDepth(event.payload?.project_id, event.payload?.branch);
+        } catch { /* metrics never break the room */ }
+      } else if (event.type === 'merge.claimed' || event.type === 'merge.released' || event.type === 'merge.claim_expired') {
+        try {
+          if (event.type === 'merge.claim_expired') this.metrics.inc('wm_merge_claim_expired_total');
+          this._refreshMergeDepth(event.payload?.project_id, event.payload?.branch);
+        } catch { /* metrics never break the room */ }
+      } else if (event.type === 'merge.merged' || event.type === 'merge.conflict' || event.type === 'merge.failed') {
+        try {
+          this._refreshMergeDepth(event.payload?.project_id, event.payload?.branch);
+          const worker = event.payload?.evidence?.worker;
+          if (worker !== null && typeof worker === 'object') {
+            const outcome = String(worker.outcome ?? event.type.slice('merge.'.length));
+            this.metrics.inc('wm_merge_worker_runs_total', { outcome });
+            if (Number.isFinite(worker.duration_ms) && worker.duration_ms >= 0) {
+              this.metrics.observe('wm_merge_worker_duration_ms', { outcome }, worker.duration_ms);
+            }
+            if (worker.tests !== null && typeof worker.tests === 'object') {
+              this.metrics.inc('wm_merge_tests_total', { outcome: worker.tests.ok === true ? 'passed' : 'failed' });
+            }
+          }
+        } catch { /* metrics never break the room */ }
+      }
       for (const listener of this.projectSubscribers) { try { listener(event); } catch { /* a subscriber never breaks the room */ } }
       if (typeof this._persistProjects === 'function') this._persistProjects();
       // Shared objects (artifacts/decisions/memory/locks/reviews/refs/notifications) are derived from
@@ -923,6 +999,70 @@ export class RabbitState {
   ensureProject(...args) { return tasks.ensureProject(this, ...args); }
   projectSnapshot(...args) { return tasks.projectSnapshot(this, ...args); }
   projectEvents(...args) { return tasks.projectEvents(this, ...args); }
+  /* ---------------- project room writes / reviews / merge gate (P0) ---------------- */
+  projectRoomCreate(...args) { return this.projects.createProject(...args); }
+  projectRoomAddMember(...args) { return this.projects.addMember(...args); }
+  projectRoomRemoveMember(...args) { return this.projects.removeMember(...args); }
+  projectRoomSetRole(...args) { return this.projects.setRole(...args); }
+  projectRoomUpdateSettings(...args) { return this.projects.updateSettings(...args); }
+  projectRoomMember(...args) { return this.projects.memberOf(...args); }
+  projectRoomMayAct(...args) { return this.projects.mayAct(...args); }
+  projectRoomAppendEvent(...args) { return this.projects.appendEvent(...args); }
+  createReview(...args) { return this.reviews.create(...args); }
+  decideReview(...args) { return this.reviews.decide(...args); }
+  getReview(...args) { return this.reviews.get(...args); }
+  listReviews(...args) { return this.reviews.list(...args); }
+  reviewGate({ projectId, sha256 }) {
+    // The default project predates the room and has no settings table; it stays ungated rather
+    // than turning every existing default-project merge into a REVIEW_REQUIRED surprise.
+    if (projectId === this.defaultProjectId) return { ok: true, required: false, review_id: null };
+    const snapshot = this.projects.snapshot({ projectId });
+    const required = snapshot.project.settings.merge_requires_review === true;
+    if (!required) return { ok: true, required: false, review_id: null };
+    const approved = this.reviews.approvedFor({ projectId, sha256 });
+    return { ...approved, required: true };
+  }
+  _refreshReviewGauges() {
+    const counts = this.reviews.counts();
+    this.metrics.set('wm_review_pending', {}, counts.by_status.pending);
+  }
+  _refreshMergeDepth(projectId, branch) {
+    if (typeof projectId !== 'string' || projectId === '' || typeof branch !== 'string' || branch === '') return;
+    const depth = this.refs.listQueue({ projectId, branch }).filter((item) => item.state === 'queued').length;
+    this.metrics.set('wm_merge_queue_depth', { project: projectId, branch }, depth);
+  }
+  /**
+   * P0 runtime reaper: expire every lease that already ran out, across all rooms, instead of
+   * waiting for the next request that happens to touch the same object. Safe to run periodically;
+   * every step is idempotent and records its own room event.
+   */
+  sweepRuntime() {
+    const claims = this.refs.reapExpiredClaims();
+    const locks = this.locks.sweep();
+    const reviews = this.reviews.sweep();
+    const counts = { merge_claims: claims.length, lock_leases: locks.length, review_due_dates: reviews.length };
+    for (const [kind, count] of Object.entries(counts)) {
+      if (count > 0) {
+        try { this.metrics.inc('wm_runtime_reaped_total', { kind }, count); } catch { /* metrics never break the room */ }
+      }
+    }
+    if (reviews.length > 0) this._refreshReviewGauges();
+    const touched = new Set([...claims.map((item) => `${item.project_id}\u0000${item.branch}`), ...reviews.map((item) => `${item.project_id}\u0000`)]);
+    const branches = new Set(claims.map((item) => `${item.project_id}\u0000${item.branch}`));
+    for (const key of branches) {
+      const [projectId, branch] = key.split('\u0000');
+      this._refreshMergeDepth(projectId, branch);
+    }
+    return {
+      ok: true,
+      swept_at: this.nowIso(),
+      counts,
+      merge_claims: claims,
+      lock_leases: locks,
+      review_due_dates: reviews,
+      projects_touched: [...new Set([...touched].map((key) => key.split('\u0000')[0]))],
+    };
+  }
   getTask(...args) { return tasks.getTask(this, ...args); }
   requireTask(...args) { return tasks.requireTask(this, ...args); }
   listTasks(...args) { return tasks.listTasks(this, ...args); }

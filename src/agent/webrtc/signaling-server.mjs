@@ -28,6 +28,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 
 import { MAX_SIGNAL_BYTES, WEBRTC_PROTOCOL, parseBoundedJson } from './protocol.mjs';
+import { TRANSPORT_CAPABILITY_KEYS } from './path-class.mjs';
 
 /** WebSocket opcodes used by the server. */
 const OPCODE = Object.freeze({ TEXT: 0x1, CLOSE: 0x8, PING: 0x9, PONG: 0xa });
@@ -62,6 +63,23 @@ export const SIGNAL_SERVER_CODE = Object.freeze({
  */
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Keep only the transport capability keys this protocol defines, with boolean values. Unknown
+ * keys are dropped rather than forwarded: the signaling socket is not a general-purpose metadata
+ * channel, and an old peer must see "absent" as "unsupported".
+ *
+ * @param {unknown} value
+ * @returns {Record<string, boolean> | null}
+ */
+export function sanitizeTransportCapabilities(value) {
+  if (!isRecord(value)) return null;
+  const out = {};
+  for (const key of TRANSPORT_CAPABILITY_KEYS) {
+    if (typeof value[key] === 'boolean') out[key] = value[key];
+  }
+  return Object.keys(out).length === 0 ? null : out;
 }
 
 /**
@@ -327,6 +345,7 @@ export async function createSignalingServer({
         const role = message.role;
         const peerId = message.peer;
         const protocol = message.protocol ?? WEBRTC_PROTOCOL;
+        const capabilities = sanitizeTransportCapabilities(message.capabilities);
         if (typeof roomName !== 'string' || roomName.length === 0 || roomName.length > 128) {
           closeWithError(connection, SIGNAL_SERVER_CODE.BAD_JOIN, 'room must be 1..128 chars');
           return;
@@ -366,6 +385,7 @@ export async function createSignalingServer({
         connection.room = roomName;
         connection.role = role;
         connection.peerId = peerId;
+        connection.capabilities = capabilities;
         counters.joins += 1;
         const other = [...room.entries()].find(([otherRole]) => otherRole !== role);
         connection.send({
@@ -374,9 +394,10 @@ export async function createSignalingServer({
           role,
           peer: other?.[1]?.peerId ?? null,
           protocol,
+          capabilities: other?.[1]?.capabilities ?? null,
         });
         if (other !== undefined) {
-          other[1].send({ type: 'peer-joined', peer: peerId, role });
+          other[1].send({ type: 'peer-joined', peer: peerId, role, capabilities });
         }
         return;
       }

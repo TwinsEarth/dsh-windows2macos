@@ -38,10 +38,20 @@ export const TEAMS_CODE = Object.freeze({
   ROOM_ACTION_INVALID: 'TEAM_ROOM_ACTION_INVALID',
   PROJECT_ID_REQUIRED: 'TEAM_PROJECT_ID_REQUIRED',
   PROJECT_ID_INVALID: 'TEAM_PROJECT_ID_INVALID',
+  PROJECT_NAME_REQUIRED: 'TEAM_PROJECT_NAME_REQUIRED',
+  MEMBER_REQUIRED: 'TEAM_MEMBER_REQUIRED',
+  ROLE_INVALID: 'TEAM_ROLE_INVALID',
+  SETTINGS_INVALID: 'TEAM_SETTINGS_INVALID',
+  EVENT_TYPE_INVALID: 'TEAM_EVENT_TYPE_INVALID',
+  REVIEW_TARGET_REQUIRED: 'TEAM_REVIEW_TARGET_REQUIRED',
+  REVIEW_DECISION_INVALID: 'TEAM_REVIEW_DECISION_INVALID',
+  REVIEW_ID_REQUIRED: 'TEAM_REVIEW_ID_REQUIRED',
   SINCE_SEQ_INVALID: 'TEAM_SINCE_SEQ_INVALID',
 });
 
 const PROJECT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
+const PROJECT_ROLES = new Set(['observer', 'worker', 'maintainer', 'owner']);
+const REVIEW_DECISIONS = new Set(['approve', 'changes_requested', 'comment']);
 
 /**
  * @param {unknown} value
@@ -251,6 +261,50 @@ export class TeamsService {
         pathname,
         method: 'GET',
         query: options.query ?? {},
+        signal: options.signal,
+      });
+      if (response?.ok !== true) {
+        return {
+          ok: false,
+          status: response?.status ?? null,
+          code: response?.error?.code ?? TEAMS_CODE.RELAY_HTTP_ERROR,
+          detail: response?.error
+            ? { message: response.error.message ?? null, ...(response.error.detail ?? {}) }
+            : null,
+        };
+      }
+      return { ok: true, status: response.status ?? 200, data: response.json ?? null };
+    } catch (error) {
+      return {
+        ok: false,
+        code: error?.code === 'W2M_ABORTED' ? TEAMS_CODE.RELAY_ABORTED : TEAMS_CODE.RELAY_UNREACHABLE,
+        detail: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  /**
+   * One write over the control plane, with the paired device token. The relay applies the project
+   * role check; this method never invents an operator token.
+   *
+   * @param {'POST'|'PUT'|'PATCH'|'DELETE'} method
+   * @param {string} pathname
+   * @param {object} body
+   * @param {{signal?: AbortSignal}} [options]
+   * @returns {Promise<{ok: boolean, status?: number, data?: any, code?: string, detail?: any}>}
+   */
+  async relaySend(method, pathname, body = {}, options = {}) {
+    const url = this.relayUrl();
+    if (url === null) return { ok: false, code: TEAMS_CODE.RELAY_REQUIRED };
+    const token = this.deviceToken();
+    if (token === null) return { ok: false, code: TEAMS_CODE.DEVICE_TOKEN_REQUIRED };
+    try {
+      const response = await this.requestImpl({
+        rabbitUrl: url,
+        token,
+        pathname,
+        method,
+        body,
         signal: options.signal,
       });
       if (response?.ok !== true) {
@@ -515,14 +569,21 @@ export class TeamsService {
   }
 
   /**
-   * Read a shared project room. `list` needs no project id; `get` and `events` do.
+   * Read or write a shared project room. Reads need no project id for `list`; every other action
+   * names its project. Writes are device-token writes: the relay checks the caller's project role
+   * and refuses with the same codes an HTTP caller sees, so a tool can never become an owner by
+   * asking nicely.
    *
-   * @param {{action?: string, project_id?: string, since_seq?: number, signal?: AbortSignal}} [input]
+   * @param {{action?: string, project_id?: string, since_seq?: number, name?: string,
+   *   member_id?: string, member_kind?: string, role?: string, settings?: object,
+   *   event_type?: string, payload?: object, signal?: AbortSignal}} [input]
    * @returns {Promise<object>}
    */
   async room(input = {}) {
     const action = nonEmptyString(input?.action) ?? 'list';
-    if (!['list', 'get', 'events'].includes(action)) {
+    const reads = new Set(['list', 'get', 'events']);
+    const writes = new Set(['create', 'add_member', 'remove_member', 'set_role', 'update_settings', 'append_event']);
+    if (!reads.has(action) && !writes.has(action)) {
       return { ok: false, code: TEAMS_CODE.ROOM_ACTION_INVALID, detail: { action } };
     }
     if (action === 'list') {
@@ -533,6 +594,21 @@ export class TeamsService {
         action,
         relay_time: read.data?.rabbit_time ?? null,
         projects: Array.isArray(read.data?.projects) ? read.data.projects : [],
+      };
+    }
+    if (action === 'create') {
+      const name = nonEmptyString(input?.name);
+      if (name === null) return { ok: false, code: TEAMS_CODE.PROJECT_NAME_REQUIRED };
+      const sent = await this.relaySend('POST', '/v1/projects', {
+        name,
+        members: Array.isArray(input?.members) ? input.members : undefined,
+      }, { signal: input.signal });
+      if (sent.ok !== true) return { ok: false, ...stripRead(sent) };
+      return {
+        ok: true,
+        action,
+        project: sent.data?.project ?? null,
+        relay_time: sent.data?.rabbit_time ?? null,
       };
     }
     if (typeof input?.project_id !== 'string' || input.project_id.trim() === '') {
@@ -564,31 +640,137 @@ export class TeamsService {
         relay_time: read.data?.rabbit_time ?? null,
       };
     }
-    const rawSince = input?.since_seq;
-    if (rawSince !== undefined && (!Number.isInteger(Number(rawSince)) || Number(rawSince) < 0)) {
-      return { ok: false, code: TEAMS_CODE.SINCE_SEQ_INVALID, detail: { since_seq: rawSince ?? null } };
+    if (action === 'events') {
+      const rawSince = input?.since_seq;
+      if (rawSince !== undefined && (!Number.isInteger(Number(rawSince)) || Number(rawSince) < 0)) {
+        return { ok: false, code: TEAMS_CODE.SINCE_SEQ_INVALID, detail: { since_seq: rawSince ?? null } };
+      }
+      const sinceSeq = rawSince === undefined ? 0 : Number(rawSince);
+      const read = await this.relayGet(`/v1/projects/${encodeURIComponent(projectId)}/events`, {
+        query: { since_seq: sinceSeq },
+        signal: input.signal,
+      });
+      if (read.ok !== true) return { ok: false, ...stripRead(read) };
+      return {
+        ok: true,
+        action,
+        project_id: projectId,
+        since_seq: sinceSeq,
+        events: Array.isArray(read.data?.events) ? read.data.events : [],
+        next_seq: Number.isFinite(read.data?.next_seq) ? read.data.next_seq : null,
+        latest_seq: Number.isFinite(read.data?.latest_seq) ? read.data.latest_seq : null,
+        oldest_available_seq: Number.isFinite(read.data?.oldest_available_seq)
+          ? read.data.oldest_available_seq
+          : null,
+        truncated: read.data?.truncated === true,
+        remaining: Number.isFinite(read.data?.remaining) ? read.data.remaining : null,
+        relay_time: read.data?.rabbit_time ?? null,
+      };
     }
-    const sinceSeq = rawSince === undefined ? 0 : Number(rawSince);
-    const read = await this.relayGet(`/v1/projects/${encodeURIComponent(projectId)}/events`, {
-      query: { since_seq: sinceSeq },
-      signal: input.signal,
-    });
-    if (read.ok !== true) return { ok: false, ...stripRead(read) };
-    return {
-      ok: true,
-      action,
-      project_id: projectId,
-      since_seq: sinceSeq,
-      events: Array.isArray(read.data?.events) ? read.data.events : [],
-      next_seq: Number.isFinite(read.data?.next_seq) ? read.data.next_seq : null,
-      latest_seq: Number.isFinite(read.data?.latest_seq) ? read.data.latest_seq : null,
-      oldest_available_seq: Number.isFinite(read.data?.oldest_available_seq)
-        ? read.data.oldest_available_seq
-        : null,
-      truncated: read.data?.truncated === true,
-      remaining: Number.isFinite(read.data?.remaining) ? read.data.remaining : null,
-      relay_time: read.data?.rabbit_time ?? null,
-    };
+    if (action === 'update_settings') {
+      if (!isRecord(input?.settings)) return { ok: false, code: TEAMS_CODE.SETTINGS_INVALID };
+      const sent = await this.relaySend('POST', `/v1/projects/${encodeURIComponent(projectId)}/settings`, {
+        settings: input.settings,
+      }, { signal: input.signal });
+      if (sent.ok !== true) return { ok: false, ...stripRead(sent) };
+      return { ok: true, action, project_id: projectId, settings: sent.data?.settings ?? null, changed: sent.data?.changed === true, relay_time: sent.data?.rabbit_time ?? null };
+    }
+    if (action === 'append_event') {
+      const type = nonEmptyString(input?.event_type);
+      if (type === null) return { ok: false, code: TEAMS_CODE.EVENT_TYPE_INVALID };
+      const sent = await this.relaySend('POST', `/v1/projects/${encodeURIComponent(projectId)}/events`, {
+        type,
+        payload: isRecord(input?.payload) ? input.payload : {},
+      }, { signal: input.signal });
+      if (sent.ok !== true) return { ok: false, ...stripRead(sent) };
+      return { ok: true, action, project_id: projectId, event: sent.data?.event ?? null, relay_time: sent.data?.rabbit_time ?? null };
+    }
+    const memberId = nonEmptyString(input?.member_id);
+    if (memberId === null) return { ok: false, code: TEAMS_CODE.MEMBER_REQUIRED };
+    const member = { kind: nonEmptyString(input?.member_kind) ?? 'machine', id: memberId };
+    if (action === 'add_member' || action === 'set_role') {
+      const role = nonEmptyString(input?.role) ?? 'worker';
+      if (!PROJECT_ROLES.has(role)) return { ok: false, code: TEAMS_CODE.ROLE_INVALID, detail: { role } };
+      const pathname = action === 'add_member'
+        ? `/v1/projects/${encodeURIComponent(projectId)}/members`
+        : `/v1/projects/${encodeURIComponent(projectId)}/members/role`;
+      const sent = await this.relaySend('POST', pathname, { member, role }, { signal: input.signal });
+      if (sent.ok !== true) return { ok: false, ...stripRead(sent) };
+      return { ok: true, action, project_id: projectId, member: sent.data?.member ?? null, changed: sent.data?.changed === true, relay_time: sent.data?.rabbit_time ?? null };
+    }
+    const sent = await this.relaySend('POST', `/v1/projects/${encodeURIComponent(projectId)}/members/remove`, { member }, { signal: input.signal });
+    if (sent.ok !== true) return { ok: false, ...stripRead(sent) };
+    return { ok: true, action, project_id: projectId, removed: sent.data?.removed ?? null, relay_time: sent.data?.rabbit_time ?? null };
+  }
+
+  /**
+   * Review one content-addressed target. Separate from `room` because a review is a control-plane
+   * decision with its own roles: workers request, maintainers decide, and the gate answers whether
+   * one exact sha may merge.
+   *
+   * @param {{action?: string, project_id?: string, review_id?: string, target_sha256?: string,
+   *   target_kind?: string, reviewers?: string[], required_approvals?: number, due_at?: string,
+   *   decision?: string, comment?: string, findings?: object[], signal?: AbortSignal}} [input]
+   */
+  async review(input = {}) {
+    const action = nonEmptyString(input?.action) ?? 'list';
+    if (!['list', 'get', 'create', 'decide', 'gate'].includes(action)) {
+      return { ok: false, code: 'TEAM_REVIEW_ACTION_INVALID', detail: { action } };
+    }
+    if (typeof input?.project_id !== 'string' || input.project_id.trim() === '') {
+      return { ok: false, code: TEAMS_CODE.PROJECT_ID_REQUIRED };
+    }
+    const projectId = normalizeTeamProjectId(input.project_id);
+    if (projectId === null) return { ok: false, code: TEAMS_CODE.PROJECT_ID_INVALID };
+    const base = `/v1/projects/${encodeURIComponent(projectId)}/reviews`;
+    if (action === 'list') {
+      const read = await this.relayGet(base, { signal: input.signal });
+      if (read.ok !== true) return { ok: false, ...stripRead(read) };
+      return { ok: true, action, project_id: projectId, reviews: Array.isArray(read.data?.reviews) ? read.data.reviews : [], relay_time: read.data?.rabbit_time ?? null };
+    }
+    if (action === 'gate') {
+      const sha = typeof input?.target_sha256 === 'string' ? input.target_sha256.trim().toLowerCase() : '';
+      if (!/^[0-9a-f]{64}$/.test(sha)) return { ok: false, code: TEAMS_CODE.REVIEW_TARGET_REQUIRED };
+      const read = await this.relayGet(`${base}/gate`, { query: { sha256: sha }, signal: input.signal });
+      if (read.ok !== true) {
+        // A refused gate is a 409 with the refusal body; keep it rather than flattening it to transport failure.
+        return { ok: false, status: read.status ?? null, code: read.code ?? 'REVIEW_REQUIRED', detail: read.detail ?? null, data: read.data ?? null };
+      }
+      return { ok: true, action, project_id: projectId, ...read.data };
+    }
+    if (action === 'get') {
+      const reviewId = nonEmptyString(input?.review_id);
+      if (reviewId === null) return { ok: false, code: TEAMS_CODE.REVIEW_ID_REQUIRED };
+      const read = await this.relayGet(`${base}/${encodeURIComponent(reviewId)}`, { signal: input.signal });
+      if (read.ok !== true) return { ok: false, ...stripRead(read) };
+      return { ok: true, action, project_id: projectId, review: read.data?.review ?? null };
+    }
+    if (action === 'create') {
+      const sha = typeof input?.target_sha256 === 'string' ? input.target_sha256.trim().toLowerCase() : '';
+      if (!/^[0-9a-f]{64}$/.test(sha)) return { ok: false, code: TEAMS_CODE.REVIEW_TARGET_REQUIRED };
+      const reviewers = Array.isArray(input?.reviewers)
+        ? input.reviewers.filter((id) => typeof id === 'string' && id !== '').map((id) => ({ kind: 'machine', id }))
+        : [];
+      const sent = await this.relaySend('POST', base, {
+        target: { kind: input?.target_kind === 'artifact' ? 'artifact' : 'patch', sha256: sha },
+        reviewers,
+        required_approvals: Number.isInteger(input?.required_approvals) ? input.required_approvals : 1,
+        due_at: typeof input?.due_at === 'string' ? input.due_at : null,
+      }, { signal: input.signal });
+      if (sent.ok !== true) return { ok: false, ...stripRead(sent) };
+      return { ok: true, action, project_id: projectId, review: sent.data?.review ?? null, relay_time: sent.data?.rabbit_time ?? null };
+    }
+    const reviewId = nonEmptyString(input?.review_id);
+    if (reviewId === null) return { ok: false, code: TEAMS_CODE.REVIEW_ID_REQUIRED };
+    const decision = nonEmptyString(input?.decision);
+    if (!REVIEW_DECISIONS.has(decision)) return { ok: false, code: TEAMS_CODE.REVIEW_DECISION_INVALID, detail: { decision } };
+    const sent = await this.relaySend('POST', `${base}/${encodeURIComponent(reviewId)}/decisions`, {
+      decision,
+      comment: typeof input?.comment === 'string' ? input.comment : null,
+      findings: Array.isArray(input?.findings) ? input.findings : [],
+    }, { signal: input.signal });
+    if (sent.ok !== true) return { ok: false, ...stripRead(sent) };
+    return { ok: true, action, project_id: projectId, review: sent.data?.review ?? null, decision: sent.data?.decision ?? null, relay_time: sent.data?.rabbit_time ?? null };
   }
 }
 

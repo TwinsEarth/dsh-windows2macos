@@ -14,7 +14,7 @@ import { after, describe, it } from 'node:test';
 const keyFile = join(mkdtempSync(join(tmpdir(), 'w2m-merge-key-')), 'operator-key.pem');
 process.env.W2M_OPERATOR_KEY_FILE = keyFile;
 
-import { advanceTarget, mergePatches } from '../src/plugin/joint-dev/merge-engine.mjs';
+import { advanceTarget, mergePatches } from '../src/relay/merge-engine.mjs';
 import { consumeMergeApproval, createMergeApproval, loadMergeApproval } from '../src/plugin/joint-dev/merge-approval.mjs';
 
 const dirs = [];

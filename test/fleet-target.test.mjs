@@ -49,6 +49,7 @@ import {
   describeTargetMachine,
   targetMachineKind,
   dispatchSelectionFields,
+  broadcastExecutorFor,
   foldRelayItems,
   isSelectableDevice,
   parseSelectionWrite,
@@ -458,6 +459,36 @@ describe('fleet-target: a selection becomes the dispatch fields the relay alread
     assert.deepEqual(dispatchSelectionFields(null, 'replicate'), { fields: {}, applied_as: null });
     assert.deepEqual(dispatchSelectionFields(undefined, 'broadcast'), { fields: {}, applied_as: null });
     assert.deepEqual(dispatchSelectionFields({ machine_id: '' }, 'split'), { fields: {}, applied_as: null });
+  });
+});
+
+describe('fleet-target: broadcast executor resolution', () => {
+  it('makes an assignee the broadcast executor when no executor was named', () => {
+    assert.deepEqual(broadcastExecutorFor({ mode: 'broadcast', assignee: 'm2' }), {
+      ok: true,
+      executor: 'm2',
+      source: 'assignee',
+    });
+  });
+
+  it('keeps a named executor and ignores the assignee when both name the same machine', () => {
+    assert.deepEqual(
+      broadcastExecutorFor({ mode: 'broadcast', executorMachineId: 'm2', assignee: 'm2' }),
+      { ok: true, executor: 'm2', source: 'executor_machine_id' },
+    );
+  });
+
+  it('refuses two different named machines instead of producing an unsatisfiable task', () => {
+    const result = broadcastExecutorFor({ mode: 'broadcast', executorMachineId: 'm2', assignee: 'm3' });
+    assert.equal(result.ok, false);
+    assert.equal(result.code, 'W2M_BAD_EXECUTOR');
+    assert.deepEqual(result.detail, { executor_machine_id: 'm2', assignee: 'm3' });
+  });
+
+  it('does not invent an executor for the other modes', () => {
+    for (const mode of ['replicate', 'split', 'pipeline', 'mapreduce']) {
+      assert.deepEqual(broadcastExecutorFor({ mode, assignee: 'm2' }), { ok: true, executor: null, source: null });
+    }
   });
 });
 

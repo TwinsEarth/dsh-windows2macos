@@ -35,6 +35,8 @@ import { join } from 'node:path';
 import { assertTransportShape } from '../transport.mjs';
 import { DeviceKey } from '../crypto.mjs';
 import { PathSelector, normalizeIceServers } from './path.mjs';
+import { normalizeSctpConfig } from './transport-pool.mjs';
+import { transportCapabilities } from './path-class.mjs';
 import { Fragmenter, MAX_MESSAGE_BYTES, Reassembler, WEBRTC_TRANSPORT, FRAME_KIND } from './protocol.mjs';
 import { ProviderBridge } from './provider.mjs';
 import { SecureChannel, resolveDeviceKey } from './secure.mjs';
@@ -195,12 +197,15 @@ export function createWebRtcTransport({
   iceServers = [],
   preferP2p = true,
   allowRelay = true,
+  iceTransportPolicy = 'all',
   maxRttMs = 350,
   connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS,
   handshakeTimeoutMs = 15_000,
   peerTimeoutMs = 20_000,
   statsPollMs = 2_000,
   maxFragmentBytes = 16 * 1024,
+  sctp = undefined,
+  capabilities = null,
   WebSocketImpl = globalThis.WebSocket,
 } = {}) {
   if (role !== 'host' && role !== 'client') {
@@ -227,6 +232,19 @@ export function createWebRtcTransport({
       detail: `refused ICE server(s): ${JSON.stringify(ice.refused)}`,
     };
   }
+  // SCTP/DataChannel knobs are plugin-level configuration, not per-send guesses. An explicit
+  // `sctp` object wins; otherwise the historical `maxFragmentBytes` still controls fragmentation.
+  const sctpConfig = normalizeSctpConfig(
+    sctp ?? { max_fragment_bytes: maxFragmentBytes },
+  );
+  const capabilitiesConfig =
+    capabilities ??
+    transportCapabilities({
+      p2p: preferP2p !== false,
+      turn: ice.servers.some((server) => server.urls.some((url) => /^turns?:/i.test(url))),
+      relay: true,
+      lanAccelerator: false,
+    });
   const key = resolveLocalKey({ deviceKey, deviceKeyFile, deviceKeyDir, machineId, allowCreateDeviceKey });
   if (key.ok !== true) return key;
 
@@ -250,7 +268,7 @@ export function createWebRtcTransport({
   }
 
   const path = new PathSelector({ iceServers: ice.servers, preferP2p, allowRelay, maxRttMs });
-  const fragmenter = new Fragmenter({ maxFragmentBytes });
+  const fragmenter = new Fragmenter({ maxFragmentBytes: sctpConfig.max_fragment_bytes });
   const reassembler = new Reassembler({ maxMessageBytes: MAX_MESSAGE_BYTES });
   const handlers = new Set();
   let state = 'idle';
@@ -567,6 +585,7 @@ export function createWebRtcTransport({
             role,
             peerId,
             WebSocketImpl,
+            capabilities: capabilitiesConfig,
           });
     attachSignal();
     const connected = await signal.connect();
@@ -590,12 +609,19 @@ export function createWebRtcTransport({
     const effectiveIceServers = allowRelay
       ? ice.servers
       : ice.servers.filter((server) => !server.urls.some((url) => /^turns?:/i.test(url)));
+    // `all` lets ICE use host/srflx. `relay` is the forced-TURN plan: the engine may allocate only
+    // through the relay, which is what a live path that connects but cannot carry a send needs.
+    // Without TURN servers a relay-only transport cannot allocate, so the combination is left at
+    // `all` rather than failing every candidate by policy.
+    const relayServers = effectiveIceServers.filter((server) =>
+      server.urls.some((url) => /^turns?:/i.test(url)),
+    );
+    const effectivePolicy =
+      allowRelay && iceTransportPolicy === 'relay' && relayServers.length > 0 ? 'relay' : 'all';
     const created = await bridge.call('create', {
       role,
       iceServers: effectiveIceServers,
-      // `all` lets ICE use host/srflx; when relay is forbidden we removed TURN servers rather than
-      // forcing `relay`, because `relay` would forbid the direct path this transport exists for.
-      iceTransportPolicy: 'all',
+      iceTransportPolicy: effectivePolicy,
       maxMessageBytes: MAX_MESSAGE_BYTES,
     });
     if (created.ok !== true) {
@@ -740,6 +766,10 @@ export function createWebRtcTransport({
         started_at: startedAt,
         secure_at: secureAt,
         path: path.diagnostics(),
+        path_classes: ['lan', 'p2p', 'turn', 'relay'],
+        capabilities: capabilitiesConfig,
+        negotiated_capabilities: signal?.negotiatedCapabilities ?? null,
+        sctp: sctpConfig,
         secure: secure?.diagnostics() ?? null,
         signal: signal?.diagnostics() ?? null,
         provider: bridge?.diagnostics() ?? null,

@@ -118,6 +118,7 @@ export function normalizePoolRuntimeConfig(input = {}, deps = {}) {
       return normalized.ok === true ? normalized.servers : [];
     })(),
     turn_policy: pick(source, 'turnPolicy', 'turn_policy') === 'primary' ? 'primary' : 'balanced',
+    turn_credentials_url: asString(pick(source, 'turnCredentialsUrl', 'turn_credentials_url')),
     prefer_p2p: pick(source, 'preferP2p', 'prefer_p2p') !== false,
     allow_relay: pick(source, 'allowRelay', 'allow_relay') !== false,
     max_rtt_ms: asNumber(pick(source, 'maxRttMs', 'max_rtt_ms'), 0),
@@ -172,17 +173,38 @@ function poolOptions(config, machineId, deviceKey, resolvePeerKey) {
     ...(config.provider_cwd === '' ? {} : { providerCwd: config.provider_cwd }),
     ...(config.provider_env === null ? {} : { providerEnv: config.provider_env }),
     ...(config.ice_servers === null ? {} : { iceServers: config.ice_servers }),
-    ...(config.turn_servers === null
+    ...(config.turn_servers === null && config.turn_credentials_url === ''
       ? {}
       : {
-          iceServersForPeer: (peerId) =>
-            buildIceServersForPeer({
-              turnServers: config.turn_servers,
+          iceServersForPeer: async (peerId) => {
+            let turnServers = config.turn_servers ?? [];
+            if (config.turn_credentials_url !== '' && config.get_json !== null) {
+              try {
+                const answer = await config.get_json('/v1/turn-credentials');
+                const issued = answer?.json ?? answer;
+                if (issued?.ok === true
+                  && Array.isArray(issued.urls)
+                  && typeof issued.username === 'string'
+                  && typeof issued.credential === 'string') {
+                  // The relay mints a fresh credential for this pair build. Replacing (not
+                  // appending) the static rows is deliberate: a stale username is worse than none.
+                  turnServers = [{
+                    urls: issued.urls,
+                    username: issued.username,
+                    credential: issued.credential,
+                    weight: 1,
+                  }];
+                }
+              } catch { /* fall through to the statically configured rows */ }
+            }
+            return buildIceServersForPeer({
+              turnServers,
               iceServers: config.ice_servers ?? [],
               localId: machineId,
               peerId,
               policy: config.turn_policy,
-            }),
+            });
+          },
         }),
     preferP2p: config.prefer_p2p,
     allowRelay: config.allow_relay,

@@ -280,6 +280,7 @@ export function normalizePluginConfig(config = {}, deps = {}) {
     turn_servers: turn.ok === true ? turn.servers : [],
     turn_refused: turn.ok === true ? turn.refused : [{ entry: String(config.turnServers), reason: turn.detail }],
     turn_policy: config.turnPolicy === 'primary' ? 'primary' : 'balanced',
+    turn_credentials_url: typeof config.turnCredentialsUrl === 'string' ? config.turnCredentialsUrl : '',
     prefer_p2p: config.preferP2p !== false,
     allow_relay: config.allowRelay !== false,
     max_rtt_ms:
@@ -504,6 +505,7 @@ export class P2PWebRtcService {
       iceServers,
       turnServers: cfg.turn_servers,
       turnPolicy: cfg.turn_policy,
+      turnCredentialsUrl: cfg.turn_credentials_url,
       preferP2p: cfg.prefer_p2p,
       allowRelay: cfg.allow_relay,
       maxRttMs: cfg.max_rtt_ms,
@@ -538,6 +540,7 @@ export class P2PWebRtcService {
         ice_servers: source.ice_servers,
         turn_servers: source.turn_servers,
         turn_policy: source.turn_policy,
+        turn_credentials_url: source.turn_credentials_url,
         prefer_p2p: source.prefer_p2p,
         allow_relay: source.allow_relay,
         max_rtt_ms: source.max_rtt_ms,
@@ -1452,3 +1455,4 @@ export async function apply(ctx, config = {}, deps = {}) {
   Object.defineProperty(dispose, 'name', { value: name, configurable: true });
   return dispose;
 }
+

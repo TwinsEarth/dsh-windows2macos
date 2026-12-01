@@ -9,8 +9,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import { createArtifactRef } from '../src/util/artifact-ref.mjs';
-import { buildMergePlan, mergePlanPatchSeries, verifyMergePlan } from '../src/plugin/joint-dev/merge-plan.mjs';
-import { mergePatchesFromPlan } from '../src/plugin/joint-dev/merge-engine.mjs';
+import { buildMergePlan, mergePlanPatchSeries, verifyMergePlan } from '../src/relay/merge-plan.mjs';
+import { mergePatchesFromPlan } from '../src/relay/merge-engine.mjs';
 
 const PLAN_SHA = 'a'.repeat(64);
 const APPROVAL_SHA = 'b'.repeat(64);

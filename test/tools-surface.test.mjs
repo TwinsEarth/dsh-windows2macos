@@ -78,7 +78,14 @@ const EXPECTED_NAMES = [
 function canon(value) {
   if (Array.isArray(value)) return '[' + value.map(canon).join(',') + ']';
   if (value !== null && typeof value === 'object') {
-    return '{' + Object.keys(value).sort().map((key) => JSON.stringify(key) + ':' + canon(value[key])).join(',') + '}';
+    return (
+      '{' +
+      Object.keys(value)
+        .sort()
+        .map((key) => JSON.stringify(key) + ':' + canon(value[key]))
+        .join(',') +
+      '}'
+    );
   }
   return JSON.stringify(value);
 }
@@ -123,7 +130,7 @@ describe('tool surface snapshot (P1 refactor guard)', () => {
     const digest = crypto.createHash('sha256').update(canon(rows)).digest('hex');
     assert.equal(
       digest,
-      '331622ee9866db627f1f2c9fb28b437d9f03f8c641c0c87f27a5003bd33fca84',
+      '9f34724149f225c6c18da011651741f84f3baa7a7103dfa8c116bc4428b4bc89',
       'the registered tool surface changed; if that is intentional, update the pin in the same reviewed change',
     );
   });
@@ -132,20 +139,32 @@ describe('tool surface snapshot (P1 refactor guard)', () => {
     const { tools } = await registerTools();
     for (const [name, definition] of tools) {
       assert.equal(definition.name, name);
-      assert.ok(typeof definition.description === 'string' && definition.description.trim() !== '', `${name}: description`);
+      assert.ok(
+        typeof definition.description === 'string' && definition.description.trim() !== '',
+        `${name}: description`,
+      );
       const schema = definition.parameters ?? definition.parametersJsonSchema;
       assert.ok(schema !== null && typeof schema === 'object', `${name}: parameter declaration`);
       // Two shapes exist in this plugin by design: a full JSON Schema (`{type:'object', properties:{...}}`)
       // and a flat property map (`{argName: {type, description}}`). Both are supported by the DSH shim, so the
       // snapshot accepts either but requires every declared property to be an object with a `type`.
-      const properties = schema.properties !== null && typeof schema.properties === 'object' ? schema.properties : schema;
+      const properties =
+        schema.properties !== null && typeof schema.properties === 'object' ? schema.properties : schema;
       assert.ok(properties !== null && typeof properties === 'object', `${name}: parameter properties`);
       for (const [property, declaration] of Object.entries(properties)) {
-        if (property === 'type' || property === 'properties' || property === 'required' || property === 'additionalProperties') continue;
-        assert.ok(declaration !== null && typeof declaration === 'object', `${name}.${property}: declaration`);
+        if (
+          property === 'type' ||
+          property === 'properties' ||
+          property === 'required' ||
+          property === 'additionalProperties'
+        )
+          continue;
+        assert.ok(
+          declaration !== null && typeof declaration === 'object',
+          `${name}.${property}: declaration`,
+        );
         assert.ok(typeof declaration.type === 'string', `${name}.${property}: declaration.type`);
       }
     }
   });
 });
-

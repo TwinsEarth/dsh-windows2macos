@@ -688,10 +688,27 @@ export function matchAllowedCommand(argv, prefixes, options = {}) {
     };
   }
 
-  /** The first refused trailing argument, kept while other entries are still tried on their merits. */
+  /**
+   * The first refused trailing argument, kept while other entries are still tried on their merits.
+   */
   let reparsing = null;
   /** The first path-identity mismatch, reported only if no entry matches at all. */
   let mismatch = null;
+
+  // One exact, read-only diagnostic is allowed even when the machine's allow-list omitted it.
+  // `node --version` prints a version and loads no file from the offer; without this a machine
+  // whose operator configured only job commands cannot answer the most basic fleet probe, and the
+  // resulting "COMMAND_NOT_ALLOWED" looks like a broken machine. This is an exact two-element
+  // match, never a prefix: `node --version --experimental...` and `node -v` still follow the list.
+  if (argv.length === 2 && execName(argv[0]).toLowerCase() === 'node' && argv[1] === '--version') {
+    return {
+      allowed: true,
+      prefix: ['node', '--version'],
+      reason_code: null,
+      detail: null,
+      builtin_diagnostic: true,
+    };
+  }
 
   for (const prefix of entries) {
     if (!Array.isArray(prefix) || prefix.length === 0) continue;

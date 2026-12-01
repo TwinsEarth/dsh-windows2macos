@@ -185,7 +185,7 @@ describe('dsh-teams wiring', () => {
     assert.equal(row.includes('deviceToken'), false);
   });
 
-  it('mounts nine tools and performs no I/O at mount time', async () => {
+  it('mounts ten tools and performs no I/O at mount time', async () => {
     const { ctx, definitions, registered, effects } = fakeContext();
     let requests = 0;
     const dispose = await apply(
@@ -399,7 +399,7 @@ describe('dsh-teams wiring', () => {
     const definitions = buildTools({ service, defineTool: (definition) => definition });
     const roomTool = definitions.find((definition) => definition.name === 'w2m_team_room');
 
-    const badAction = json(await roomTool.execute({ action: 'create' }));
+    const badAction = json(await roomTool.execute({ action: 'delete' }));
     assert.equal(badAction.code, 'TEAM_ROOM_ACTION_INVALID');
     const noProject = json(await roomTool.execute({ action: 'get' }));
     assert.equal(noProject.code, 'TEAM_PROJECT_ID_REQUIRED');

@@ -363,6 +363,34 @@ export function dispatchSelectionFields(selection, mode) {
 }
 
 /**
+ * Resolve the one executor a `broadcast` dispatch may use.
+ *
+ * The relay runs a broadcast on exactly one machine and records every other target as an observer.
+ * If the caller names only `assignee`, that machine is also the only one allowed to execute, so it
+ * must be sent as `executor_machine_id`; sending only `assignee` let the relay elect a different
+ * executor and produce a task whose lease set no machine could satisfy (an empty/expired task).
+ *
+ * Two different named machines are refused instead of silently choosing one: either choice would
+ * execute on a machine the caller did not intend.
+ *
+ * @param {{mode?: string, executorMachineId?: string|null, assignee?: string|null}} input
+ * @returns {{ok: true, executor: string|null, source: string|null}|{ok: false, code: string, detail: object}}
+ */
+export function broadcastExecutorFor({ mode = 'replicate', executorMachineId = null, assignee = null } = {}) {
+  if (mode !== 'broadcast') return { ok: true, executor: null, source: null };
+  if (executorMachineId !== null && assignee !== null && executorMachineId !== assignee) {
+    return {
+      ok: false,
+      code: 'W2M_BAD_EXECUTOR',
+      detail: { executor_machine_id: executorMachineId, assignee },
+    };
+  }
+  if (executorMachineId !== null) return { ok: true, executor: executorMachineId, source: 'executor_machine_id' };
+  if (assignee !== null) return { ok: true, executor: assignee, source: 'assignee' };
+  return { ok: true, executor: null, source: null };
+}
+
+/**
  * Read the fleet from the relay, in the shape the control renders.
  *
  * One helper behind both `w2m_devices` and the control, so the two can never disagree about who is
