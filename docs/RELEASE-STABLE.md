@@ -145,6 +145,7 @@ GitHub → Actions → release run → Review deployments → Stable → Approve
 
 ```
 1. npm：latest 变为 X.Y.Z；传播延迟可达约 10 分钟，404 不等于 publish 失败
+   （本机默认 registry 可能是 npmmirror，核验时显式加 `--registry=https://registry.npmjs.org`；镜像滞后不等于发布失败）
 2. GitHub release：prerelease=false；资产包含 tgz + SHA256SUMS
 3. 字节核验：npm run release:verify -- X.Y.Z
    （下载 Release tgz、Download SHA256SUMS、下载 npm tgz，三方 sha256 必须逐字节一致）
