@@ -90,7 +90,7 @@ npm run release:prepare
 3. 要求本地没有同名 tag；
 4. 重新跑 `scripts/pack.mjs`，并检查 tarball 内确实包含本版本的验收记录和正确的 `package/package.json` 版本；输出 bytes 与 sha256。
 
-**全量 5,226 个测试和 `scripts/preflight.mjs` 只在 CI 跑一次。** 3.8.7 在 Windows 上把全量套件跑了两遍，第二遍因为加载真实 Harness 后 12 个断言使 suite 超过 preflight 的 30 分钟上限而被杀，这一小时没有产生任何额外证据。本地不再跑第二遍，也不把“本地 preflight 红”当成阻塞条件；Release workflow 的 preflight 才是发布门禁。
+**全量 5,225 个测试和 `scripts/preflight.mjs` 只在 CI 跑一次。** 3.8.7 在 Windows 上把全量套件跑了两遍，第二遍因为加载真实 Harness 后 12 个断言使 suite 超过 preflight 的 30 分钟上限而被杀，这一小时没有产生任何额外证据。本地不再跑第二遍，也不把“本地 preflight 红”当成阻塞条件；Release workflow 的 preflight 才是发布门禁。
 
 验收记录的硬约束：`docs/acceptance/<version>/*.json` 必须在 tag 指向的提交里，并且必须在最后一次 pack 之前存在。3.8.7 的第一版 tarball 就是先 pack、后加记录，`claims` 报 `missing 1 document`，只能重打重跑。
 
