@@ -1,0 +1,37 @@
+{
+  "version": "3.8.7",
+  "case": "W2M-387-BROADCAST-TARGETS-LATE-REPORTS",
+  "kind": "positive",
+  "requirement": "a broadcast narrowed to a selected machine writes one target lease and no observer leases, a caller-supplied target list is de-duplicated, and a terminal result that arrives after the lease window is attributed as a late report instead of a dead machine",
+  "machines": ["TOFUTURE"],
+  "executed_at": "2026-12-01T12:45:00+08:00",
+  "executor": "agent",
+  "task_id": "w2m-task-387-broadcast-lease-2026-12-01",
+  "commands": [
+    ["node", "--test", "--test-force-exit", "--test-concurrency=1", "test/relay.test.mjs", "test/broadcast.test.mjs", "test/tools.test.mjs", "test/fleet-target.test.mjs", "test/schema-spec.test.mjs"],
+    ["node", "scripts/run-declared-tests.mjs"],
+    ["node", "scripts/pack.mjs", "--out", "dist"]
+  ],
+  "result": {
+    "outcome": "ok",
+    "assertions": {
+      "targeted_suites": 5,
+      "targeted_tests": 425,
+      "targeted_pass": 425,
+      "targeted_failed": 0,
+      "declared_suite_tests": 5225,
+      "declared_suite_pass": 5186,
+      "declared_suite_failed": 0,
+      "declared_suite_skipped": 39,
+      "broadcast_selected_targets": 1,
+      "broadcast_selected_observers": 0,
+      "duplicate_target_ids_collapsed": 1,
+      "late_result_marked": true,
+      "late_by_ms": 10000,
+      "task_degraded_after_late_result": null,
+      "aggregate_late_results": 1,
+      "eslint_errors": 0
+    }
+  },
+  "reproduce": "CHANGELOG.md [3.8.7] verification section; test/relay.test.mjs late-report and duplicate-target cases; test/fleet-target.test.mjs broadcast narrowing cases; node scripts/preflight.mjs with W2M_DSH_ROOT=D:/DSH"
+}
