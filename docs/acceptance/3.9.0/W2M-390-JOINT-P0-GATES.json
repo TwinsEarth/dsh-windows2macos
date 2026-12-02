@@ -1,0 +1,49 @@
+{
+  "requirement": "3.9.0 keeps the P0 joint-fleet gates: a judge machine cannot propose, a missing judge ballot blocks tally, and a partial six-state round stays closed until missing results arrive; manifests report 3.9.0",
+  "commands": [
+    [
+      "node",
+      "--test",
+      "--test-force-exit",
+      "--test-concurrency=1",
+      "test/fleet-joint-policy.test.mjs",
+      "test/fleet-joint-protocol.test.mjs",
+      "test/fleet-joint-service.test.mjs",
+      "test/fleet-joint-contract.test.mjs",
+      "test/fleet-joint-tools.test.mjs",
+      "test/joint-score-sheet.test.mjs",
+      "test/fleet-joint-p0-383.test.mjs",
+      "test/fleet-joint-p0-383-service.test.mjs",
+      "test/fleet-joint-entry-383.test.mjs",
+      "test/w2m-run-joint-entry-383.test.mjs",
+      "test/w2m-wait-joint-entry-383.test.mjs"
+    ],
+    [
+      "node",
+      "bin/w2m.mjs",
+      "--version"
+    ]
+  ],
+  "version": "3.9.0",
+  "case": "W2M-390-JOINT-P0-GATES",
+  "executor": "agent",
+  "kind": "negative",
+  "executed_at": "2026-12-03T06:11:57+08:00",
+  "reproduce": "node --test --test-force-exit --test-concurrency=1 test/fleet-joint-policy.test.mjs test/fleet-joint-protocol.test.mjs test/fleet-joint-service.test.mjs test/fleet-joint-contract.test.mjs test/fleet-joint-tools.test.mjs test/joint-score-sheet.test.mjs test/fleet-joint-p0-383.test.mjs test/fleet-joint-p0-383-service.test.mjs test/fleet-joint-entry-383.test.mjs test/w2m-run-joint-entry-383.test.mjs test/w2m-wait-joint-entry-383.test.mjs",
+  "machines": [
+    "TOFUTURE"
+  ],
+  "result": {
+    "outcome": "ok",
+    "assertions": {
+      "targeted_suites": 21,
+      "targeted_tests": 97,
+      "targeted_pass": 97,
+      "targeted_fail": 0,
+      "six_state_partial_code": "JOINT_SIX_STATE_PARTIAL",
+      "judge_cannot_propose_code": "JOINT_JUDGE_CANNOT_PROPOSE",
+      "judge_score_required_code": "JOINT_JUDGE_SCORE_REQUIRED",
+      "package_version": "3.9.0"
+    }
+  }
+}

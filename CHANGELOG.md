@@ -2,6 +2,45 @@
 
 All notable changes to this project are documented here.
 
+## [3.9.0] — 2026-12-03
+
+> 3.9.0 把 3.9.0 P0 联合舰队协议切片收口为 minor：任务树、裁判独立性、六态门、
+> N+1 refine 与质量/返工路由信号。这些能力已在 3.8.3–3.8.9 分批交付并通过四机
+> P2P 验收；本版将版本号提升到 3.9.0，补齐发布说明与验收记录。**相对 3.8.9 的
+> 运行时行为不变**，无协议、数据面或配置格式变更。
+
+### 3.9.0 P0 能力（已在 3.8.x 交付，本版收口）
+
+- **任务树**：`w2m_joint_round action=analyze` 与 `w2m_joint_plan action=create`
+  接受 `task_tree_json`，父节点元数据向叶子继承，计划只暴露 metadata；旧 `steps`
+  形状不变。
+- **裁判独立性**：`judge_machine_id` 显式指定裁判；裁判不能生产候选
+  （`JOINT_JUDGE_CANNOT_PROPOSE`），裁判票缺失返回
+  `JOINT_JUDGE_SCORE_REQUIRED`，执行机自评只进 advisory，不参与排名。
+- **六态门**：`consistent/divergent/divergent-platform/partial/failed/unverifiable`
+  单点定义；`partial` 不打开评分并返回 `JOINT_SIX_STATE_PARTIAL`，补齐缺失结果后
+  可重试 close；`timeout/cancelled/degraded` 返回 `not_six_state:true`。
+- **N+1 refine**：`refine_ballots` 与 N+1 轮次按裁判票结算；历史
+  `winner/manual_quality_gated/all_unique/diff-sections-only` 仍被接受。
+- **路由信号**：`negotiateRoute` 消费 `history_quality_gain` 与
+  `history_rework_rate`，`routing_basis.rule` 标记
+  `quality_gain_and_rework_risk` 或 `divergence_rate_threshold`；样本不足仍走
+  `cold_start`。
+
+### 未包含
+
+- 不新增业务工具，不改变 20 个 `w2m_*` 工具的名称与 schema。
+- 不改变 P2P pool、relay 协议与 `webrtc-pool.json` 格式。
+- 旧 main 线上的 `tools/session/*` 与 `merge-plan.mjs` 未进入本版，它们不属于
+  3.9.0 P0 切片。
+
+### 验证
+
+- 定向 P0 套件：**97 tests / 21 suites / 97 pass / 0 fail**（Windows，Node v24.21.0）。
+- `release:check`：5 处版本、CHANGELOG、验收记录与打包树一致。
+- 3.8.9 四机 P2P 验收矩阵仍适用（运行时代码相同）：4/4 在线、3 对 peer、6/6 双向
+  probe。
+
 ## [3.8.9] — 2026-12-02
 
 > 3.8.9 是 P2P 配置收敛与全舰队验收版本：把 WebRTC pool 配置从会被 profile 收敛脚本
