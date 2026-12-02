@@ -354,8 +354,9 @@
         peerTimeoutMs: 20000
         statsPollMs: 2000
         maxFragmentBytes: 16384
-        # autoStart is still opt-in even when the row is enabled; mount-time has no process side effects.
-        autoStart: false
+        # autoStart is still opt-in when the row is enabled; mount-time has no process side effects.
+        # 3.8.9 keeps the value out of the shipped row so `w2m p2p setup` can set it in
+        # $DSH_HOME/w2m/webrtc-pool.json without a stale profile default overriding it.
 
     # Production profile example (copy into the fleet profile patch, not into the package default):
     # - id: dsh-p2p-webrtc

@@ -2,6 +2,60 @@
 
 All notable changes to this project are documented here.
 
+## [3.8.9] — 2026-12-02
+
+> 3.8.9 是 P2P 配置收敛与全舰队验收版本：把 WebRTC pool 配置从会被 profile 收敛脚本
+> 重写的 `cordis.patch.yml` 迁到独立文件 `~/.dsh/w2m/webrtc-pool.json`（0600），增加
+> 配置源优先级、备份自动迁移与显式 token 注入；provider 启动器改为跨平台 Node 探针，
+> 解决 macOS DSH Node v24 无法加载 ad-hoc `node-datachannel` 的签名问题；新增
+> `w2m p2p doctor --json` 逐机验收矩阵。本版按 npm、GitHub Release、GitHub Packages
+> 三方发布。
+
+### P2P 配置独立与迁移
+
+- **独立文件**：新增 `src/p2p/config-source.mjs`，配置写入
+  `$DSH_HOME/w2m/webrtc-pool.json`，目录 0700、文件 0600，原子替换；profile 收敛不再
+  影响 pool 凭据。文件格式 `w2m-webrtc-pool/1`，字段与 patch 的 camelCase 对齐。
+- **配置源**：解析顺序为 profile 的 `dsh-p2p-webrtc.config` → 独立文件 →
+  `W2M_WEBRTC_SIGNAL_URL` / `W2M_WEBRTC_SIGNAL_TOKEN`，按字段合并，高优先级不覆盖；
+  `config_source` 记录 signalUrl 的实际来源。
+- **明确缺失错误**：三层都没有 signalUrl 时返回 `WEBRTC_POOL_CONFIG_MISSING` 并提示
+  `w2m p2p setup`，不再落到泛化的 `WEBRTC_POOL_BAD_CONFIG`；来源存在但为空仍保留
+  `BAD_CONFIG` 并注明来源/文件。
+- **迁移命令**：新增 `w2m p2p setup --from-backup`，扫描
+  `profiles/*/cordis.patch.yml.bak-*`，取 mtime 最新且含完整 `dsh-p2p-webrtc` 段的备份，
+  写入独立文件；备份里指向旧 Doubao Node 的 `providerCommand` 会被移除，交给启动器
+  重新探测。无备份机器使用
+  `w2m p2p setup --signal-url ws://... --token-stdin --provider-command ...`，
+  `--token-stdin` 避免 token 进入 shell history。
+- **CLI**：新增 `bin/w2m.mjs` 与 `package.json#bin.w2m`，提供 `w2m p2p setup` 与
+  `w2m p2p doctor`。
+
+### Provider 启动器
+
+- **跨平台候选链**：新增 `src/agent/webrtc/provider-node.mjs`，依次尝试
+  `W2M_PROVIDER_NODE` → 显式 Node 型 `providerCommand` → 最新 Doubao runtime Node
+  （macOS `sandbox_runtime/bases/*/bin/node`，Windows `bases/*/node/node.exe`）→
+  PATH `node` → DSH runtime / `process.execPath`。
+- **子进程探针**：每个候选执行一次 `require('node-datachannel')` 探针，选第一个能加载
+  addon 的 Node；`ProviderBridge.start()` 在 spawn 前完成选择，`diagnostics()` 暴露
+  `node_source` / `node_version` / `node_candidates`。
+- **全失败命名**：全部候选失败返回 `WEBRTC_PROVIDER_NODE_INCOMPATIBLE`，detail 列出
+  每个候选的失败原因；非 Node 的原生 engine 二进制不参与探针、不会被替换。
+
+### 全舰队验收
+
+- **`w2m p2p doctor --json`**：每机输出 `signal_ws_join`、`token_valid`、
+  `provider_addon`、`device_key`（指纹）、`peer_key`（指纹）、`turn_allocation`、
+  `pool_ready`、`peers`、`backup_found`、`config_source`，并附
+  `provider_node` / `provider_candidates` / `config_file` / `residency_updated_at`。
+- **`pool_ready` 口径**：配置、machine_id、device key、信令 join、provider addon 全过
+  才为 true；TURN 单独报告，不因 TURN 失败把本机判成配置失败。真实 peer 打通由舰队
+  矩阵另行记录，不能只看单机 `pool_ready`。
+- **测试**：新增 `test/p2p-config-source.test.mjs`、`test/p2p-provider-node.test.mjs`，
+  覆盖 YAML 备份解析、三层配置优先级、0600 写入、setup 迁移、token stdin 不回显、
+  doctor 字段与 provider 候选探针；既有 P2P suite 全量回归通过。
+
 ## [3.8.8] — 2026-12-02
 
 > 3.8.8 是联合协作 P0 闭环与 ShowMe 子插件升级版本：review 门禁、自动 merge worker、

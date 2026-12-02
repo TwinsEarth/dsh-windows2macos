@@ -243,7 +243,20 @@ describe('WebRTC pool runtime ensure', () => {
     });
     const signalResult = await noSignal.ensure();
     assert.equal(signalResult.ok, false);
-    assert.equal(signalResult.code, POOL_RUNTIME_CODE.BAD_CONFIG);
+    assert.equal(signalResult.code, POOL_RUNTIME_CODE.CONFIG_MISSING);
+    assert.match(signalResult.detail, /w2m p2p setup/);
+
+    const emptySource = createWebRtcPoolRuntime(
+      config({ signalUrl: '', configSource: 'profile', configFile: 'C:/dsh/w2m/webrtc-pool.json' }),
+      {
+        registry: createWebRtcPoolRegistry(),
+        poolFactory: () => makePool(),
+      },
+    );
+    const emptySourceResult = await emptySource.ensure();
+    assert.equal(emptySourceResult.ok, false);
+    assert.equal(emptySourceResult.code, POOL_RUNTIME_CODE.BAD_CONFIG);
+    assert.match(emptySourceResult.detail, /profile/);
 
     const noResolver = createWebRtcPoolRuntime(
       config({

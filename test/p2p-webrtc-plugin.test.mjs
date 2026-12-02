@@ -6,7 +6,7 @@
  * `cordis.patch.yml` and `package.json`, and drives the registered tool definitions.
  */
 
-import { describe, it } from 'node:test';
+import { after, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -33,6 +33,13 @@ import {
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
 const patch = readFileSync(join(ROOT, 'cordis.patch.yml'), 'utf8');
+const EMPTY_DSH_HOME = mkdtempSync(join(tmpdir(), 'w2m-p2p-plugin-'));
+// `normalizePluginConfig` deliberately reads the independent pool file at mount time. Tests that
+// exercise an explicit row must not inherit a developer's real `~/.dsh/w2m/webrtc-pool.json`.
+process.env.DSH_HOME = EMPTY_DSH_HOME;
+after(() => {
+  rmSync(EMPTY_DSH_HOME, { recursive: true, force: true });
+});
 
 function patchRow(id) {
   const lines = patch.split(/\r?\n/);
@@ -233,7 +240,7 @@ describe('dsh-p2p-webrtc wiring', () => {
       assert.equal(found.ok, true);
       assert.equal(found.source, 'auto');
       assert.equal(found.provider_cwd, providerDir);
-      assert.equal(found.provider_command, process.execPath, 'auto-discovery must use the host Node binary when it is a Node process');
+      assert.equal(found.provider_command, '', 'auto-discovery defers the Node choice to the cross-platform launcher');
       assert.deepEqual(found.provider_args, [join(providerDir, 'node-datachannel-provider.mjs')]);
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -271,7 +278,7 @@ describe('dsh-p2p-webrtc wiring', () => {
     assert.match(row, /signalUrl: ''/);
     assert.match(row, /rabbitUrl: ''/);
     assert.match(row, /providerCommand: ''/);
-    assert.match(row, /autoStart: false/);
+    assert.equal(row.includes('autoStart: false'), false, '3.8.9 leaves autoStart to setup/config');
     assert.equal(row.includes('peerKeys: {}'), true);
     assert.match(patch, /Production profile example/);
     assert.match(patch, /transport: 'webrtc'/);
@@ -604,7 +611,7 @@ describe('dsh-p2p-webrtc pool mode (v3.6.0 P2)', () => {
     const dispose = await apply(
       ctx,
       { ...poolConfig(), providerCommand: '' },
-      { defineTool: (definition) => definition },
+      { defineTool: (definition) => definition, providerDirs: [], env: {}, dshHome: EMPTY_DSH_HOME },
     );
     assert.equal(dispose.ok, true);    const status = json(
       await definitions.find((definition) => definition.name === 'p2p_webrtc_status').execute({}),

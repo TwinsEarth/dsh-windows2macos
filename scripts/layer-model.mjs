@@ -40,6 +40,10 @@ export const LAYERS = Object.freeze([
   { name: 'chatops', rank: 1, kind: 'capability', note: 'chat-command surfaces; depended on by relay' },
   { name: 'maintenance', rank: 1, kind: 'capability', note: 'signed maintenance requests; the root runner never executes agent-requested shell' },
   { name: 'agent', rank: 2, kind: 'capability', note: 'the machine-side agent; depended on by plugin' },
+  // v3.8.9: the operator-side P2P tooling (setup/doctor). It reads the agent's identity, crypto and provider
+  // launcher to diagnose and migrate the same pool the plugin mounts, so it sits above `agent` and below
+  // `plugin`; it is a capability, not a second runtime.
+  { name: 'p2p', rank: 3, kind: 'capability', note: 'P2P operator tooling: config sources, setup migration, fleet doctor' },
   { name: 'relay', rank: 3, kind: 'service', note: 'the relay server; depends on chatops' },
   { name: 'plugin', rank: 4, kind: 'surface', note: 'the DSH-facing tool surface; the only entry point' },
   // v3.0.0: the Fang decision center, ported as a subplugin; it reaches down to util only.
@@ -76,6 +80,10 @@ export const ALLOWED_EDGES = Object.freeze([
   ['plugin', 'agent'],
   ['plugin', 'util'],
   ['plugin', 'relay'],
+  // v3.8.9: the plugin mounts the P2P service and the operator tooling reads the agent's provider/identity
+  // modules, so both edges are downward (4 -> 3 and 3 -> 2).
+  ['plugin', 'p2p'],
+  ['p2p', 'agent'],
   ['relay', 'chatops'],
   // v1.9.1: the plugin starts the dormant telemetry adapter from apply(); the adapter never imports upward.
   ['plugin', 'ops'],

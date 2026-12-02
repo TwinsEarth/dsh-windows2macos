@@ -44,7 +44,8 @@ import { createWebRtcTransport, WEBRTC_TRANSPORT_CODE } from '../agent/webrtc/tr
 import { describeIceServers, normalizeIceServers } from '../agent/webrtc/path.mjs';
 import { buildIceServersForPeer, describeTurnServers, normalizeTurnServers } from '../agent/webrtc/turn-pool.mjs';
 import { redactSignalingUrl } from '../agent/webrtc/signaling.mjs';
-import { createWebRtcPoolRuntime } from './p2p-webrtc/pool-runtime.mjs';
+import { createWebRtcPoolRuntime, POOL_RUNTIME_CODE } from './p2p-webrtc/pool-runtime.mjs';
+import { loadPoolConfig, poolConfigPath } from '../p2p/config-source.mjs';
 import { DEFAULT_RESIDENCY_BASENAME, createResidencyStore } from './p2p-webrtc/residency.mjs';
 import { loadDefineTool, request } from './tools/shared.mjs';
 
@@ -120,11 +121,10 @@ function providerNodeCommand(env) {
   if (typeof env?.W2M_PROVIDER_NODE === 'string' && env.W2M_PROVIDER_NODE !== '') {
     return env.W2M_PROVIDER_NODE;
   }
-  // When the host itself is a Node process, use its exact binary instead of a PATH lookup: DSH's
-  // bundled runtime is often not on PATH, and `node` may resolve to an unrelated system install.
-  const execPath = typeof process.execPath === 'string' ? process.execPath : '';
-  if (/(?:^|[\\/])node(?:\.exe)?$/i.test(execPath)) return execPath;
-  return 'node';
+  // An empty command plus a script argument tells ProviderBridge to run the cross-platform Node
+  // launcher. That preserves the required candidate order (Doubao before PATH before DSH) instead
+  // of pinning the host's own v24 runtime, whose macOS signature cannot load the provider addon.
+  return '';
 }
 
 function missingProviderScript(cfg) {
@@ -171,13 +171,19 @@ function discoverProviderConfig(cfg, deps = {}) {
     const resolved = resolvePath(value);
     if (!dirs.includes(resolved)) dirs.push(resolved);
   };
-  if (Array.isArray(deps.providerDirs)) for (const value of deps.providerDirs) add(value);
-  add(cfg.provider_cwd);
-  add(env.W2M_PROVIDER_DIR);
-  add(join(homedir(), '.w2m', 'webrtc-provider'));
-  add(join(cfg.dsh_home, 'webrtc-provider'));
-  add(join(cfg.dsh_home, '..', 'w2m-webrtc-provider'));
-  add(join(homedir(), 'w2m-webrtc-provider'));
+  // An explicit providerDirs list is the caller's complete search path. This keeps tests and
+  // embedders deterministic without silently mixing in machine-local providers.
+  const explicitDirs = Array.isArray(deps.providerDirs);
+  if (explicitDirs) {
+    for (const value of deps.providerDirs) add(value);
+  } else {
+    add(cfg.provider_cwd);
+    add(env.W2M_PROVIDER_DIR);
+    add(join(homedir(), '.w2m', 'webrtc-provider'));
+    add(join(cfg.dsh_home, 'webrtc-provider'));
+    add(join(cfg.dsh_home, '..', 'w2m-webrtc-provider'));
+    add(join(homedir(), 'w2m-webrtc-provider'));
+  }
 
   const scripts = packagedProviderScripts();
   for (const dir of dirs) {
@@ -228,6 +234,17 @@ export function normalizePluginConfig(config = {}, deps = {}) {
   const env = deps.env ?? process.env;
   const dshHome =
     typeof deps.dshHome === 'string' && deps.dshHome !== '' ? resolvePath(deps.dshHome) : defaultDshHome(env);
+  const loaded =
+    deps.configSource ??
+    loadPoolConfig({
+      dshHome,
+      env,
+      profileConfig: config,
+      ...(typeof deps.profile === 'string' && deps.profile !== '' ? { profile: deps.profile } : {}),
+    });
+  // The profile row keeps precedence; the independent file and environment fill only what it left
+  // empty. This is the 3.8.9 source order, resolved once at mount time.
+  config = { ...config, ...loaded.config };
   const rawProvider = config.providerCommand ?? '';
   let providerCommand = '';
   let providerArgs = [];
@@ -271,6 +288,11 @@ export function normalizePluginConfig(config = {}, deps = {}) {
     device_key_file: typeof config.deviceKeyFile === 'string' ? config.deviceKeyFile : '',
     device_key_dir: typeof config.deviceKeyDir === 'string' ? config.deviceKeyDir : '',
     allow_create_device_key: config.allowCreateDeviceKey === true,
+    config_source: loaded.config_source ?? 'none',
+    config_file: loaded.config_file ?? poolConfigPath(dshHome),
+    config_file_present: loaded.config_file_present === true,
+    profile_config_present: loaded.profile_config_present === true,
+    config_warnings: Array.isArray(loaded.warnings) ? loaded.warnings : [],
     provider_command: providerCommand,
     provider_args: providerArgs,
     provider_cwd: typeof config.providerCwd === 'string' ? config.providerCwd : '',
@@ -330,6 +352,10 @@ export function normalizePluginConfig(config = {}, deps = {}) {
 export function describeConfig(cfg) {
   return {
     mode: cfg.mode,
+    config_source: cfg.config_source,
+    config_file: cfg.config_file,
+    config_file_present: cfg.config_file_present,
+    config_warnings: cfg.config_warnings,
     signal_url: cfg.signal_url === '' ? '' : redactSignalingUrl(cfg.signal_url),
     signal_token: cfg.signal_token === '' ? null : '<redacted>',
     rabbit_url: cfg.rabbit_url === '' ? null : redactSignalingUrl(cfg.rabbit_url),
@@ -528,6 +554,8 @@ export class P2PWebRtcService {
         identity: source.identity,
         signal_url: source.signal_url,
         signal_token: source.signal_token,
+        config_source: source.config_source,
+        config_file: source.config_file,
         rabbit_url: source.rabbit_url,
         device_key: this.deps.deviceKey ?? source.device_key,
         device_key_file: source.device_key_file,
@@ -594,17 +622,55 @@ export class P2PWebRtcService {
    * @returns {Promise<object>}
    */
   async ensurePool(overrides = {}) {
-    const provider = overrides.provider_command ?? this.cfg.provider_command;
+    const source = { ...this.cfg, ...overrides };
+    let provider = source.provider_command ?? '';
     const poolFactory = this.deps.poolFactory ?? this.cfg.pool_factory;
     if (provider === '' && typeof poolFactory !== 'function') {
-      const refusal = {
-        ok: false,
-        code: 'WEBRTC_PROVIDER_UNAVAILABLE',
-        detail:
-          'providerCommand is required to publish the shared pool; the package has no bundled WebRTC engine',
-      };
-      this.lastEnsure = { ...refusal, at: Date.now() };
-      return refusal;
+      const discovered = this.discoverProvider();
+      if (discovered.ok === true) {
+        overrides = {
+          ...overrides,
+          provider_command: discovered.provider_command ?? '',
+          provider_args: discovered.provider_args ?? [],
+          provider_cwd: discovered.provider_cwd ?? '',
+        };
+        provider = overrides.provider_command;
+      } else if (source.signal_url === '') {
+        const refusal = {
+          ok: false,
+          code: POOL_RUNTIME_CODE.CONFIG_MISSING,
+          detail:
+            'no WebRTC pool config was found: set dsh-p2p-webrtc.config, create ' +
+            '~/.dsh/w2m/webrtc-pool.json, or set W2M_WEBRTC_SIGNAL_URL; run `w2m p2p setup` to create it',
+        };
+        this.lastEnsure = { ...refusal, at: Date.now() };
+        return refusal;
+      } else {
+        const refusal = {
+          ok: false,
+          code: 'WEBRTC_PROVIDER_UNAVAILABLE',
+          detail:
+            'providerCommand is required to publish the shared pool; the package has no bundled WebRTC engine',
+          checked: discovered.checked ?? [],
+        };
+        this.lastEnsure = { ...refusal, at: Date.now() };
+        return refusal;
+      }
+    }
+    if (provider === '' && typeof poolFactory !== 'function') {
+      // A discovered provider may legitimately carry an empty command and a script argument: the
+      // cross-platform Node launcher chooses the executable after probing candidates.
+      const args = overrides.provider_args ?? this.cfg.provider_args ?? [];
+      if (!args.some((arg) => typeof arg === 'string' && /\.(?:cjs|mjs|js)$/i.test(arg))) {
+        const refusal = {
+          ok: false,
+          code: 'WEBRTC_PROVIDER_UNAVAILABLE',
+          detail:
+            'providerCommand is required to publish the shared pool; the package has no bundled WebRTC engine',
+        };
+        this.lastEnsure = { ...refusal, at: Date.now() };
+        return refusal;
+      }
     }
     const runtime = this.#poolRuntime(overrides);
     let result;
@@ -671,6 +737,8 @@ export class P2PWebRtcService {
       owner: status.owner ?? null,
       machine_id: status.machine_id ?? null,
       signal_url: status.signal_url ?? null,
+      config_source: status.config_source ?? this.cfg.config_source ?? null,
+      config_file: status.config_file ?? this.cfg.config_file ?? null,
       device_key_present: status.device_key_present === true,
       peers,
       peer_count: Number.isInteger(diagnostics?.peer_count) ? diagnostics.peer_count : peers.length,

@@ -33,6 +33,7 @@ import { EventEmitter } from 'node:events';
 import { resolve as resolvePath } from 'node:path';
 
 import { MAX_MESSAGE_BYTES } from './protocol.mjs';
+import { isNodeExecutable, selectProviderNode } from './provider-node.mjs';
 
 /** Named provider failures. */
 export const PROVIDER_CODE = Object.freeze({
@@ -111,28 +112,69 @@ export class ProviderBridge extends EventEmitter {
   /**
    * Start the engine and wait for its `ready` event.
    *
+   * A Node-shaped `command` is not spawned blindly: the cross-platform launcher probes it and the
+   * standard fallbacks first, and replaces it with the first Node that can load `node-datachannel`.
+   * A native engine binary is spawned exactly as configured.
+   *
    * @returns {Promise<{ok: true, pid: number|null, provider: string|null} | {ok: false, code: string, detail: string}>}
    */
   start() {
     if (this.ready) return Promise.resolve({ ok: true, pid: this.child?.pid ?? null, provider: null });
     if (this.starting !== null) return this.starting;
+    const attempt = this.#startOnce().finally(() => {
+      if (this.starting === attempt) this.starting = null;
+    });
+    this.starting = attempt;
+    return attempt;
+  }
+
+  async #startOnce() {
+    const hasScriptArg = this.args.some(
+      (arg) => typeof arg === 'string' && /\.(?:cjs|mjs|js)$/i.test(arg),
+    );
     if (
       typeof this.factory !== 'function' &&
-      (typeof this.command !== 'string' || this.command.trim() === '')
+      (typeof this.command !== 'string' || this.command.trim() === '') &&
+      !hasScriptArg
     ) {
-      return Promise.resolve({
+      return {
         ok: false,
         code: PROVIDER_CODE.UNAVAILABLE,
         detail: 'providerCommand is not configured; install a WebRTC engine and point the row at it',
-      });
+      };
     }
-    this.starting = new Promise((resolve) => {
+
+    if (
+      typeof this.factory !== 'function' &&
+      (isNodeExecutable(this.command) || (this.command.trim() === '' && hasScriptArg))
+    ) {
+      const env = this.env ? { ...process.env, ...this.env } : process.env;
+      const selected = await selectProviderNode({
+        providerCwd: this.cwd,
+        env,
+        explicitCommand: this.command,
+      });
+      if (selected.ok !== true) {
+        this.stats.last_error = { code: selected.code, detail: selected.detail };
+        return {
+          ok: false,
+          code: selected.code,
+          detail: selected.detail,
+          candidates: selected.candidates,
+        };
+      }
+      this.command = selected.command;
+      this.nodeSource = selected.source;
+      this.nodeVersion = selected.version;
+      this.nodeCandidates = selected.candidates;
+    }
+
+    return new Promise((resolve) => {
       let settled = false;
       const finish = (value) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        this.starting = null;
         resolve(value);
       };
       const timer = setTimeout(() => {
@@ -183,7 +225,6 @@ export class ProviderBridge extends EventEmitter {
         });
       }
     });
-    return this.starting;
   }
 
   /**
@@ -303,6 +344,9 @@ export class ProviderBridge extends EventEmitter {
   diagnostics() {
     return {
       command: this.command === '' ? null : this.command,
+      node_source: this.nodeSource ?? null,
+      node_version: this.nodeVersion ?? null,
+      node_candidates: Array.isArray(this.nodeCandidates) ? this.nodeCandidates : null,
       args: this.args.map((arg) =>
         typeof arg === 'string' && arg.length > 120 ? `${arg.slice(0, 117)}...` : arg,
       ),

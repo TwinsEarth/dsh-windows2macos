@@ -30,6 +30,7 @@ import {
 } from '../webrtc-pool-registry.mjs';
 
 export const POOL_RUNTIME_CODE = {
+  CONFIG_MISSING: 'WEBRTC_POOL_CONFIG_MISSING',
   BAD_CONFIG: 'WEBRTC_POOL_BAD_CONFIG',
   OWNER_CONFLICT: WEBRTC_POOL_REGISTRY_CODE.OWNER_CONFLICT,
   NOT_OWNER: 'WEBRTC_POOL_NOT_OWNER',
@@ -100,6 +101,8 @@ export function normalizePoolRuntimeConfig(input = {}, deps = {}) {
     rabbit_url: asString(pick(source, 'rabbitUrl', 'rabbit_url')),
     signal_url: asString(pick(source, 'signalUrl', 'signal_url')),
     signal_token: asString(pick(source, 'signalToken', 'signal_token')),
+    config_file: asString(pick(source, 'configFile', 'config_file')),
+    config_source: asString(pick(source, 'configSource', 'config_source')),
     device_key: pick(source, 'deviceKey', 'device_key') ?? null,
     device_key_file: asString(pick(source, 'deviceKeyFile', 'device_key_file')),
     device_key_dir: asString(pick(source, 'deviceKeyDir', 'device_key_dir')),
@@ -318,10 +321,14 @@ export class WebRtcPoolRuntime {
 
   async #build() {
     if (this.config.signal_url === '') {
+      const configured = this.config.config_source !== '' && this.config.config_source !== 'none';
       return {
         ok: false,
-        code: POOL_RUNTIME_CODE.BAD_CONFIG,
-        detail: 'signalUrl is required',
+        code: configured ? POOL_RUNTIME_CODE.BAD_CONFIG : POOL_RUNTIME_CODE.CONFIG_MISSING,
+        detail: configured
+          ? `signalUrl is required (source=${this.config.config_source}${this.config.config_file === '' ? '' : `, file=${this.config.config_file}`})`
+          : 'no WebRTC pool config was found: set dsh-p2p-webrtc.config, create ' +
+            '~/.dsh/w2m/webrtc-pool.json, or set W2M_WEBRTC_SIGNAL_URL; run `w2m p2p setup` to create it',
       };
     }
 
@@ -453,6 +460,8 @@ export class WebRtcPoolRuntime {
       machine_id: this.machineId === '' ? null : this.machineId,
       signal_url: this.config.signal_url === '' ? null : redactSignalingUrl(this.config.signal_url),
       signal_token_present: this.config.signal_token !== '',
+      config_source: this.config.config_source === '' ? null : this.config.config_source,
+      config_file: this.config.config_file === '' ? null : this.config.config_file,
       device_key_present: this.deviceKey !== null && this.deviceKey !== undefined,
       diagnostics,
     };
