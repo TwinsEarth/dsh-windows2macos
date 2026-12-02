@@ -1,0 +1,218 @@
+{
+  "schema": "w2m-fleet-closure-evidence/v1",
+  "version": "3.8.3",
+  "case": "FLEET-CLOSURE-383",
+  "kind": "positive",
+  "requirement": "v3.8.3 fleet closure: PlanA/PlanB and real-session quorum, package/build gates, and explicit remaining blockers",
+  "machines": ["ToFuture", "macmini", "IM2A", "HSD"],
+  "executed_at": "2026-11-30T05:35:00+08:00",
+  "executor": "agent",
+  "task_id": "01M8M22H5R3J2JA6C6RZPQVY5V",
+  "result": {
+    "outcome": "partial",
+    "assertions": {
+      "plan_a_all_exit_zero": true,
+      "plan_b_status": "closed",
+      "release_executed": true,
+      "remaining_items_recorded": true
+    }
+  },
+  "recorded_at": "2026-11-30T04:10:00+08:00",
+  "updated_at": "2026-11-30T05:35:00+08:00",
+  "git": {
+    "branch": "release/v3.8.3",
+    "baseline_head": "db92a03a8c8a3e38bfc3daf9d81f312af21cdf9",
+    "tag": "v3.8.3",
+    "tag_commit": "aa353cfedce07069889b2ddf874804cde807d3f5"
+  },
+  "plan_a": {
+    "round_id": "jr_c2965d1ec3e65e70295ec5a4",
+    "plan_sha256": "1fb2c3a206e6ebeec664c0fb6686502f8e3934d01224af0ef0b7ebb70cd62868",
+    "approval_sha256": "e88d594095ae03497f41dc94f616676995d9d7cbc7dff3bbe66dc4ab3a9c57c4",
+    "task_id": "01M8M22H5R3J2JA6C6RZPQVY5V",
+    "machines": ["ToFuture", "macmini", "IM2A", "HSD"],
+    "all_exit_zero": true,
+    "round_status": "closed",
+    "aggregate": "divergent",
+    "reason": "no base_commit; different Node major versions",
+    "approval_method": "agent",
+    "human_tty_replayed": false
+  },
+  "plan_b": {
+    "round_id": "jr_618bdcf257ba1254da7ac951",
+    "status": "closed",
+    "ballots": 4,
+    "required_ballots": 4,
+    "partial": false,
+    "winner_proposal_id": "pr_84e4889905a18e79",
+    "winner_machine_id": "14ba0e60-14f5-4ab8-a2fe-d7cd4f51d833",
+    "sum": 356,
+    "average": 89,
+    "final_sha256": "ee0bded5de00282dbb89bfcdbf1268f9d920420147e34dc8fbc998171c00a2ae",
+    "tallied_at": 1795979666877,
+    "finalize": "run",
+    "final_plan_sha256": "57cfc69fa7931ae02a7f782d1ce675c0ceea969306bc39e00f80baa7cc7edb6f",
+    "final_approval_sha256": "4897d7a158da1569c78a0fa1ee0a0ddc8312c63ae52c3fadc0af82ed9e934b1c",
+    "final_approval_stage": "final",
+    "final_approval_method": "agent",
+    "dispatch_task_id": "01M8MGFZ7KB4M2B73BYXPQS6HD",
+    "execution_machine": "IM2A",
+    "execution_exit_code": 0,
+    "execution_stdout_sha256": "44ce64f1806e1aa8fa0bdd85b10e0413acd78557c88a8d52e94a0eb70f40b7ee",
+    "aggregate": "consistent",
+    "closeout": {
+      "checks": {"tests": true, "real_machine": true, "package": true, "gate": true, "deploy": true, "release": false},
+      "release_ready": false
+    },
+    "ballot_source": "local plugin service generated ballots injected through P2P BALLOT frames; not DSH UI sessions",
+    "d11_constraint": "live multi-machine contest still needs an active agent on each peer",
+    "peer_rounds": {
+      "macmini": {"status": "tallied", "ballots": 4, "final_sha256_match": true},
+      "IM2A": {"status": "tallied", "ballots": 4, "final_sha256_match": true},
+      "HSD": {"status": "tallied", "ballots": 4, "final_sha256_match": true}
+    }
+  },
+  "plan_b_real_sessions": {
+    "round_id": "jr_69809e0f682abe7d9c2b376b",
+    "participants": ["IM2A", "HSD"],
+    "judge_machine_id": "f4ac44d1-ca9f-4ce9-b714-048842804740",
+    "im2a_session_id": "session-c74c338c-f4aa-4051-9b0a-be5a7e14202e",
+    "im2a_actions": ["open", "propose", "close_proposals", "tally(allow_partial=true)"],
+    "proposal_id": "pr_ccbbef152e55bb14",
+    "hsd_actions": ["score"],
+    "hsd_ballot_total": 90,
+    "hsd_judge": true,
+    "ballots": 1,
+    "partial": true,
+    "final_plan_sha256": "66ffade1432060dce93179d141b7178d71c930b62eefdfc9a969cdc65291a1b9",
+    "final_approval_sha256": "e651045187a0ae41ca088a93f01287f53ddc382999a15e7a529fd05a3f095f76",
+    "task_id": "01M8MGPVH3BG6MY9GYZE2TZKNZ",
+    "aggregate": "consistent",
+    "round_status": "closed",
+    "conclusion": "jr_698 used judge=HSD, so required_ballots equaled the judge and only one final ballot could exist; this is a judge-topology limit, not proof that a 2-person round can never reach quorum. jr_79ad later used judge=null with IM2A+HSD and reached ballots=2/required=2/partial=false from two real sessions."
+  },
+  "plan_b_real_quorum": {
+    "round_id": "jr_79ad6a4b857377f47f5e35de",
+    "status": "closed",
+    "participants": ["IM2A", "HSD"],
+    "judge_machine_id": null,
+    "im2a_session_id": "session-c74c338c-f4aa-4051-9b0a-be5a7e14202e",
+    "hsd_session_id": "session-12ba6e67-b2b0-43d4-8f65-fde2a2aefa5e",
+    "proposals": {
+      "IM2A": "pr_2f3cf70d74cc581c",
+      "HSD": "pr_d25af9a07e447f86"
+    },
+    "ballots": 2,
+    "required_ballots": 2,
+    "partial": false,
+    "missing_machine_ids": [],
+    "final_ballot_machine_ids": [
+      "f4ac44d1-ca9f-4ce9-b714-048842804740",
+      "1d1c0cd2-0268-456d-8ef1-be7116713e8b"
+    ],
+    "ballot_scores": {
+      "HSD": {"pr_2f3cf70d74cc581c": 91, "pr_d25af9a07e447f86": 86, "submitted_at": 1795987552206},
+      "IM2A": {"pr_2f3cf70d74cc581c": 90, "pr_d25af9a07e447f86": 88, "submitted_at": 1795987588608}
+    },
+    "winner_proposal_id": "pr_2f3cf70d74cc581c",
+    "winner_machine_id": "1d1c0cd2-0268-456d-8ef1-be7116713e8b",
+    "ranking": [
+      {"proposal_id": "pr_2f3cf70d74cc581c", "sum": 181, "average": 90.5, "ballots": 2},
+      {"proposal_id": "pr_d25af9a07e447f86", "sum": 174, "average": 87, "ballots": 2}
+    ],
+    "final_sha256": "2fb3ecd78405fa3b74c11044d5378c044a0b1f2f0ac59763ad45f505ae9f7205",
+    "tallied_at": 1795987622544,
+    "final_plan_sha256": "543610afb3a028c77e0b6340e81688a2acc7d5f15a03737600018c2ea7a21924",
+    "final_approval_sha256": "0ae3004d7831150861945ed6ca356981c1ba69115aa39af4f1c432d9c04fac2c",
+    "final_approval_stage": "final",
+    "final_approval_method": "agent",
+    "dispatch_task_id": "01M8MKBRJRSRCYF1DHKENA9QQY",
+    "execution_machine": "IM2A",
+    "execution_exit_code": 0,
+    "execution_stdout_bytes": 10,
+    "execution_stdout_sha256": "44ce64f1806e1aa8fa0bdd85b10e0413acd78557c88a8d52e94a0eb70f40b7ee",
+    "aggregate": "consistent",
+    "closeout": {
+      "checks": {"tests": true, "real_machine": true, "package": true, "gate": true, "deploy": true, "release": false},
+      "release_ready": false
+    },
+    "ballot_source": "two real DSH UI sessions: IM2A session-c74c338c-f4aa-4051-9b0a-be5a7e14202e and HSD session-12ba6e67-b2b0-43d4-8f65-fde2a2aefa5e; each proposed and scored",
+    "hsd_round_state": "tallied (initiator closed; peer closeout not yet pushed by process-level sync_state)"
+  },
+  "sync_state": {
+    "ok": true,
+    "sent": ["macmini", "IM2A", "HSD"],
+    "failed": [],
+    "channels_secure": 3,
+    "frame_bytes_per_peer": 7897,
+    "total_bytes": 23691,
+    "peer_rounds": "scoring -> tallied",
+    "final_sha256_match": true,
+    "process": "standalone P2PWebRtcService + FleetJointP2PBus + FleetJointService",
+    "boundary": "not replayed inside DSH UI process"
+  },
+  "data_plane_1mb": {
+    "bytes": 1048576,
+    "chunks": 6,
+    "sha256": "732212c6ec47e11dbb8caabe9a54110cf3297619010e5817ae3c7924a632bd6d",
+    "transport": "webrtc-datachannel-over-turn",
+    "app_relay_used": false,
+    "peers": {
+      "macmini": {
+        "ack": true,
+        "sink_file": "/Users/fang/.dsh/xclient/artifacts-received/9ad39a05b0fb85748683b58d869b69b6.json",
+        "bytes": 1048576,
+        "sha_match": true
+      },
+      "IM2A": {
+        "ack": true,
+        "sink_file": "C:\\Users\\Administrator\\.dsh\\xclient\\artifacts-received\\eb04721804be1c578a5a545bea009fde.json",
+        "bytes": 1048576,
+        "sha_match": true
+      },
+      "HSD": {
+        "ack": true,
+        "sink_file": "C:\\Users\\AU\\.dsh\\xclient\\dataplane\\inbox\\d0d98fac5d2b2bb62fb04c38b80aa838.json",
+        "bytes": 1048576,
+        "sha_match": true
+      }
+    }
+  },
+  "profiles": {
+    "windows": {
+      "path": "C:\\Users\\fangw\\.dsh\\profiles\\desktop",
+      "w2m": "3.8.3",
+      "lock": "3.8.3",
+      "node_modules": "3.8.3",
+      "pnpm": "11.28.5",
+      "supply_chain_policy": "pass",
+      "dsh_restarted": false
+    },
+    "macmini": {
+      "path": "/Users/fang/.dsh/profiles/desktop",
+      "w2m": "3.8.3",
+      "lock": "3.8.3",
+      "node_modules": "3.8.3",
+      "pnpm": "11.28.5",
+      "supply_chain_policy": "pass",
+      "dsh_restarted": false
+    },
+    "im2a": {"w2m": "3.8.2", "upgraded": false},
+    "hsd": {"w2m": "3.8.2", "upgraded": false}
+  },
+  "release": {
+    "npm": {"version": "3.8.3", "latest": true, "tarball_sha256": "5f3bc2c23b3ff52daae58752b711b29145d17888b39056c5093e869af5d71eaa"},
+    "github_release": "https://github.com/TwinsEarth/dsh-windows2macos/releases/tag/v3.8.3",
+    "github_packages_run": 46297036644
+  },
+  "remaining": [
+    "All four DSH processes still run pre-3.8.3 code; restart required.",
+    "IM2A and HSD profiles are not upgraded to 3.8.3; IM2A pnpm add reproduces the EBADF profile symlink fault and was rolled back.",
+    "TOFUTURE DSH fails to start; UI-level skill trigger unverified.",
+    "1-hour abandon reassignment is advisory only; no new generation.",
+    "EBADF symlink fault reproduced on IM2A and remains open.",
+    "Tag .github/workflows remain at previous version due to missing workflow scope.",
+    "The closed state of jr_79ad is authoritative on the initiator IM2A; HSD still holds the tallied copy until the next process-level sync_state/publishRoundState replay.",
+    "The two jr_79ad final ballots came from real DSH UI sessions; the earlier jr_618 ballots were local plugin-service ballots and must not be cited as session votes."
+  ]
+}

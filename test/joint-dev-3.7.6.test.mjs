@@ -16,7 +16,7 @@ import { describe, it } from 'node:test';
 
 import { buildPlan } from '../src/plugin/joint-dev/dispatch.mjs';
 import { dispatchPlanToRelay, orderSteps } from '../src/plugin/joint-dev/relay-dispatch.mjs';
-import { mergePatches } from '../src/plugin/joint-dev/merge-engine.mjs';
+import { mergePatches } from '../src/relay/merge-engine.mjs';
 import { approvalWasConsumed, consumeApproval } from '../src/plugin/joint-dev/plan-store.mjs';
 import { taskOutcomeOf } from '../src/relay/state/tasks.mjs';
 

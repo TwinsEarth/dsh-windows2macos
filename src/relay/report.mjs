@@ -139,6 +139,14 @@ export function aggregate(task, resultRecords = [], opts = {}) {
       attempt: lease.attempt,
       lease_state: lease.state,
       lease_expired: lease.state === 'expired',
+      /**
+       * P1 v3.8.7: a result that arrived after the lease window and still settled the same attempt.
+       * `late_result` is true only on that transition, and `late_by_ms` says how far past the lease
+       * deadline it landed. A late report is not an execution failure; without these two fields a
+       * report could only say `expired`, which reads as "the machine never answered".
+       */
+      late_result: lease.late_result === true,
+      late_by_ms: Number.isFinite(lease.late_by_ms) ? lease.late_by_ms : null,
       refused_reason: lease.refusal_reason ?? null,
       gate_refused: lease.state === 'refused',
       // v0.3.3 `broadcast`: a machine that was told the outcome but never handed the command. It has
@@ -163,6 +171,8 @@ export function aggregate(task, resultRecords = [], opts = {}) {
       attempt: rec.attempt,
       lease_state: 'unleased',
       lease_expired: false,
+      late_result: false,
+      late_by_ms: null,
       refused_reason: rec.envelope.refusal_reason ?? null,
       gate_refused: false,
       result: rec,
@@ -513,6 +523,8 @@ export function aggregate(task, resultRecords = [], opts = {}) {
       attempt: m.attempt,
       lease_state: m.lease_state,
       outcome: m.outcome,
+      late_result: m.late_result === true,
+      late_by_ms: m.late_by_ms ?? null,
       status: m.envelope?.status ?? null,
       refusal_reason: m.refusal_reason ?? null,
       exit_code: m.envelope?.exit_code ?? null,
@@ -566,6 +578,7 @@ export function aggregate(task, resultRecords = [], opts = {}) {
       failed: step2.failed?.length ?? 0,
       expired: step2.expired?.length ?? 0,
       pending: step2.pending?.length ?? 0,
+      late_results: machines.filter((m) => m.late_result === true).length,
     },
   });
 }

@@ -24,6 +24,7 @@ import { gateDispatch, approvalRequestFor, raiseApproval } from '../../agent/per
 import { SHELL_ID_DIRECT, computeCommandHash, computeDedupeKey } from '../../relay/state.mjs';
 import { resolveCurrentVersion } from '../auto-update.mjs';
 import {
+  broadcastExecutorFor,
   defaultSelectionStore,
   dispatchSelectionFields,
   isSelectableDevice,
@@ -1589,8 +1590,29 @@ export function registerRun(ctx, deps) {
           );
         }
 
+        // A named `assignee` is a restriction the relay enforces on its own. Under broadcast the
+        // relay also needs an executor; if the caller named only an assignee, the assignee *is* the
+        // one machine that may run, so it must be the executor too. Sending neither left the relay
+        // to pick a different executor and then produce a task no lease could satisfy.
+        const assignedTo =
+          typeof args?.assignee === 'string' && args.assignee.trim() !== '' ? args.assignee.trim() : null;
+        const broadcastExecutor = broadcastExecutorFor({
+          mode,
+          executorMachineId,
+          assignee: assignedTo,
+        });
+        if (broadcastExecutor.ok !== true) {
+          throw new W2MError(
+            broadcastExecutor.code,
+            `W2M_BAD_EXECUTOR: mode=broadcast names executor_machine_id=${executorMachineId} but assignee=${assignedTo}; ` +
+              'broadcast runs on exactly one machine, so two different named machines describe a task no lease can satisfy',
+            { hint: 'make executor_machine_id and assignee the same machine, or keep only one of them' },
+          );
+        }
+        const broadcastExecutorMachineId = broadcastExecutor.executor;
+
         // -------------------------------------------------------------------------------------------
-        // v3.9.0: bind a dispatch to an approved joint plan before anything leaves this machine.
+        // v3.8.3: bind a dispatch to an approved joint plan before anything leaves this machine.
         // -------------------------------------------------------------------------------------------
         //
         // A joint round already carries the approved command hashes and machine assignments. If this
@@ -1646,17 +1668,18 @@ export function registerRun(ctx, deps) {
         const sessionKey = sessionKeyFor(exec);
         const selection = defaultSelectionStore.get(sessionKey);
         const routedBy = dispatchSelectionFields(selection, mode);
-        // broadcast reads the executor field; everything else reads `target_machines`. The relay
-        // ignores the field a mode does not read, and the two are never both set by a selection.
+        // broadcast reads both fields: `target_machines` fixes the set the operator selected and
+        // `executor_machine_id` names the one machine in it. The relay ignores the field a mode does
+        // not read; an explicit executor is handled below and wins over the selection entirely.
         const selectionFields =
-          mode === 'broadcast' && executorMachineId !== null
+          mode === 'broadcast' && broadcastExecutorMachineId !== null
             ? { fields: {}, applied_as: null }
             : routedBy.fields;
         // Whether the selection actually routed THIS task. Reported in the answer, because it is the
         // one thing an operator cannot recover afterwards: the payload is not in the transcript, and
         // the same command run twice can legitimately take two different routes.
         const selectionAppliedAs =
-          mode === 'broadcast' && executorMachineId !== null ? null : routedBy.applied_as;
+          mode === 'broadcast' && broadcastExecutorMachineId !== null ? null : routedBy.applied_as;
 
         /**
          * *Why* the selection did or did not route this task, as a code rather than a bare boolean.
@@ -1678,10 +1701,10 @@ export function registerRun(ctx, deps) {
                   reason_code: REFUSAL_CODE.SELECTION_APPLIED,
                   detail: `the composer's selected machine routed this dispatch, sent as ${selectionAppliedAs}=${selection.machine_id}`,
                 }
-              : mode === 'broadcast' && executorMachineId !== null
+              : mode === 'broadcast' && broadcastExecutorMachineId !== null
                 ? {
                     reason_code: REFUSAL_CODE.SELECTION_OVERRIDDEN_BY_CALLER,
-                    detail: `this call named executor_machine_id=${executorMachineId}, which wins over the session selection and was sent instead`,
+                    detail: `this call named ${executorMachineId !== null ? 'executor_machine_id' : 'assignee'}=${broadcastExecutorMachineId}, which wins over the session selection and was sent as the broadcast executor`,
                   }
                 : {
                     reason_code: REFUSAL_CODE.SELECTION_UNUSABLE,
@@ -1905,7 +1928,7 @@ export function registerRun(ctx, deps) {
           created_by: cfg.machineName,
           // Only sent for broadcast; the relay ignores it otherwise, and the validation above already
           // refused the combination, so this cannot silently mean nothing.
-          ...(executorMachineId !== null ? { executor_machine_id: executorMachineId } : {}),
+          ...(broadcastExecutorMachineId !== null ? { executor_machine_id: broadcastExecutorMachineId } : {}),
           // v0.6.1: the elected machine, when the caller did not name one and a mode that reads it is
           // in play. Spread after the caller's own field above so the caller always wins even if a
           // future edit makes both possible.
@@ -1935,12 +1958,10 @@ export function registerRun(ctx, deps) {
         const narrowedTo =
           selectionAppliedAs === 'executor_machine_id' || selectionAppliedAs === 'target_machines'
             ? (selection?.machine_id ?? null)
-            : (executorMachineId ?? null);
+            : (broadcastExecutorMachineId ?? null);
         // v3.5.0: a named `assignee` is a target restriction too. It is kept apart from the
         // composer-selection contract above (the relay owns `assignee`) so nothing about selection
         // behaviour changes; it only tells the version gate which machines this task can run on.
-        const assignedTo =
-          typeof args?.assignee === 'string' && args.assignee.trim() !== '' ? args.assignee.trim() : null;
         const gateTargetIds =
           narrowedTo !== null || assignedTo !== null
             ? [...new Set([narrowedTo, assignedTo].filter((id) => id !== null))]
@@ -2350,7 +2371,7 @@ export function registerRun(ctx, deps) {
           }
         }
 
-        // v3.9.0: the round learns the task id only after the relay has created it. If that write
+        // v3.8.3: the round learns the task id only after the relay has created it. If that write
         // cannot be made, the task is cancelled instead of running outside the approved round.
         let jointBound = null;
         if (jointExecution !== null) {

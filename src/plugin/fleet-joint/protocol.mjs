@@ -48,7 +48,7 @@ export const HEARTBEAT_INTERVAL_MS = 5 * 60 * 1000;
 /**
  * 结构化评分维度。
  *
- * 3.9.0 的 refine 评分新增 correctness/completeness/maintainability/platform_fit 四维；
+ * 3.8.3 的 refine 评分新增 correctness/completeness/maintainability/platform_fit 四维；
  * 初评仍保留 3.8.x 的 feasibility/coverage/risk/cost，ballot 也继续接受裸数字，避免旧
  * round/评分表在升级后被判为未知字段。
  */
@@ -73,7 +73,7 @@ export const REFINE_SCORE_DIMENSIONS = Object.freeze([
 /** 任务树合并策略：single=单稿直接采用；score-fuse=按评分选优并生成唯一融合稿。 */
 export const MERGE_POLICIES = Object.freeze(['single', 'score-fuse']);
 /**
- * 兼容旧 joint-dev 计划已接受的合并策略名；它们不是 3.9.0 的新枚举，但历史计划不能因为
+ * 兼容旧 joint-dev 计划已接受的合并策略名；它们不是 3.8.3 的新枚举，但历史计划不能因为
  * 升级而被重新判为非法。
  */
 export const LEGACY_MERGE_POLICIES = Object.freeze([
@@ -1320,7 +1320,7 @@ function sectionFingerprint(section) {
 /**
  * 评分汇总与选优。
  *
- * 3.9.0 P0 口径：
+ * 3.8.3 P0 口径：
  * 1. 六态门先于评分：consistent 直接采纳共识稿并跳过评分；failed/unverifiable 的候选排除；
  *    divergent-platform 只允许平台内比较，绝不跨平台择优。
  * 2. 只有 `judge_machine_id` 的票是最终裁决；其他参与机的票是 advisory self-report，单独
@@ -1821,7 +1821,7 @@ function refineCandidateFrom({ kind, source_proposal_id, source_machine_id, text
   };
 }
 
-/** 3.9.0 的 N+1 模式：所有有效原始稿 + 恰好一份整稿融合候选；不再做模块级嫁接。 */
+/** 3.8.3 的 N+1 模式：所有有效原始稿 + 恰好一份整稿融合候选；不再做模块级嫁接。 */
 export function usesNPlusOneRefine(round) {
   const tree = round?.task_tree;
   const treeFuses = Array.isArray(tree)
@@ -1840,7 +1840,7 @@ export function usesNPlusOneRefine(round) {
 /**
  * 初评之后的二次评分候选。
  *
- * 3.9.0（merge_policy=score-fuse / judge_machine_id 存在时）：
+ * 3.8.3（merge_policy=score-fuse / judge_machine_id 存在时）：
  * - 原始 N 个有效候选全部保留，id 与 proposal_id 一一对应；
  * - 唯一融合稿只生成一次，取冠军整稿（或调用方显式给的 fused_text），不拼接任何 section；
  * - 候选总数严格 N+1，排名仍由裁判在四维上独立完成。
@@ -2943,6 +2943,52 @@ export function addMemory({ round, scope, text: body, now = Date.now() }) {
   };
 }
 
+/**
+ * PlanB participation, as a first-class field rather than something the caller must derive from
+ * `proposals` and `ballots` arrays. D11: a round can sit in `scoring` forever because one machine
+ * has no active agent to propose or score; the initiator needs to see exactly which machines are
+ * missing and what the quorum is before asking a human to intervene.
+ */
+export function participationSummary(round) {
+  if (round === null || typeof round !== 'object') return null;
+  const abandoned = new Set(Array.isArray(round.abandoned_machines) ? round.abandoned_machines : []);
+  const judgeId = round.judge_machine_id ?? null;
+  const participants = (Array.isArray(round.participants) ? round.participants : []).filter(
+    (machine) => machine && typeof machine.machine_id === 'string' && !abandoned.has(machine.machine_id),
+  );
+  const eligible = judgeId === null ? participants : participants.filter((machine) => machine.machine_id === judgeId);
+  const proposalBy = new Set((round.proposals ?? []).map((proposal) => proposal.machine_id));
+  const ballotBy = new Set(Object.keys(round.ballots ?? {}));
+  const rows = eligible.map((machine) => ({
+    machine_id: machine.machine_id,
+    name: machine.name ?? null,
+    has_proposal: proposalBy.has(machine.machine_id),
+    has_ballot: ballotBy.has(machine.machine_id),
+    needs_active_agent: !proposalBy.has(machine.machine_id) || !ballotBy.has(machine.machine_id),
+  }));
+  const proposalsMissing = rows.filter((row) => !row.has_proposal).map((row) => row.machine_id);
+  const ballotsMissing = rows.filter((row) => !row.has_ballot).map((row) => row.machine_id);
+  const quorumRequired = judgeId === null ? Math.min(2, eligible.length) : 1;
+  const ballotsReceived = rows.filter((row) => row.has_ballot).length;
+  const proposalsReceived = rows.filter((row) => row.has_proposal).length;
+  let blockedBy = null;
+  if (eligible.length === 0) blockedBy = 'JOINT_NO_PARTICIPANTS';
+  else if (proposalsReceived === 0) blockedBy = 'JOINT_PROPOSAL_REQUIRED';
+  else if (ballotsReceived < quorumRequired) blockedBy = 'JOINT_SCORE_QUORUM';
+  else if (ballotsMissing.length > 0) blockedBy = 'JOINT_SCORE_INCOMPLETE';
+  return {
+    judge_only: judgeId !== null,
+    quorum_required: quorumRequired,
+    proposals_received: proposalsReceived,
+    ballots_received: ballotsReceived,
+    proposals_missing_machine_ids: proposalsMissing,
+    ballots_missing_machine_ids: ballotsMissing,
+    ready_to_tally: blockedBy === null,
+    blocked_by: blockedBy,
+    machines: rows,
+  };
+}
+
 export function publicRound(round, now = Date.now()) {
   if (round === null || typeof round !== 'object') return null;
   const snapshot = progressSnapshot(round, now);
@@ -2950,6 +2996,7 @@ export function publicRound(round, now = Date.now()) {
     round_id: round.round_id,
     mode: round.mode,
     status: round.status,
+    participation: round.mode === 'planB' ? participationSummary(round) : null,
     initiator: round.initiator,
     participants: round.participants,
     task: {

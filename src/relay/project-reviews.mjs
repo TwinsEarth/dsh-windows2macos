@@ -201,7 +201,7 @@ export function createProjectReviews({ now = () => Date.now(), onEvent = null, i
       review.decisions.push(record);
       if (decision === 'approve' && review.status === 'pending' && approvalsOf(review) >= review.required_approvals) review.status = 'approved';
       if (decision === 'changes_requested') review.status = 'changes_requested';
-      emit('review.decided', { review_id: reviewId, project_id: review.project_id, reviewer: record.reviewer, decision, comment: record.comment, findings: record.findings, status: review.status });
+      emit('review.decided', { review_id: reviewId, project_id: review.project_id, requested_at: review.created_at, reviewer: record.reviewer, decision, comment: record.comment, findings: record.findings, status: review.status });
       if (review.status === 'approved') emit('review.approved', { review_id: reviewId, project_id: review.project_id, target: review.target, approvals: approvalsOf(review) });
       if (review.status === 'changes_requested') emit('review.changes_requested', { review_id: reviewId, project_id: review.project_id, target: review.target, reviewer: record.reviewer });
       return { ok: true, review: describe(review), decision: record };
@@ -252,6 +252,17 @@ export function createProjectReviews({ now = () => Date.now(), onEvent = null, i
       return { ok: true, restored: rebuilt.size, skipped };
     },
     size() { return { reviews: reviews.size, events: seq }; },
+    /** Explicit due-date sweep for the runtime reaper. Reads also expire lazily. */
+    sweep() {
+      return expireDue().map((review) => ({ review_id: review.review_id, project_id: review.project_id, target: { ...review.target } }));
+    },
+    /** Low-cardinality gauge source: how many reviews are in each status right now. */
+    counts() {
+      expireDue();
+      const byStatus = Object.fromEntries(REVIEW_STATUSES.map((status) => [status, 0]));
+      for (const review of reviews.values()) byStatus[review.status] += 1;
+      return { total: reviews.size, by_status: byStatus };
+    },
   };
 }
 

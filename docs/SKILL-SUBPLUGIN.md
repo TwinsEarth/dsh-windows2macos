@@ -21,9 +21,29 @@ skills/
     SKILL.md
   fleet-retro/
     SKILL.md
+  teams/                 # 3.8.3 Teams umbrella
+    SKILL.md
+  team-dispatch/
+    SKILL.md
+  team-review/
+    SKILL.md
+  team-reconcile/
+    SKILL.md
+  team-retro/
+    SKILL.md
+  team-status/
+    SKILL.md
   <your-skill>/
     SKILL.md
 ```
+
+The six coordination `teams*` skills carry only portable frontmatter. Their fleet-only facts
+(`invocation`, `fleet_aware`, `trigger_events`, `applies_to`) live in
+`src/plugin/teams/registry.json` and are validated by `src/plugin/teams/skill-registry.mjs`;
+`w2m_team_skills` exposes them. `show-me` is the seventh registry entry: `invocation:"result_driven"`
+and no `trigger_events`, because it runs after a W2M result rather than owning an event. Do not put
+those keys in `SKILL.md`: the generic loader rejects unknown frontmatter and the skill would stop
+loading.
 
 - The directory name and the frontmatter `name` must be the same lowercase kebab-case slug.
 - The body must be at least 200 characters; a stub that only repeats the title is not a skill.

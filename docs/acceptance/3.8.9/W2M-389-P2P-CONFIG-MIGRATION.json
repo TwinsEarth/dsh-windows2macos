@@ -1,0 +1,43 @@
+{
+  "version": "3.8.9",
+  "case": "W2M-389-P2P-CONFIG-MIGRATION",
+  "kind": "negative",
+  "requirement": "3.8.9 resolves the WebRTC pool config from profile, the independent 0600 file and environment in order; a total absence returns WEBRTC_POOL_CONFIG_MISSING with a setup hint; setup migrates a complete backup without a pinned old Node; the provider launcher selects the first Node that can load node-datachannel; doctor emits the fleet matrix fields without leaking a token",
+  "machines": ["TOFUTURE"],
+  "executed_at": "2026-12-02T14:43:51+08:00",
+  "executor": "agent",
+  "commands": [
+    ["node", "--test", "--test-force-exit", "--test-concurrency=1", "test/p2p-config-source.test.mjs", "test/p2p-provider-node.test.mjs"],
+    ["node", "--test", "--test-force-exit", "--test-concurrency=1", "test/p2p-webrtc-plugin.test.mjs", "test/p2p-webrtc-provider.test.mjs", "test/p2p-webrtc-pool-runtime.test.mjs"],
+    ["node", "bin/w2m.mjs", "--version"]
+  ],
+  "result": {
+    "outcome": "ok",
+    "assertions": {
+      "config_sources": ["profile", "config_file", "env"],
+      "missing_config_code": "WEBRTC_POOL_CONFIG_MISSING",
+      "missing_config_hint": "w2m p2p setup",
+      "backup_migration": "ok",
+      "backup_pinned_node_removed": true,
+      "token_stdin_echoed": false,
+      "provider_incompatible_code": "WEBRTC_PROVIDER_NODE_INCOMPATIBLE",
+      "doctor_fields": [
+        "signal_ws_join",
+        "token_valid",
+        "provider_addon",
+        "device_key",
+        "peer_key",
+        "turn_allocation",
+        "pool_ready",
+        "peers",
+        "backup_found",
+        "config_source"
+      ],
+      "doctor_version": "3.8.9",
+      "targeted_tests": 39,
+      "targeted_pass": 39,
+      "targeted_fail": 0
+    }
+  },
+  "reproduce": "node --test --test-force-exit --test-concurrency=1 test/p2p-config-source.test.mjs test/p2p-provider-node.test.mjs; node --test --test-force-exit --test-concurrency=1 test/p2p-webrtc-plugin.test.mjs test/p2p-webrtc-provider.test.mjs test/p2p-webrtc-pool-runtime.test.mjs"
+}

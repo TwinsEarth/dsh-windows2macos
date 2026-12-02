@@ -47,6 +47,13 @@ import { createHash } from 'node:crypto';
 
 import { createWebRtcTransport } from './transport.mjs';
 import { redactSignalingUrl } from './signaling.mjs';
+import {
+  SEND_POLICY_CODE,
+  createPeerSendPolicy,
+  deriveSendPlans,
+  filterIceServersForPlan,
+  hasTurnServer,
+} from './send-policy.mjs';
 
 /** Named pool failures. */
 export const WEBRTC_POOL_CODE = Object.freeze({
@@ -57,10 +64,63 @@ export const WEBRTC_POOL_CODE = Object.freeze({
   NOT_READY: 'WEBRTC_POOL_NOT_READY',
   SEND_FAILED: 'WEBRTC_POOL_SEND_FAILED',
   CLOSED: 'WEBRTC_POOL_CLOSED',
+  PLAN_UNAVAILABLE: 'WEBRTC_POOL_PLAN_UNAVAILABLE',
 });
+
+/** Default cooldown before a send may probe a previously retired plan again. */
+export const DEFAULT_SEND_PLAN_COOLDOWN_MS = 60_000;
+
+/**
+ * Send failures that say the *path* is bad. A frame error (`WEBRTC_FRAME_TOO_LARGE`) would fail
+ * identically on every plan, so switching would only hide the real cause.
+ */
+export const PATH_FAILURE_CODES = Object.freeze([
+  'WEBRTC_NOT_READY',
+  'WEBRTC_UNKNOWN_PEER',
+  'WEBRTC_CLOSED',
+  'WEBRTC_STOPPED',
+  'WEBRTC_SEND_FAILED',
+  'WEBRTC_CONNECT_TIMEOUT',
+  'WEBRTC_SIGNAL_UNAVAILABLE',
+  'WEBRTC_PROVIDER_UNAVAILABLE',
+  'WEBRTC_POOL_SEND_FAILED',
+  'WEBRTC_POOL_START_FAILED',
+  'WEBRTC_POOL_NOT_READY',
+]);
+
+/** Whether a failure is worth retrying on a different plan. */
+export function isPathFailureCode(code) {
+  return typeof code === 'string' && PATH_FAILURE_CODES.includes(code);
+}
 
 /** How long a resolved peer key is reused before the relay is asked again. */
 export const PEER_KEY_CACHE_TTL_MS = 5 * 60 * 1000;
+
+/** A transient signaling failure is retried this many times inside one `ensure()`. */
+export const DEFAULT_START_ATTEMPTS = 3;
+
+/** Linear backoff between start attempts. Short enough for a dispatch, long enough to clear a blip. */
+export const DEFAULT_RETRY_BACKOFF_MS = 500;
+
+const sleep = (ms) =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+/**
+ * Whether a start failure may succeed on a second attempt.
+ *
+ * A missing peer key, a bad config and a provider that is not installed are facts about this
+ * machine, not a blip; retrying them only delays the caller's error. Signaling codes are the
+ * opposite: a WebSocket that was rejected before join (proxy, DNS, server restart, a brief 5xx) is
+ * exactly what the 2026-11-30 fleet run produced, and one retry would have kept the round alive.
+ *
+ * @param {string} code
+ * @returns {boolean}
+ */
+export function isRetryableStartCode(code) {
+  return typeof code === 'string' && (code.startsWith('WEBRTC_SIGNAL_') || code === 'WEBRTC_POOL_START_FAILED');
+}
 
 /**
  * Which side of a pair is the signaling host.
@@ -199,6 +259,14 @@ export class WebRtcTransportPool {
     this.maxPeers =
       Number.isInteger(options.maxPeers) && options.maxPeers > 0 ? options.maxPeers : Number.MAX_SAFE_INTEGER;
     this.deviceKey = options.deviceKey ?? null;
+    this.startAttempts =
+      Number.isInteger(options.startAttempts) && options.startAttempts > 0
+        ? Math.min(options.startAttempts, 5)
+        : DEFAULT_START_ATTEMPTS;
+    this.retryBackoffMs =
+      Number.isFinite(Number(options.retryBackoffMs)) && Number(options.retryBackoffMs) >= 0
+        ? Number(options.retryBackoffMs)
+        : DEFAULT_RETRY_BACKOFF_MS;
     this.iceServersForPeer =
       typeof options.iceServersForPeer === 'function' ? options.iceServersForPeer : null;
     this.transportOptions = {
@@ -245,7 +313,25 @@ export class WebRtcTransportPool {
     this.handlers = new Set();
     this.closed = false;
     this.createdAt = new Date().toISOString();
-    this.stats = { sends: 0, send_failures: 0, start_failures: 0, bytes_sent: 0 };
+    this.stats = { sends: 0, send_failures: 0, send_attempts: 0, send_switches: 0, start_failures: 0, bytes_sent: 0 };
+    // Send routing: one policy per peer, plans shared. `turnAvailable` starts from static config and
+    // is raised the first time a peer resolves a TURN server, so a fleet with dynamic short-lived
+    // credentials does not have to declare TURN twice.
+    this.metrics = options.metrics ?? null;
+    this.sendPlanCooldownMs =
+      Number.isFinite(Number(options.sendPlanCooldownMs)) && Number(options.sendPlanCooldownMs) >= 0
+        ? Number(options.sendPlanCooldownMs)
+        : DEFAULT_SEND_PLAN_COOLDOWN_MS;
+    this.sendPlans =
+      Array.isArray(options.sendPlans) && options.sendPlans.length > 0
+        ? options.sendPlans
+        : deriveSendPlans({
+            allowRelay: options.allowRelay !== false,
+            preferP2p: options.preferP2p !== false,
+          });
+    this.turnAvailable = hasTurnServer(this.transportOptions.iceServers ?? []);
+    /** @type {Map<string, object>} */
+    this.sendPolicies = new Map();
   }
 
   /** The room this machine would use for a peer, without creating anything. */
@@ -256,6 +342,67 @@ export class WebRtcTransportPool {
   /** The role this machine would take for a peer, without creating anything. */
   roleFor(peerMachineId) {
     return pairRole(this.machineId, peerMachineId);
+  }
+
+  /** The per-peer send policy, created on first use and kept for the pool's lifetime. */
+  #policyFor(peerMachineId) {
+    const existing = this.sendPolicies.get(peerMachineId);
+    if (existing !== undefined) return existing;
+    // Counters only: `createTransportPool` would otherwise write a global pool-size gauge once per
+    // peer, and the last peer would overwrite every other peer's numbers.
+    const inc = this.metrics?.inc ?? this.metrics?.increment;
+    const policyMetrics =
+      typeof inc === 'function'
+        ? {
+            inc: (name, labels, value) => {
+              try {
+                inc(name, labels, value);
+              } catch {
+                /* metrics never decide a switch */
+              }
+            },
+          }
+        : null;
+    const policy = createPeerSendPolicy({
+      peer: peerMachineId,
+      plans: this.sendPlans,
+      cooldownMs: this.sendPlanCooldownMs,
+      metrics: policyMetrics,
+    });
+    this.sendPolicies.set(peerMachineId, policy);
+    return policy;
+  }
+
+  /** The plan a `send()` would use for this peer right now. */
+  #activePlanFor(peerMachineId) {
+    const policy = this.#policyFor(peerMachineId);
+    if (policy?.ok === true) {
+      const plan = typeof policy.activePlan === 'function' ? policy.activePlan() : null;
+      if (plan !== null && plan !== undefined) return plan;
+    }
+    return this.sendPlans[0];
+  }
+
+  /** A relay-only plan is useless until this pool has seen a TURN server for any peer. */
+  #planEligible(plan) {
+    if (plan === null || plan === undefined) return false;
+    if (plan.ice !== 'relay') return true;
+    return this.turnAvailable === true;
+  }
+
+  /** Count one send attempt in the metrics registry without letting metrics decide a send. */
+  #countSendRoute(plan, pathKind, result) {
+    const increment = this.metrics?.inc ?? this.metrics?.increment;
+    if (typeof increment !== 'function') return;
+    try {
+      increment('wm_transport_send_route_total', {
+        plan: plan?.id ?? 'none',
+        path: pathKind ?? 'unknown',
+        result,
+      });
+    } catch {
+      /* metrics never decide a send */
+    }
   }
 
   /**
@@ -284,13 +431,21 @@ export class WebRtcTransportPool {
     }
     const current = this.peers.get(peerMachineId);
     if (current?.ok === true && current.transport !== null) {
-      return {
-        ok: true,
-        transport: current.transport,
-        peer: peerMachineId,
-        role: current.role,
-        room: current.room,
-      };
+      const wanted = this.#activePlanFor(peerMachineId);
+      if (current.plan === wanted.id) {
+        return {
+          ok: true,
+          transport: current.transport,
+          peer: peerMachineId,
+          role: current.role,
+          room: current.room,
+          plan: current.plan,
+        };
+      }
+      // The policy moved to another plan (a failure switch or a cooldown probe). Reusing the old
+      // transport would send over the path the policy just abandoned, and would report the wrong
+      // `via`; rebuild on the requested plan instead.
+      await this.closePeer(peerMachineId, 'plan-change', { keep: true });
     }
     if (current?.inflight instanceof Promise) return current.inflight;
     if (current === undefined && this.peers.size >= this.maxPeers) {
@@ -312,12 +467,13 @@ export class WebRtcTransportPool {
       last_error: null,
       last_started_at: null,
       last_used_at: null,
+      plan: null,
       starts: 0,
       sends: 0,
       bytes_sent: 0,
     };
     this.peers.set(peerMachineId, record);
-    record.inflight = this.#startPair(record);
+    record.inflight = this.#startPairWithRetry(record);
     const result = await record.inflight;
     record.inflight = null;
     return result;
@@ -339,22 +495,18 @@ export class WebRtcTransportPool {
   /**
    * Send one payload to one peer, starting the pair if needed.
    *
+   * This is where the multi-path policy takes over a live send: the attempt starts on the policy's
+   * active plan (`p2p` = LAN/P2P/TURN as ICE prefers, or `turn` = forced relay), and a path-level
+   * failure retires that plan, hot-switches to the next one, rebuilds the pair and retries — all
+   * inside this call. Frame-level errors do not switch, because every plan would fail them.
+   *
    * @param {string} peerMachineId
    * @param {Buffer|string|Uint8Array} payload
-   * @returns {Promise<{ok:boolean, peer:string, bytes?:number, fragments?:number, code?:string, detail?:string}>}
+   * @returns {Promise<{ok:boolean, peer:string, bytes?:number, fragments?:number, code?:string,
+   *   detail?:string, via?:string, path_kind?:string|null, attempts?:number,
+   *   tried?:Array<{plan:string, code:string}>, switched?:boolean}>}
    */
   async send(peerMachineId, payload) {
-    const ready = await this.ensure(peerMachineId);
-    if (ready.ok !== true) {
-      this.stats.send_failures += 1;
-      return {
-        ok: false,
-        peer: peerMachineId,
-        code: ready.code,
-        detail: ready.detail,
-        attempts: 0,
-      };
-    }
     const bytes = Buffer.isBuffer(payload)
       ? payload.length
       : payload instanceof Uint8Array
@@ -362,41 +514,134 @@ export class WebRtcTransportPool {
         : typeof payload === 'string'
           ? Buffer.byteLength(payload, 'utf8')
           : Buffer.byteLength(JSON.stringify(payload ?? ''), 'utf8');
-    const record = this.peers.get(peerMachineId);
-    const result = await ready.transport.send(peerMachineId, payload);
-    this.stats.sends += 1;
-    if (record !== undefined) {
-      record.sends += 1;
-      record.last_used_at = new Date().toISOString();
-    }
-    if (result.ok === true) {
-      this.stats.bytes_sent += bytes;
-      if (record !== undefined) record.bytes_sent += bytes;
-      return { ok: true, peer: peerMachineId, bytes, fragments: result.fragments ?? null };
-    }
-    this.stats.send_failures += 1;
-    if (record !== undefined)
-      record.last_error = {
-        code: result.code ?? WEBRTC_POOL_CODE.SEND_FAILED,
-        detail: result.detail ?? null,
+    if (this.closed) {
+      this.stats.send_failures += 1;
+      return {
+        ok: false,
+        peer: peerMachineId,
+        code: WEBRTC_POOL_CODE.CLOSED,
+        detail: 'pool is stopped',
+        bytes,
+        attempts: 0,
+        tried: [],
       };
-    // A transport that is no longer ready must not be reused: the next call should build a new
-    // pair rather than send into a dead DataChannel forever.
-    if (
-      result.code === 'WEBRTC_NOT_READY' ||
-      result.code === 'WEBRTC_UNKNOWN_PEER' ||
-      result.code === 'WEBRTC_CLOSED' ||
-      result.code === 'WEBRTC_STOPPED'
-    ) {
-      await this.closePeer(peerMachineId, 'reconnect');
     }
+    const policy = this.#policyFor(peerMachineId);
+    const policyReady = policy?.ok === true;
+    if (policyReady && typeof policy.maybeRecover === 'function') policy.maybeRecover();
+
+    /** @type {Array<{plan:string, code:string}>} */
+    const tried = [];
+    let last = null;
+    let sendAttempts = 0;
+    let switchedPlan = false;
+    const maxAttempts = this.sendPlans.length + 1;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      const plan = this.#activePlanFor(peerMachineId);
+      if (tried.some((entry) => entry.plan === plan.id)) break;
+      if (!this.#planEligible(plan)) {
+        tried.push({ plan: plan.id, code: SEND_POLICY_CODE.PLAN_UNAVAILABLE });
+        // Keep the first real failure: "this plan needs TURN" is only the headline when no send
+        // was attempted at all.
+        if (last === null) {
+          last = {
+            code: SEND_POLICY_CODE.PLAN_UNAVAILABLE,
+            detail: `plan ${plan.id} needs TURN servers and none are configured`,
+            plan: plan.id,
+          };
+        }
+        const next = policyReady ? policy.fail(plan.id) : { action: 'exhausted' };
+        if (next.action !== 'switch') break;
+        continue;
+      }
+      // Reaching a second usable plan is the hot switch itself.
+      if (sendAttempts > 0) {
+        switchedPlan = true;
+        this.stats.send_switches += 1;
+      }
+
+      const ready = await this.ensure(peerMachineId);
+      if (ready.ok !== true) {
+        sendAttempts += 1;
+        tried.push({ plan: plan.id, code: ready.code ?? WEBRTC_POOL_CODE.START_FAILED });
+        last = { code: ready.code ?? WEBRTC_POOL_CODE.START_FAILED, detail: ready.detail ?? null, plan: plan.id };
+        this.stats.send_attempts += 1;
+        const retryable = isPathFailureCode(last.code) || last.code === SEND_POLICY_CODE.PLAN_UNAVAILABLE;
+        if (!retryable) break;
+        this.#countSendRoute(plan, null, 'start-failed');
+        const next = policyReady ? policy.fail(plan.id) : { action: 'exhausted' };
+        if (next.action !== 'switch') break;
+        await this.closePeer(peerMachineId, 'switch', { keep: true });
+        continue;
+      }
+
+      sendAttempts += 1;
+      this.stats.send_attempts += 1;
+      let result;
+      try {
+        result = await ready.transport.send(peerMachineId, payload);
+      } catch (error) {
+        result = {
+          ok: false,
+          code: WEBRTC_POOL_CODE.SEND_FAILED,
+          detail: error instanceof Error ? error.message : String(error),
+        };
+      }
+      const record = this.peers.get(peerMachineId);
+      this.stats.sends += 1;
+      if (record !== undefined) {
+        record.sends += 1;
+        record.last_used_at = new Date().toISOString();
+      }
+
+      if (result?.ok === true) {
+        this.stats.bytes_sent += bytes;
+        if (record !== undefined) record.bytes_sent += bytes;
+        const pathDiagnostics = ready.transport?.diagnostics?.()?.path ?? null;
+        const pathKind = pathDiagnostics?.path_class ?? null;
+        if (policyReady) policy.observe({ planId: plan.id, ok: true, rttMs: pathDiagnostics?.rtt_ms ?? null });
+        this.#countSendRoute(plan, pathKind, 'ok');
+        return {
+          ok: true,
+          peer: peerMachineId,
+          bytes,
+          fragments: result.fragments ?? null,
+          via: plan.id,
+          path_kind: pathKind,
+          plan: plan.id,
+          switched: switchedPlan,
+          attempts: sendAttempts,
+          tried,
+        };
+      }
+
+      const code = result?.code ?? WEBRTC_POOL_CODE.SEND_FAILED;
+      tried.push({ plan: plan.id, code });
+      last = { code, detail: result?.detail ?? null, plan: plan.id };
+      if (record !== undefined) record.last_error = { code, detail: last.detail };
+      this.#countSendRoute(plan, null, 'fail');
+      if (policyReady) policy.observe({ planId: plan.id, ok: false });
+
+      // A transport that is no longer ready must not be reused: the next call should build a new
+      // pair rather than send into a dead DataChannel forever. A frame error leaves it intact.
+      const pathLevel = isPathFailureCode(code);
+      if (pathLevel) await this.closePeer(peerMachineId, 'switch', { keep: true });
+      if (!pathLevel) break;
+      const next = policyReady ? policy.fail(plan.id) : { action: 'exhausted' };
+      if (next.action !== 'switch') break;
+    }
+
+    this.stats.send_failures += 1;
     return {
       ok: false,
       peer: peerMachineId,
-      code: result.code ?? WEBRTC_POOL_CODE.SEND_FAILED,
-      detail: result.detail ?? null,
+      code: last?.code ?? WEBRTC_POOL_CODE.SEND_FAILED,
+      detail: last?.detail ?? null,
       bytes,
-      fragments: result.fragments ?? null,
+      attempts: sendAttempts,
+      tried,
+      via: tried.at(-1)?.plan ?? null,
+      switched: switchedPlan,
     };
   }
 
@@ -415,14 +660,23 @@ export class WebRtcTransportPool {
     return () => this.handlers.delete(handler);
   }
 
-  /** Close one pair and remove it from the map. */
-  async closePeer(peerMachineId, reason = 'close') {
+  /**
+   * Close one pair and remove it from the map.
+   *
+   * @param {string} peerMachineId
+   * @param {string} [reason]
+   * @param {{keep?: boolean}} [options] `keep` leaves a failed record in the map so the status tool
+   *   still shows which plan failed and why; `ensure()` replaces it on the next start.
+   */
+  async closePeer(peerMachineId, reason = 'close', { keep = false } = {}) {
     const record = this.peers.get(peerMachineId);
     if (record === undefined) return { ok: true, peer: peerMachineId, closed: false };
     this.peers.delete(peerMachineId);
     const transport = record.transport;
     record.transport = null;
     record.ok = false;
+    record.inflight = null;
+    if (keep) this.peers.set(peerMachineId, record);
     if (transport !== null) {
       try {
         await transport.stop?.();
@@ -450,6 +704,7 @@ export class WebRtcTransportPool {
     const record = this.peers.get(peerMachineId);
     if (record === undefined) return null;
     const diagnostics = record.transport?.diagnostics?.() ?? null;
+    const policy = this.sendPolicies.get(peerMachineId) ?? null;
     return {
       peer: peerMachineId,
       role: record.role,
@@ -457,11 +712,20 @@ export class WebRtcTransportPool {
       ok: record.ok === true,
       state: diagnostics?.state ?? (record.inflight === null ? 'failed' : 'starting'),
       path: diagnostics?.path?.verdict ?? null,
+      path_class: diagnostics?.path?.path_class ?? null,
       path_reason: diagnostics?.path?.reason ?? null,
       rtt_ms: diagnostics?.path?.rtt_ms ?? null,
+      via: record.plan,
+      send_policy: policy?.ok === true ? policy.snapshot() : null,
       secure: diagnostics?.secure?.state ?? null,
       provider_ready: diagnostics?.provider?.ready ?? null,
       signal_peer: diagnostics?.signal_peer ?? null,
+      connect_ms: diagnostics?.signal?.timings?.connect_ms ?? null,
+      join_ms: diagnostics?.signal?.timings?.join_ms ?? null,
+      handshake_ms:
+        typeof diagnostics?.started_at === 'number' && typeof diagnostics?.secure_at === 'number'
+          ? Math.max(0, diagnostics.secure_at - diagnostics.started_at)
+          : null,
       started_at: record.last_started_at,
       last_used_at: record.last_used_at,
       starts: record.starts,
@@ -476,22 +740,76 @@ export class WebRtcTransportPool {
 
   /** A diagnostics snapshot for the whole pool. */
   diagnostics() {
+    const peers = [...this.peers.keys()]
+      .sort()
+      .map((peer) => this.peerStatus(peer))
+      .filter((entry) => entry !== null);
+    const readyPeers = peers.filter((entry) => entry.ok === true && entry.state === 'ready').length;
+    const failedPeers = peers.filter((entry) => entry.state === 'failed').length;
+    const ready = !this.closed && peers.length > 0 && readyPeers === peers.length;
+    const state = this.closed ? 'closed' : peers.length === 0 ? 'empty' : ready ? 'ready' : 'degraded';
+    const policies = [...this.sendPolicies.values()].filter((policy) => policy?.ok === true);
     return {
       ok: !this.closed,
+      ready,
+      state,
+      ready_peers: readyPeers,
+      failed_peers: failedPeers,
       name: 'webrtc-v1-pool',
       machine_id: this.machineId,
+      send_policy: {
+        plans: this.sendPlans.map((plan) => ({ id: plan.id, kind: plan.kind, ice: plan.ice })),
+        turn_available: this.turnAvailable === true,
+        cooldown_ms: this.sendPlanCooldownMs,
+        peers: policies.length,
+        switches: policies.reduce((total, policy) => total + (policy.snapshot().switches ?? 0), 0),
+      },
       signal_url: this.signalUrl === '' ? '' : redactSignalingUrl(this.signalUrl),
       signal_token: this.signalToken === '' ? null : '<redacted>',
       closed: this.closed,
       created_at: this.createdAt,
       max_peers: this.maxPeers === Number.MAX_SAFE_INTEGER ? null : this.maxPeers,
       peer_count: this.peers.size,
-      peers: [...this.peers.keys()]
-        .sort()
-        .map((peer) => this.peerStatus(peer))
-        .filter((entry) => entry !== null),
+      peers,
       stats: { ...this.stats },
     };
+  }
+
+  /**
+   * Start one pair, retrying only the failures that can clear on their own.
+   *
+   * `#startPair` already stops a half-built transport before returning a failure, so a retry starts
+   * from a clean provider and a fresh room connection. `record.starts` is the attempt count the
+   * status tool shows; `last_error.attempts` says how many were spent.
+   *
+   * @param {object} record
+   * @returns {Promise<object>}
+   */
+  async #startPairWithRetry(record) {
+    let last = null;
+    for (let attempt = 1; attempt <= this.startAttempts; attempt += 1) {
+      last = await this.#startPair(record);
+      if (last.ok === true) {
+        if (attempt > 1) record.last_error = null;
+        return last;
+      }
+      const retryable = isRetryableStartCode(last.code);
+      if (!retryable || attempt >= this.startAttempts) break;
+      await sleep(this.retryBackoffMs * attempt);
+    }
+    if (last !== null && last.ok !== true) {
+      last = {
+        ...last,
+        detail: `${last.detail ?? 'start failed'} (after ${Math.max(1, record.starts)} attempts)`,
+        attempts: Math.max(1, record.starts),
+      };
+      record.last_error = {
+        code: last.code,
+        detail: last.detail,
+        attempts: last.attempts,
+      };
+    }
+    return last;
   }
 
   /**
@@ -539,7 +857,10 @@ export class WebRtcTransportPool {
     let perPeerIce = null;
     if (this.iceServersForPeer !== null) {
       try {
-        const candidate = this.iceServersForPeer(record.peer);
+        // A TURN credential is short-lived, so the resolver is allowed to be async and to fetch
+        // from the relay on every new pair build. A stale credential in a cached transport is a
+        // reconnect that cannot allocate; this is the one place a fresh one is cheap.
+        const candidate = await this.iceServersForPeer(record.peer);
         if (Array.isArray(candidate)) perPeerIce = candidate;
       } catch (error) {
         record.ok = false;
@@ -556,9 +877,36 @@ export class WebRtcTransportPool {
         };
       }
     }
+    const plan = this.#activePlanFor(record.peer);
+    record.plan = plan.id;
+    const baseIce =
+      perPeerIce ?? (Array.isArray(this.transportOptions.iceServers) ? this.transportOptions.iceServers : []);
+    if (hasTurnServer(baseIce)) this.turnAvailable = true;
+    let planIce = perPeerIce;
+    if (plan.ice === 'relay') {
+      // A forced-relay transport with no TURN server cannot allocate; refusing by name lets the
+      // caller switch back instead of waiting out a connect timeout.
+      planIce = filterIceServersForPlan(baseIce, 'relay');
+      if (planIce.length === 0) {
+        record.ok = false;
+        record.last_error = {
+          code: SEND_POLICY_CODE.PLAN_UNAVAILABLE,
+          detail: `plan ${plan.id} needs TURN servers and this peer resolved none`,
+        };
+        this.stats.start_failures += 1;
+        return {
+          ok: false,
+          code: record.last_error.code,
+          detail: record.last_error.detail,
+          peer: record.peer,
+          plan: plan.id,
+        };
+      }
+    }
     const options = {
       ...this.transportOptions,
-      ...(perPeerIce === null ? {} : { iceServers: perPeerIce }),
+      ...(plan.transport ?? {}),
+      ...(planIce === null ? {} : { iceServers: planIce }),
       role: record.role,
       room: record.room,
       peerId: this.machineId,
@@ -641,7 +989,7 @@ export class WebRtcTransportPool {
     record.ok = true;
     record.last_started_at = new Date().toISOString();
     record.last_error = null;
-    return { ok: true, transport, peer: record.peer, role: record.role, room: record.room };
+    return { ok: true, transport, peer: record.peer, role: record.role, room: record.room, plan: plan.id };
   }
 }
 

@@ -22,14 +22,14 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 
 import { documentContract, packageFilesExpansion, requiredShippedEntries } from '../scripts/preflight.mjs';
-import { apply as applyArchivePlugin, ARCHIVE_ROUTE_PATHS, registerArchiveRoutes, TOOL_NAMES } from '../src/plugin/backup-plugin.mjs';
+import { apply as applyArchivePlugin, ARCHIVE_ROUTE_PATHS, normalizePluginConfig, registerArchiveRoutes, resolveImportPath, TOOL_NAMES } from '../src/plugin/backup-plugin.mjs';
 import { event, header, makeHome, put, tempDir } from './helpers/backup-fixture.mjs';
 import { plaintextSession, writeStoredZip } from './helpers/official-session-zip.mjs';
 
@@ -278,6 +278,20 @@ describe('the two backup rows: the bundle patch', () => {
     assert.equal(row.config.includeProfile, 'false');
     assert.equal(row.config.keepBackups, '0');
     assert.ok('maxFileBytes' in row.config, 'the row documents the per-entry size cap');
+    assert.equal(row.config.maxTotalBytes, '2147483648', 'the row documents the non-Zip64 total ceiling');
+    assert.equal(row.config.maxImportBytes, '268435456', 'the row documents the import ceiling');
+  });
+});
+
+describe('the archive row: size ceilings', () => {
+  it('clamps maxTotalBytes and maxImportBytes instead of accepting zero or overflow', () => {
+    const low = normalizePluginConfig({ dshHome: 'C:\\tmp\\home', maxTotalBytes: 1, maxImportBytes: 1 });
+    assert.equal(low.max_total_bytes, 1024 * 1024, 'a total below 1 MiB is raised to 1 MiB');
+    assert.equal(low.max_import_bytes, 1024, 'an import ceiling below 1 KiB is raised to 1 KiB');
+    const high = normalizePluginConfig({ dshHome: 'C:\\tmp\\home', maxTotalBytes: 0x1_0000_0000, maxImportBytes: 0x1_0000_0000 });
+    assert.equal(high.max_total_bytes, 0xffffffff, 'the total ceiling stays within a 32-bit field');
+    assert.equal(high.max_import_bytes, 0xffffffff, 'the import ceiling stays within a 32-bit field');
+    assert.equal(high.max_total_bytes, 0xffffffff, 'the engine receives the clamped value');
   });
 });
 
@@ -344,6 +358,7 @@ describe('the archive tool surface: definitions', () => {
         assert.ok(key in byName.get('backup_create').parameters, `backup_create is missing ${key}`);
       }
       assert.ok('archive' in byName.get('backup_verify').parameters);
+      assert.ok('offset' in byName.get('backup_list').parameters, 'backup_list must page with offset');
       assert.ok('mode' in byName.get('backup_restore').parameters);
       assert.ok('zip' in byName.get('backup_import_session_zip').parameters);
       assert.equal(Object.keys(byName.get('backup_status').parameters).length, 0, 'backup_status must stay read-only with no parameters');
@@ -514,6 +529,30 @@ describe('v3.5.6/A1: the archive panel routes', () => {
       assert.equal(empty.body.reason_code, 'BACKUP_ARCHIVE_MISSING');
     } finally {
       fx.cleanup();
+    }
+  });
+
+  it('refuses an archive symlink that resolves outside the allowed roots', (t) => {
+    const allowed = tempDir('w2m-import-root-');
+    const outside = tempDir('w2m-import-outside-');
+    try {
+      const inside = join(allowed.dir, 'inside.zip');
+      put(inside, 'not a real archive, but a real file');
+      assert.equal(resolveImportPath(inside, [allowed.dir]).ok, true);
+      const link = join(allowed.dir, 'escape.zip');
+      try {
+        symlinkSync(outside.dir, link, process.platform === 'win32' ? 'junction' : 'dir');
+      } catch (error) {
+        t.skip(`directory link unavailable: ${error?.code ?? error?.message}`);
+        return;
+      }
+      const refused = resolveImportPath(link, [allowed.dir]);
+      assert.equal(refused.ok, false);
+      assert.equal(refused.reason_code, 'BACKUP_IMPORT_PATH_REFUSED');
+      assert.match(refused.detail, /outside the allowed roots/u);
+    } finally {
+      allowed.cleanup();
+      outside.cleanup();
     }
   });
 

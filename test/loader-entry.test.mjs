@@ -135,6 +135,8 @@ const EXPECTED_TOOLS = [
   'w2m_reduce',
   'w2m_report',
   'w2m_run',
+  'w2m_show_me',
+  'w2m_skills',
   'w2m_stats',
   'w2m_status',
   'w2m_update',

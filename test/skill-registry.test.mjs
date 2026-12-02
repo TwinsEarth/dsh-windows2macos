@@ -32,25 +32,39 @@ function tempRoot() {
 function writeSkill(root, name, extra = '') {
   const dir = path.join(root, name);
   mkdirSync(dir, { recursive: true });
-  writeFileSync(path.join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: A test skill for the registry.\n${extra}---\n\n# ${name}\n\n${'body '.repeat(60)}\n`, 'utf8');
+  writeFileSync(
+    path.join(dir, 'SKILL.md'),
+    `---\nname: ${name}\ndescription: A test skill for the registry.\n${extra}---\n\n# ${name}\n\n${'body '.repeat(60)}\n`,
+    'utf8',
+  );
 }
 
 describe('skill registry', () => {
   it('discovers every immediate skill directory and reports no problems', () => {
     const registry = loadSkillRegistry(DEFAULT_SKILL_ROOT);
     assert.equal(registry.problems.length, 0, registry.problems.join('\n'));
-    assert.ok(registry.skills.length >= 7);
-    assert.deepEqual(registry.skills.map((skill) => skill.name), [
-      'fleet-control',
-      'fleet-retro',
-      'memory-sync',
-      'resource-schedule',
-      'session-ref',
-      'show-me',
-      'visual-pr',
-    ]);
+    assert.ok(registry.skills.length >= 13);
+    assert.deepEqual(
+      registry.skills.map((skill) => skill.name),
+      [
+        'fleet-control',
+        'fleet-retro',
+        'memory-sync',
+        'resource-schedule',
+        'session-ref',
+        'show-me',
+        'team-dispatch',
+        'team-reconcile',
+        'team-retro',
+        'team-review',
+        'team-status',
+        'teams',
+        'visual-pr',
+      ],
+    );
     const showMe = registry.skills.find((skill) => skill.name === 'show-me');
-    assert.equal(showMe.model_invocable, true);
+    assert.equal(showMe.model_invocable, false);
+    assert.equal(showMe.user_invocable, true);
     assert.match(showMe.body_sha256, /^[a-f0-9]{64}$/);
     const visualPr = registry.skills.find((skill) => skill.name === 'visual-pr');
     assert.equal(visualPr.model_invocable, false);
@@ -70,7 +84,11 @@ describe('skill registry', () => {
     const root = tempRoot();
     writeSkill(root, 'alpha');
     const dir = path.join(root, 'alpha');
-    writeFileSync(path.join(dir, 'SKILL.md'), `---\nname: beta\ndescription: mismatch\n---\n\n${'body '.repeat(60)}\n`, 'utf8');
+    writeFileSync(
+      path.join(dir, 'SKILL.md'),
+      `---\nname: beta\ndescription: mismatch\n---\n\n${'body '.repeat(60)}\n`,
+      'utf8',
+    );
     const loaded = loadSkill(root, 'alpha');
     assert.equal(loaded.ok, false);
     assert.match(loaded.problem, /does not match its directory/);
@@ -90,7 +108,9 @@ describe('skill registry', () => {
   });
 
   it('parses folded description continuations without losing the body', () => {
-    const parsed = parseSkillFrontmatter('---\nname: alpha\ndescription: line one\n  line two\n---\n\nBODY\n');
+    const parsed = parseSkillFrontmatter(
+      '---\nname: alpha\ndescription: line one\n  line two\n---\n\nBODY\n',
+    );
     assert.equal(parsed.ok, true);
     assert.equal(parsed.data.description, 'line one line two');
     assert.equal(parsed.body.trim(), 'BODY');

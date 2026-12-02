@@ -46,13 +46,13 @@ export function registerJointTools(ctx, { defineTool, stateDir, machineName, out
     name: 'w2m_joint_plan',
     description:
       'Joint-dev plan store (metadata only). action=create builds a canonical plan from steps_json ' +
-      'or the 3.9.0 task_tree_json (nodes may carry tier/importance/merge_policy/budget_hint), action=list ' +
+      'or the 3.8.3 task_tree_json (nodes may carry tier/importance/merge_policy/budget_hint), action=list ' +
       'lists saved plans, action=get reads one, action=schema returns the public JSON Schema for plans, ' +
       'proposals and score ballots. Nothing is approved or dispatched by this tool.',
     parameters: {
       action: { type: 'string', enum: ['create', 'list', 'get', 'schema'], description: 'create | list | get | schema (default list)' },
       steps_json: { type: 'string', description: 'action=create: JSON array of steps; omitted when task_tree_json supplies the leaves' },
-      task_tree_json: { type: 'string', description: 'action=create: optional 3.9.0 task tree JSON; nodes may carry tier/importance/merge_policy/budget_hint and leaves contain steps' },
+      task_tree_json: { type: 'string', description: 'action=create: optional 3.8.3 task tree JSON; nodes may carry tier/importance/merge_policy/budget_hint and leaves contain steps' },
       importance: { type: 'string', description: 'action=create: optional plan-level importance (normal|critical)' },
       budget_hint_json: { type: 'string', description: 'action=create: optional JSON object budget hint (metadata only)' },
       base_commit: { type: 'string', description: 'action=create: base commit the plan is anchored to' },

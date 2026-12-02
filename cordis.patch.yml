@@ -296,6 +296,11 @@
         keepBackups: 0
         # Per-entry size cap (64 MiB): a larger project file is reported as skipped, never truncated.
         maxFileBytes: 67108864
+        # Uncompressed archive ceiling (2 GiB). The container is not Zip64; a larger selection is refused before
+        # a corrupt 32-bit offset could be written. Raise only up to just under 4 GiB.
+        maxTotalBytes: 2147483648
+        # Import ZIP ceiling (256 MiB), checked before the file is read; the panel applies the same cap to uploads.
+        maxImportBytes: 268435456
 
     # P2P 优先传输层 · WebRTC (dsh-p2p-webrtc): an opt-in second transport stack. It is **not** a
     # replacement for the UDP punch or the relay: `deliver.mjs` still owns dispatch, and the row
@@ -349,8 +354,9 @@
         peerTimeoutMs: 20000
         statsPollMs: 2000
         maxFragmentBytes: 16384
-        # autoStart is still opt-in even when the row is enabled; mount-time has no process side effects.
-        autoStart: false
+        # autoStart is still opt-in when the row is enabled; mount-time has no process side effects.
+        # 3.8.9 keeps the value out of the shipped row so `w2m p2p setup` can set it in
+        # $DSH_HOME/w2m/webrtc-pool.json without a stale profile default overriding it.
 
     # Production profile example (copy into the fleet profile patch, not into the package default):
     # - id: dsh-p2p-webrtc

@@ -100,11 +100,15 @@ describe('webrtc-v1 pool', () => {
 
     const status = poolA.diagnostics();
     assert.equal(status.ok, true);
+    assert.equal(status.ready, true);
+    assert.equal(status.state, 'ready');
     assert.equal(status.peer_count, 1);
     assert.equal(status.peers[0].peer, 'machine-b');
     assert.equal(status.peers[0].role, 'host');
     assert.equal(status.peers[0].ok, true);
     assert.equal(status.peers[0].path, 'direct');
+    assert.equal(typeof status.peers[0].connect_ms, 'number');
+    assert.equal(typeof status.peers[0].join_ms, 'number');
 
     await poolA.stop();
     await poolB.stop();
@@ -158,6 +162,98 @@ describe('webrtc-v1 pool', () => {
     const second = await pool.ensure('machine-b');
     assert.equal(second.ok, true, JSON.stringify(second));
     assert.equal(pool.diagnostics().peers[0].ok, true);
+    await pool.stop();
+  });
+
+  it('retries a transient signaling start failure instead of failing the pair immediately', async () => {
+    const key = makePeerKeys().b.publicKeyBase64;
+    let attempts = 0;
+    const pool = new WebRtcTransportPool({
+      machineId: 'machine-a',
+      signalUrl: 'ws://127.0.0.1:9/signal',
+      resolvePeerKey: async () => ({ key, error: null, source: 'test' }),
+      startAttempts: 3,
+      retryBackoffMs: 1,
+      transportFactory: () => {
+        attempts += 1;
+        const succeed = attempts >= 3;
+        return {
+          ok: true,
+          transport: {
+            name: 'webrtc-v1',
+            async start() {
+              return succeed
+                ? { ok: true }
+                : { ok: false, code: 'WEBRTC_SIGNAL_SEND_FAILED', detail: 'WebSocket error before join' };
+            },
+            async stop() {
+              return { ok: true };
+            },
+            async send() {
+              return { ok: true };
+            },
+            onMessage() {
+              return () => {};
+            },
+            paths() {
+              return [];
+            },
+            diagnostics() {
+              return { state: succeed ? 'ready' : 'failed', path: { verdict: succeed ? 'direct' : null } };
+            },
+          },
+        };
+      },
+    });
+    const ready = await pool.ensure('machine-b');
+    assert.equal(ready.ok, true, JSON.stringify(ready));
+    assert.equal(attempts, 3);
+    assert.equal(pool.diagnostics().ready, true);
+    assert.equal(pool.diagnostics().peers[0].starts, 3);
+    await pool.stop();
+  });
+
+  it('reports a pool with no ready peers as not ready', async () => {
+    const key = makePeerKeys().b.publicKeyBase64;
+    const pool = new WebRtcTransportPool({
+      machineId: 'machine-a',
+      signalUrl: 'ws://127.0.0.1:9/signal',
+      resolvePeerKey: async () => ({ key, error: null, source: 'test' }),
+      startAttempts: 1,
+      transportFactory: () => ({
+        ok: true,
+        transport: {
+          name: 'webrtc-v1',
+          async start() {
+            return { ok: false, code: 'WEBRTC_SIGNAL_SEND_FAILED', detail: 'refused' };
+          },
+          async stop() {
+            return { ok: true };
+          },
+          async send() {
+            return { ok: true };
+          },
+          onMessage() {
+            return () => {};
+          },
+          paths() {
+            return [];
+          },
+          diagnostics() {
+            return { state: 'failed' };
+          },
+        },
+      }),
+    });
+    const failed = await pool.ensure('machine-b');
+    assert.equal(failed.ok, false);
+    const status = pool.diagnostics();
+    assert.equal(status.ok, true);
+    assert.equal(status.ready, false);
+    assert.equal(status.state, 'degraded');
+    assert.equal(status.ready_peers, 0);
+    assert.equal(status.failed_peers, 1);
+    assert.match(status.peers[0].last_error.detail, /attempts/);
     await pool.stop();
   });
 

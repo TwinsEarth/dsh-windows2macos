@@ -10,8 +10,10 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { buildShowMeHtml, normalizeShowMeConfig, selectShowMe, SHOW_ME_TYPES } from '../show-me.mjs';
+import { resolveShowMeTrigger, SHOW_ME_TRIGGERS } from '../show-me/dispatcher.mjs';
 import { request, resolveToken, throwIfAborted, W2MError } from './shared.mjs';
 
 const MAX_RESULT_BYTES = 16 * 1024 * 1024;
@@ -22,19 +24,31 @@ function isObject(value) {
 
 function parseResultJson(text) {
   if (typeof text !== 'string' || text.trim() === '') {
-    throw new W2MError('SHOW_ME_INPUT_INVALID', 'SHOW_ME_INPUT_INVALID: result_json must be a non-empty JSON object');
+    throw new W2MError(
+      'SHOW_ME_INPUT_INVALID',
+      'SHOW_ME_INPUT_INVALID: result_json must be a non-empty JSON object',
+    );
   }
   let value;
   try {
     value = JSON.parse(text);
   } catch (error) {
-    throw new W2MError('SHOW_ME_INPUT_INVALID', `SHOW_ME_INPUT_INVALID: result_json is not JSON (${error.message})`);
+    throw new W2MError(
+      'SHOW_ME_INPUT_INVALID',
+      `SHOW_ME_INPUT_INVALID: result_json is not JSON (${error.message})`,
+    );
   }
   if (!isObject(value)) {
-    throw new W2MError('SHOW_ME_INPUT_INVALID', 'SHOW_ME_INPUT_INVALID: result_json must be a JSON object, not an array or scalar');
+    throw new W2MError(
+      'SHOW_ME_INPUT_INVALID',
+      'SHOW_ME_INPUT_INVALID: result_json must be a JSON object, not an array or scalar',
+    );
   }
   if (Buffer.byteLength(text, 'utf8') > MAX_RESULT_BYTES) {
-    throw new W2MError('SHOW_ME_INPUT_TOO_LARGE', `SHOW_ME_INPUT_TOO_LARGE: result_json exceeds ${MAX_RESULT_BYTES} bytes`);
+    throw new W2MError(
+      'SHOW_ME_INPUT_TOO_LARGE',
+      `SHOW_ME_INPUT_TOO_LARGE: result_json exceeds ${MAX_RESULT_BYTES} bytes`,
+    );
   }
   return value;
 }
@@ -52,7 +66,8 @@ function artifactDirFor(cfg, showMe) {
   if (typeof showMe.artifactDir === 'string' && showMe.artifactDir !== '') {
     return path.resolve(showMe.artifactDir);
   }
-  const base = typeof cfg.stateDir === 'string' && cfg.stateDir !== '' ? cfg.stateDir : path.join(os.tmpdir(), 'w2m');
+  const base =
+    typeof cfg.stateDir === 'string' && cfg.stateDir !== '' ? cfg.stateDir : path.join(os.tmpdir(), 'w2m');
   return path.join(base, 'show-me');
 }
 
@@ -88,7 +103,10 @@ async function taskResult(cfg, taskId, signal) {
       return { report: body };
     }
   }
-  throw new W2MError('SHOW_ME_INPUT_INVALID', 'SHOW_ME_INPUT_INVALID: the relay returned no object for the task report');
+  throw new W2MError(
+    'SHOW_ME_INPUT_INVALID',
+    'SHOW_ME_INPUT_INVALID: the relay returned no object for the task report',
+  );
 }
 
 /**
@@ -96,12 +114,7 @@ async function taskResult(cfg, taskId, signal) {
  * the UI card and the selector share one configuration.
  */
 export function registerShowMe(ctx, deps) {
-  const {
-    cfg,
-    defineTool,
-    output,
-    fleetJointService = null,
-  } = deps;
+  const { cfg, defineTool, output, fleetJointService = null } = deps;
   const showMe = normalizeShowMeConfig(cfg.showMe);
 
   ctx.tools.register(
@@ -109,13 +122,16 @@ export function registerShowMe(ctx, deps) {
       name: 'w2m_show_me',
       description:
         'Render a W2M result as the smallest useful visual view. Deterministic: the result shape selects ' +
-        'fleet status, score matrix, diff, tree, pseudocode, Mermaid sequence/flowchart, or a bounded HTML ' +
-        'infographic. Optionally writes a self-contained HTML artifact under the W2M state directory. ' +
+        'fleet status, score matrix, semantic diff, call/component/file tree, pseudocode, Mermaid, or a code block. ' +
+        'A fleet verdict (consistent/divergent/divergent-platform/partial/failed/unverifiable) takes priority over ' +
+        'the topic shape. The last-resort html_infographic view is selected only when concept density exceeds ' +
+        'Mermaid; a local self-contained HTML artifact may also accompany any selected view when enabled. ' +
         'Read-only with respect to the fleet; never calls a model and never returns credentials.',
       parameters: {
         result_json: {
           type: 'string',
-          description: 'A JSON string containing the result object from w2m_wait/w2m_report/w2m_joint_status. Use this when the result is already in hand; task_id/round_id are the other sources.',
+          description:
+            'A JSON string containing the result object from w2m_wait/w2m_report/w2m_joint_status. Use this when the result is already in hand; task_id/round_id are the other sources.',
         },
         task_id: {
           type: 'string',
@@ -137,6 +153,18 @@ export function registerShowMe(ctx, deps) {
           type: 'boolean',
           description: 'Override the showMe.html setting for this call. Default: the plugin setting.',
         },
+        trigger: {
+          type: 'string',
+          description:
+            `Why ShowMe is running. One of ${SHOW_ME_TRIGGERS.join(', ')}. Default: result_driven. ` +
+            'model_autonomous is rejected by design (disable-model-invocation). user_command renders locally and ' +
+            'returns a fleet SKILL_INTENT to broadcast; fleet_intent renders from the local snapshot.',
+        },
+        origin_machine_id: {
+          type: 'string',
+          description:
+            'The machine that originated a user_command trigger. Used only as the intent origin; never used for authorization.',
+        },
       },
       output,
       presentCall: (args) => ({
@@ -153,7 +181,32 @@ export function registerShowMe(ctx, deps) {
       async execute(args, exec) {
         throwIfAborted(exec?.signal);
         if (showMe.enabled !== true) {
-          throw new W2MError('SHOW_ME_DISABLED', 'SHOW_ME_DISABLED: showMe.enabled is false; enable it before rendering');
+          throw new W2MError(
+            'SHOW_ME_DISABLED',
+            'SHOW_ME_DISABLED: showMe.enabled is false; enable it before rendering',
+          );
+        }
+
+        const trigger =
+          typeof args?.trigger === 'string' && args.trigger.trim() !== ''
+            ? args.trigger.trim()
+            : 'result_driven';
+        const originMachine =
+          typeof args?.origin_machine_id === 'string' && args.origin_machine_id.trim() !== ''
+            ? args.origin_machine_id.trim()
+            : typeof cfg.machineId === 'string'
+              ? cfg.machineId
+              : '';
+        const resolvedTrigger = resolveShowMeTrigger({ trigger, originMachine });
+        if (!resolvedTrigger.ok) {
+          throw new W2MError(
+            resolvedTrigger.code,
+            `${resolvedTrigger.code}: ${
+              trigger === 'model_autonomous'
+                ? 'ShowMe has disable-model-invocation: true; the model cannot trigger it on its own'
+                : `unknown trigger ${JSON.stringify(trigger)}`
+            }`,
+          );
         }
 
         let source;
@@ -169,7 +222,10 @@ export function registerShowMe(ctx, deps) {
           sourceName = 'task_id';
         } else if (roundId !== '') {
           if (fleetJointService === null || typeof fleetJointService.status !== 'function') {
-            throw new W2MError('SHOW_ME_INPUT_REQUIRED', 'SHOW_ME_INPUT_REQUIRED: this machine has no fleet-joint service; pass result_json or task_id');
+            throw new W2MError(
+              'SHOW_ME_INPUT_REQUIRED',
+              'SHOW_ME_INPUT_REQUIRED: this machine has no fleet-joint service; pass result_json or task_id',
+            );
           }
           source = await fleetJointService.status({ roundId, includeFinal: true });
           sourceName = 'round_id';
@@ -181,12 +237,19 @@ export function registerShowMe(ctx, deps) {
         }
 
         if (!isObject(source)) {
-          throw new W2MError('SHOW_ME_INPUT_INVALID', 'SHOW_ME_INPUT_INVALID: the selected source is not an object');
+          throw new W2MError(
+            'SHOW_ME_INPUT_INVALID',
+            'SHOW_ME_INPUT_INVALID: the selected source is not an object',
+          );
         }
 
-        const forcedType = typeof args?.kind === 'string' && args.kind.trim() !== '' ? args.kind.trim() : undefined;
-        if (forcedType !== undefined && !SHOW_ME_TYPES.includes(forcedType)) {
-          throw new W2MError('SHOW_ME_INPUT_INVALID', `SHOW_ME_INPUT_INVALID: unknown kind ${JSON.stringify(forcedType)}`);
+        const forcedType =
+          typeof args?.kind === 'string' && args.kind.trim() !== '' ? args.kind.trim() : undefined;
+        if (forcedType !== undefined && forcedType !== 'html' && !SHOW_ME_TYPES.includes(forcedType)) {
+          throw new W2MError(
+            'SHOW_ME_INPUT_INVALID',
+            `SHOW_ME_INPUT_INVALID: unknown kind ${JSON.stringify(forcedType)}`,
+          );
         }
         const selection = selectShowMe(source, {
           enabled: true,
@@ -196,21 +259,36 @@ export function registerShowMe(ctx, deps) {
 
         const format = args?.format === 'markdown' || args?.format === 'html' ? args.format : 'auto';
         if (!selection.shouldRender) {
-          return JSON.stringify({
-            ok: false,
-            code: 'SHOW_ME_NO_VISUAL',
-            visual_type: selection.type,
-            visual_label: selection.label,
-            reason: selection.reason,
-            summary: selection.summary,
-            source: sourceName,
-            message: 'No recognised visual structure; keep the structured result instead of drawing a chart.',
-          }, null, 2);
+          return JSON.stringify(
+            {
+              ok: false,
+              code: 'SHOW_ME_NO_VISUAL',
+              visual_type: selection.type,
+              visual_label: selection.label,
+              reason: selection.reason,
+              summary: selection.summary,
+              verdict: selection.verdict ?? null,
+              rationale: selection.rationale ?? '',
+              trigger: resolvedTrigger.trigger,
+              source: sourceName,
+              message:
+                selection.verdict === 'failed' || selection.verdict === 'unverifiable'
+                  ? 'The fleet verdict is not renderable; read the error or anchor-mismatch pointer instead of a decorative view.'
+                  : 'No recognised visual structure; keep the structured result instead of drawing a chart.',
+            },
+            null,
+            2,
+          );
         }
 
-        const writeHtml = format === 'markdown'
-          ? false
-          : (format === 'html' ? true : (typeof args?.write_html === 'boolean' ? args.write_html : showMe.html));
+        const writeHtml =
+          format === 'markdown'
+            ? false
+            : format === 'html'
+              ? true
+              : typeof args?.write_html === 'boolean'
+                ? args.write_html
+                : showMe.html;
         let htmlPath = null;
         let htmlSha = null;
         let htmlBytes = null;
@@ -222,14 +300,19 @@ export function registerShowMe(ctx, deps) {
             htmlSkipped = 'SHOW_ME_HTML_BUDGET';
           } else {
             const basis = taskId || roundId || selection.title;
-            const digest = createHash('sha256').update(`${selection.type}\n${selection.markdown}`).digest('hex').slice(0, 8);
+            const digest = createHash('sha256')
+              .update(`${selection.type}\n${selection.markdown}`)
+              .digest('hex')
+              .slice(0, 8);
             const dir = artifactDirFor(cfg, showMe);
             const file = path.join(dir, `show-me-${safeId(basis)}-${digest}.html`);
             try {
               mkdirSync(dir, { recursive: true, mode: 0o700 });
               writeFileSync(file, built.html, { encoding: 'utf8', mode: 0o600 });
             } catch (error) {
-              throw new W2MError('SHOW_ME_WRITE_FAILED', `SHOW_ME_WRITE_FAILED: ${error.message}`, { hint: `check the showMe artifact directory ${dir}` });
+              throw new W2MError('SHOW_ME_WRITE_FAILED', `SHOW_ME_WRITE_FAILED: ${error.message}`, {
+                hint: `check the showMe artifact directory ${dir}`,
+              });
             }
             htmlPath = file;
             htmlSha = createHash('sha256').update(built.html).digest('hex');
@@ -237,19 +320,38 @@ export function registerShowMe(ctx, deps) {
           }
         }
 
-        return JSON.stringify({
-          ok: true,
-          visual_type: selection.type,
-          visual_label: selection.label,
-          reason: selection.reason,
-          title: selection.title,
-          summary: selection.summary,
-          markdown: selection.markdown,
-          render: selection.render,
-          source: sourceName,
-          ...(htmlPath === null ? {} : { html_path: htmlPath, html_sha256: htmlSha, html_bytes: htmlBytes }),
-          ...(htmlSkipped === null ? {} : { html_skipped: htmlSkipped, html_budget: showMe.maxHtmlBytes }),
-        }, null, 2);
+        return JSON.stringify(
+          {
+            ok: true,
+            visual_type: selection.type,
+            visual_label: selection.label,
+            reason: selection.reason,
+            title: selection.title,
+            summary: selection.summary,
+            markdown: selection.markdown,
+            render: selection.render,
+            verdict: selection.verdict ?? null,
+            secondary: selection.secondary ?? null,
+            secondary_label: selection.secondaryLabel ?? null,
+            rationale: selection.rationale ?? '',
+            trigger: resolvedTrigger.trigger,
+            ...(resolvedTrigger.intent === null ? {} : { intent: resolvedTrigger.intent }),
+            source: sourceName,
+            ...(htmlPath === null
+              ? {}
+              : {
+                  html_path: htmlPath,
+                  html_url: pathToFileURL(htmlPath).href,
+                  html_sha256: htmlSha,
+                  html_bytes: htmlBytes,
+                  html_scope: 'local',
+                  html_cross_machine: 'data_plane_not_ready',
+                }),
+            ...(htmlSkipped === null ? {} : { html_skipped: htmlSkipped, html_budget: showMe.maxHtmlBytes }),
+          },
+          null,
+          2,
+        );
       },
     }),
   );

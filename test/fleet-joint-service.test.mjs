@@ -691,4 +691,96 @@ describe('PlanB 服务层：P2P 收案/评分/汇总/最终计划', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('closeout 与进入 verifying 都向参与者下发 round 快照，参与者不会永远停在 tallied/running', async () => {
+    const nowRef = { value: 1_000 };
+    const delivered = [];
+    const bus = {
+      state: () => ({ ready: true, has_on_message: true, reason: null }),
+      attach: () => ({ ok: true }),
+      broadcast: async ({ peers, frame }) => {
+        delivered.push({ peers, frame });
+        return { ok: true, sent: peers, failed: [] };
+      },
+    };
+    const { dir, service } = makeService({ nowRef, bus, approvalGateFn: () => ({ ok: true }) });
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+    const pushedStatuses = () =>
+      delivered
+        .filter((entry) => entry.frame.type === FRAME_TYPE.ROUND_STATE)
+        .map((entry) => entry.frame.body.round.status);
+    try {
+      const opened = await service.open({
+        mode: 'planA',
+        task: { title: '闭环状态可见', brief: '参与者必须看到 closed' },
+        participants: MACHINES,
+      });
+      assert.equal(opened.ok, true, JSON.stringify(opened));
+      const analyzed = await service.analyze({
+        roundId: opened.round.round_id,
+        analysis: { summary: '双机执行' },
+        steps: [
+          { step_id: 's1', machine_id: 'm1', command_argv: ['node', '--version'] },
+          { step_id: 's2', machine_id: 'm2', command_argv: ['node', '--version'] },
+        ],
+      });
+      assert.equal(analyzed.ok, true, JSON.stringify(analyzed));
+      const running = service.markDispatched({
+        roundId: opened.round.round_id,
+        planSha256: analyzed.plan_sha256,
+        dispatchEvidence: { task_ids: ['t_closed'] },
+      });
+      assert.equal(running.ok, true, JSON.stringify(running));
+      await settle();
+      assert.deepEqual(pushedStatuses(), ['running'], 'markDispatched pushes the running snapshot');
+
+      const bound = service.recordExecution({
+        roundId: opened.round.round_id,
+        taskId: 't_closed',
+        command_argv: ['node', '--version'],
+        mode: 'replicate',
+        leases: [
+          { machine_id: 'm1', state: 'done' },
+          { machine_id: 'm2', state: 'done' },
+        ],
+      });
+      assert.equal(bound.ok, true, JSON.stringify(bound));
+      nowRef.value = 2_000;
+      const results = service.recordExecutionResults({
+        roundId: opened.round.round_id,
+        taskId: 't_closed',
+        results: [
+          { machine_id: 'm1', status: 'ok', exit_code: 0, stdout_sha256: 'a'.repeat(64), stdout_bytes: 10 },
+          { machine_id: 'm2', status: 'ok', exit_code: 0, stdout_sha256: 'b'.repeat(64), stdout_bytes: 10 },
+        ],
+        state: 'divergent',
+      });
+      assert.equal(results.ok, true, JSON.stringify(results));
+      assert.equal(results.round.status, 'verifying');
+      await settle();
+      assert.deepEqual(pushedStatuses(), ['running', 'verifying'], 'entering verifying pushes once');
+
+      nowRef.value = 3_000;
+      const closed = service.closeout({
+        roundId: opened.round.round_id,
+        checks: { tests: true, real_machine: true, package: true, gate: true, deploy: true },
+        retrospective: 'node --version 在两台机器上都返回 0',
+      });
+      assert.equal(closed.ok, true, JSON.stringify(closed));
+      assert.equal(closed.round.status, ROUND_STATUS.CLOSED);
+      await settle();
+      assert.deepEqual(pushedStatuses(), ['running', 'verifying', 'closed'], 'closeout pushes the closed snapshot');
+      const closedFrame = delivered
+        .filter((entry) => entry.frame.type === FRAME_TYPE.ROUND_STATE)
+        .at(-1);
+      assert.equal(closedFrame.frame.body.round.closeout.checks.tests, true);
+      assert.deepEqual(
+        [...closedFrame.peers].sort(),
+        MACHINES.map((machine) => machine.machine_id).filter((id) => id !== 'm1').sort(),
+        'the snapshot goes to every other participant',
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -124,6 +124,16 @@ describe('operator CLI dispatch', () => {
     assert.equal(refused.status, 1);
     assert.equal(refused.body?.code, 'HUMAN_CONFIRMATION_REQUIRED');
 
+    const agentApproved = await run('approve', '--state', state, '--plan', planSha, '--approver', 'agent:planner', '--authority', '80', '--agent');
+    assert.equal(agentApproved.status, 0, agentApproved.stderr || agentApproved.stdout);
+    assert.equal(agentApproved.body?.approval?.agent_confirmation?.method, 'agent');
+    assert.equal(agentApproved.body?.approval?.human_confirmation, undefined);
+    const agentStatus = await run('status', '--state', state, '--plan', planSha, '--agent');
+    assert.equal(agentStatus.status, 0, agentStatus.stderr || agentStatus.stdout);
+    assert.equal(agentStatus.body?.agent_confirmed, true);
+    assert.equal(agentStatus.body?.human_confirmed, false);
+    assert.equal(agentStatus.body?.dispatch_allowed, true);
+
     const approved = approveInFixture(planSha);
     assert.equal(approved.ok, true, approved.code ?? 'approval fixture failed');
     assert.equal(approved.signed, true);

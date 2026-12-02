@@ -268,7 +268,7 @@ export function resolveCollabPolicy(input = {}) {
 /**
  * Agent 协商入口：在专业模式下，只有关键任务才可能多机；普通任务/预算耗尽/带宽差降级单机。
  *
- * v3.8.4 冷启动规则：新编队或新任务类型没有历史 divergent 率时，不假装“规则判断单机”是
+ * v3.8.3 冷启动规则：新编队或新任务类型没有历史 divergent 率时，不假装“规则判断单机”是
  * 数据结论。`history_samples < 5` 一律标记 `routing_basis.kind='cold_start'`，并落在
  * “core（critical）强制多机，其余单机”的静态规则上；有历史后才按 divergent 率阈值判断。
  * 调用方必须把这个 basis 写进 round/审计，否则复盘时无法区分两种单机。

@@ -63,5 +63,25 @@ SOFTWARE.
   call `gh`, does not push a branch, and does not write a remote. It presents an existing change set
   and stops at a risk table. This is a deliberate safety boundary, not an upstream capability claim.
 
+## HumanLayer skills — Teams skill layer
+
+- Project: **HumanLayer `skills`**
+- Repository: <https://github.com/humanlayer/skills>
+- Upstream skills: `plugins/show-me/skills/show-me/SKILL.md` (structure and `disable-model-invocation` convention), `plugins/build-iterated-agentic-loop/**` (local append-only iteration memory)
+- Upstream license: **MIT** (same text as above)
+- Copyright: **Copyright (c) 2026 HumanLayer**
+- Accessed: 2026-11-29 (`main`)
+- W2M adaptation: `skills/teams/SKILL.md`, `skills/team-dispatch/SKILL.md`,
+  `skills/team-review/SKILL.md`, `skills/team-reconcile/SKILL.md`, `skills/team-retro/SKILL.md`,
+  `skills/team-status/SKILL.md`, `src/plugin/teams/registry.json`, `src/plugin/teams/skill-registry.mjs`
+- What was used: the `plugins/<name>/skills/<name>/SKILL.md` layout, YAML frontmatter with
+  `disable-model-invocation`, the "skill is a job description, not code" split, the smallest-view
+  principle applied to coordination cost, and a local append-only memory file for iteration history.
+- What was changed: Teams skills add `event_driven` invocation and a `fleet_aware` flag, which the
+  upstream has no equivalent of. Triggers are W2M tool events (`w2m_reduce.divergent`,
+  `task.reassigned`) rather than slash commands. The registry is validated by W2M's own loader and
+  cross-checked against each on-disk `SKILL.md`; the skills only describe coordination protocol and
+  never execute `w2m_run` themselves.
+
 This notice is also available from the installed package at
 `node_modules/@twinsearth/w2m-dsh-plugin/THIRD_PARTY_NOTICES.md`.

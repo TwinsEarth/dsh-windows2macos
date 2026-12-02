@@ -22,7 +22,17 @@ export function describePatchArtifact(input) {
   const bytes = Buffer.byteLength(patch, 'utf8');
   const empty = patch.trim() === '';
   if (empty && input.allowEmpty !== true) {
-    return { ok: true, empty: true, outcome: 'no_change', format: PATCH_FORMAT, baseCommit: input.baseCommit, bytes: 0, sha256: null };
+    return {
+      ok: true,
+      empty: true,
+      outcome: 'no_change',
+      format: PATCH_FORMAT,
+      baseCommit: input.baseCommit,
+      bytes: 0,
+      sha256: null,
+      filesChanged: [],
+      tests: input.tests ?? null,
+    };
   }
   const sha256 = createHash('sha256').update(patch, 'utf8').digest('hex');
   return {

@@ -30,6 +30,7 @@ import {
 } from '../webrtc-pool-registry.mjs';
 
 export const POOL_RUNTIME_CODE = {
+  CONFIG_MISSING: 'WEBRTC_POOL_CONFIG_MISSING',
   BAD_CONFIG: 'WEBRTC_POOL_BAD_CONFIG',
   OWNER_CONFLICT: WEBRTC_POOL_REGISTRY_CODE.OWNER_CONFLICT,
   NOT_OWNER: 'WEBRTC_POOL_NOT_OWNER',
@@ -100,6 +101,8 @@ export function normalizePoolRuntimeConfig(input = {}, deps = {}) {
     rabbit_url: asString(pick(source, 'rabbitUrl', 'rabbit_url')),
     signal_url: asString(pick(source, 'signalUrl', 'signal_url')),
     signal_token: asString(pick(source, 'signalToken', 'signal_token')),
+    config_file: asString(pick(source, 'configFile', 'config_file')),
+    config_source: asString(pick(source, 'configSource', 'config_source')),
     device_key: pick(source, 'deviceKey', 'device_key') ?? null,
     device_key_file: asString(pick(source, 'deviceKeyFile', 'device_key_file')),
     device_key_dir: asString(pick(source, 'deviceKeyDir', 'device_key_dir')),
@@ -118,6 +121,7 @@ export function normalizePoolRuntimeConfig(input = {}, deps = {}) {
       return normalized.ok === true ? normalized.servers : [];
     })(),
     turn_policy: pick(source, 'turnPolicy', 'turn_policy') === 'primary' ? 'primary' : 'balanced',
+    turn_credentials_url: asString(pick(source, 'turnCredentialsUrl', 'turn_credentials_url')),
     prefer_p2p: pick(source, 'preferP2p', 'prefer_p2p') !== false,
     allow_relay: pick(source, 'allowRelay', 'allow_relay') !== false,
     max_rtt_ms: asNumber(pick(source, 'maxRttMs', 'max_rtt_ms'), 0),
@@ -172,17 +176,38 @@ function poolOptions(config, machineId, deviceKey, resolvePeerKey) {
     ...(config.provider_cwd === '' ? {} : { providerCwd: config.provider_cwd }),
     ...(config.provider_env === null ? {} : { providerEnv: config.provider_env }),
     ...(config.ice_servers === null ? {} : { iceServers: config.ice_servers }),
-    ...(config.turn_servers === null
+    ...(config.turn_servers === null && config.turn_credentials_url === ''
       ? {}
       : {
-          iceServersForPeer: (peerId) =>
-            buildIceServersForPeer({
-              turnServers: config.turn_servers,
+          iceServersForPeer: async (peerId) => {
+            let turnServers = config.turn_servers ?? [];
+            if (config.turn_credentials_url !== '' && config.get_json !== null) {
+              try {
+                const answer = await config.get_json('/v1/turn-credentials');
+                const issued = answer?.json ?? answer;
+                if (issued?.ok === true
+                  && Array.isArray(issued.urls)
+                  && typeof issued.username === 'string'
+                  && typeof issued.credential === 'string') {
+                  // The relay mints a fresh credential for this pair build. Replacing (not
+                  // appending) the static rows is deliberate: a stale username is worse than none.
+                  turnServers = [{
+                    urls: issued.urls,
+                    username: issued.username,
+                    credential: issued.credential,
+                    weight: 1,
+                  }];
+                }
+              } catch { /* fall through to the statically configured rows */ }
+            }
+            return buildIceServersForPeer({
+              turnServers,
               iceServers: config.ice_servers ?? [],
               localId: machineId,
               peerId,
               policy: config.turn_policy,
-            }),
+            });
+          },
         }),
     preferP2p: config.prefer_p2p,
     allowRelay: config.allow_relay,
@@ -296,10 +321,14 @@ export class WebRtcPoolRuntime {
 
   async #build() {
     if (this.config.signal_url === '') {
+      const configured = this.config.config_source !== '' && this.config.config_source !== 'none';
       return {
         ok: false,
-        code: POOL_RUNTIME_CODE.BAD_CONFIG,
-        detail: 'signalUrl is required',
+        code: configured ? POOL_RUNTIME_CODE.BAD_CONFIG : POOL_RUNTIME_CODE.CONFIG_MISSING,
+        detail: configured
+          ? `signalUrl is required (source=${this.config.config_source}${this.config.config_file === '' ? '' : `, file=${this.config.config_file}`})`
+          : 'no WebRTC pool config was found: set dsh-p2p-webrtc.config, create ' +
+            '~/.dsh/w2m/webrtc-pool.json, or set W2M_WEBRTC_SIGNAL_URL; run `w2m p2p setup` to create it',
       };
     }
 
@@ -419,11 +448,20 @@ export class WebRtcPoolRuntime {
     }
     return {
       ok: true,
+      // Compatibility: `ready` has always meant "a pool object is mounted". The health of that
+      // pool is `usable` (every tracked peer is ready); 3.8.5's fleet status used `ready` for both
+      // and therefore said ready while all three peers were failed. The plugin's public pool status
+      // reads `usable`, while the repair route still uses `mounted` to avoid rebuilding needlessly.
       ready: pool !== null,
+      mounted: pool !== null,
+      usable: diagnostics?.ready === true,
+      state: diagnostics?.state ?? (pool === null ? 'empty' : 'unknown'),
       owner: current.owner ?? this.owner,
       machine_id: this.machineId === '' ? null : this.machineId,
       signal_url: this.config.signal_url === '' ? null : redactSignalingUrl(this.config.signal_url),
       signal_token_present: this.config.signal_token !== '',
+      config_source: this.config.config_source === '' ? null : this.config.config_source,
+      config_file: this.config.config_file === '' ? null : this.config.config_file,
       device_key_present: this.deviceKey !== null && this.deviceKey !== undefined,
       diagnostics,
     };

@@ -96,7 +96,7 @@ export function createIrohSidecarTransport({ command, args = [], env = {}, timeo
   // A start timeout is a failed start, not a warning: the child must be killed
   // and reaped here, otherwise the silent sidecar keeps the parent's stdio
   // handles open and `node --test --test-force-exit` waits forever after the
-  // assertions pass. The 3.9.0 full-suite run found exactly that leak.
+  // assertions pass. The 3.8.3 full-suite run found exactly that leak.
   const killChild = () => {
     const target = child;
     child = null;

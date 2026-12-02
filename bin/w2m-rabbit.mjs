@@ -103,6 +103,31 @@ Observability:
                          token-free like /healthz, so a scraper never needs a credential in
                          its own config file.
 
+P0 runtime closure:
+  --runtime-reap-ms <n>  Sweep expired merge claims, project locks and reviews every n ms.
+                         Default 60000. 0 disables the timer (the operator route still works).
+  --merge-worker-project <id>
+                         Enable the relay-resident merge worker for this project. Requires
+                         --merge-worker-repo and --merge-worker-patches.
+  --merge-worker-repo <dir>
+                         Repository mirror the worker may create worktrees from.
+  --merge-worker-patches <dir>
+                         Directory holding <sha256>.patch / .diff files.
+  --merge-worker-branch <b>
+                         Branch the worker promotes. Default main.
+  --merge-worker-test <cmd>
+                         Test command run in the integration worktree before promotion.
+  --merge-worker-holder <id>
+                         Claim holder name. Default relay-merge-worker-<pid>.
+  --merge-worker-ms <n>  Poll interval. Default 5000, minimum 250.
+  --merge-worker-max <n> Items per pass. Default 1, maximum 10.
+
+TURN credentials (optional, coturn REST API):
+  --turn-url <url>       Public turn:/turns: URL. Repeat for multiple TURN nodes.
+  --turn-secret <s>      coturn static-auth-secret / shared secret. Required with --turn-url.
+                         Never printed; only the boolean secret_configured appears in status.
+  --turn-ttl-seconds <n> Credential lifetime. Default 3600, clamped to 60..86400.
+
 Tuning:
   --heartbeat-ms <n>     Expected heartbeat interval. Default 10000.
   --grace-ms <n>         Extra grace before a silent lease is expired. Default 30000.
@@ -151,6 +176,22 @@ try {
       'cluster-secret': { type: 'string' },
       'cluster-node-id': { type: 'string' },
       'cluster-sync-ms': { type: 'string' },
+      // P0 runtime closure: the reaper runs on a timer by default, and the merge worker is
+      // opt-in because it needs a repository mirror and a patch directory on this host.
+      'runtime-reap-ms': { type: 'string' },
+      'merge-worker-project': { type: 'string' },
+      'merge-worker-repo': { type: 'string' },
+      'merge-worker-patches': { type: 'string' },
+      'merge-worker-branch': { type: 'string' },
+      'merge-worker-test': { type: 'string' },
+      'merge-worker-holder': { type: 'string' },
+      'merge-worker-ms': { type: 'string' },
+      'merge-worker-max': { type: 'string' },
+      // Short-lived TURN credentials (coturn REST API). Both flags are required together;
+      // the secret stays on the relay and never appears in a status line.
+      'turn-url': { type: 'string', multiple: true },
+      'turn-secret': { type: 'string' },
+      'turn-ttl-seconds': { type: 'string' },
       'no-persist': { type: 'boolean', default: false },
       json: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
@@ -329,6 +370,72 @@ if (clusterPeersRaw !== undefined || clusterSecretRaw !== undefined) {
   }
 }
 
+/* ---------- P0 runtime closure: reaper + relay-resident merge worker ---------- */
+
+const runtimeReapRaw = values['runtime-reap-ms'];
+let runtimeReapIntervalMs;
+if (runtimeReapRaw !== undefined) {
+  const parsed = Number(runtimeReapRaw);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    fail(`--runtime-reap-ms must be a non-negative number, got ${JSON.stringify(runtimeReapRaw)}`);
+  }
+  runtimeReapIntervalMs = Math.floor(parsed);
+}
+
+const mergeWorkerProject = values['merge-worker-project'];
+const mergeWorkerRepo = values['merge-worker-repo'];
+const mergeWorkerPatches = values['merge-worker-patches'];
+const mergeWorkerRequested = mergeWorkerProject !== undefined
+  || mergeWorkerRepo !== undefined
+  || mergeWorkerPatches !== undefined;
+let mergeWorker;
+if (mergeWorkerRequested) {
+  if (!mergeWorkerProject || !mergeWorkerRepo || !mergeWorkerPatches) {
+    fail('--merge-worker-project, --merge-worker-repo and --merge-worker-patches are all required to enable the merge worker');
+  }
+  const intervalRaw = values['merge-worker-ms'];
+  const interval = intervalRaw === undefined ? undefined : Number(intervalRaw);
+  if (interval !== undefined && (!Number.isFinite(interval) || interval < 250)) {
+    fail(`--merge-worker-ms must be a number >= 250, got ${JSON.stringify(intervalRaw)}`);
+  }
+  const maxRaw = values['merge-worker-max'];
+  const maxItems = maxRaw === undefined ? undefined : Number(maxRaw);
+  if (maxItems !== undefined && (!Number.isInteger(maxItems) || maxItems < 1 || maxItems > 10)) {
+    fail(`--merge-worker-max must be an integer in 1..10, got ${JSON.stringify(maxRaw)}`);
+  }
+  mergeWorker = {
+    enabled: true,
+    projectId: mergeWorkerProject,
+    repoDir: mergeWorkerRepo,
+    patchDir: mergeWorkerPatches,
+    branch: values['merge-worker-branch'] ?? 'main',
+    testCommand: values['merge-worker-test'] ?? '',
+    holder: values['merge-worker-holder'],
+    intervalMs: interval,
+    maxItems,
+  };
+}
+
+const turnUrlsFlag = values['turn-url'];
+const turnUrls = turnUrlsFlag !== undefined
+  ? turnUrlsFlag
+  : (typeof process.env.W2M_TURN_URLS === 'string' && process.env.W2M_TURN_URLS.trim() !== ''
+    ? process.env.W2M_TURN_URLS.split(',').map((url) => url.trim()).filter(Boolean)
+    : []);
+const turnSecret = values['turn-secret'] ?? process.env.W2M_TURN_SECRET;
+let turn;
+if (turnUrls.length > 0 || (turnSecret !== undefined && turnSecret !== '')) {
+  if (turnUrls.length === 0 || turnSecret === undefined || turnSecret === '') {
+    fail('--turn-url and --turn-secret are all required to enable short-lived TURN credentials');
+  }
+  const ttlRaw = values['turn-ttl-seconds'] ?? process.env.W2M_TURN_TTL_SECONDS;
+  const ttl = ttlRaw === undefined ? undefined : Number(ttlRaw);
+  if (ttl !== undefined && (!Number.isFinite(ttl) || ttl <= 0)) {
+    fail(`--turn-ttl-seconds must be a positive number, got ${JSON.stringify(ttlRaw)}`);
+  }
+  turn = { urls: turnUrls, secret: turnSecret, ttlSeconds: ttl };
+}
+
 const stateDir = resolveStateDir(values.state, 'rabbit');
 // Diagnostics go to stderr, data goes to stdout. `--json` promises one machine
 // readable line on stdout, so the pairing-code rotation notice must not land
@@ -378,6 +485,10 @@ if (isMainModule(import.meta.url)) {
       requireSignature,
       metrics: values.metrics === true,
       signatureSkewSeconds,
+      // P0 runtime closure: undefined keeps the server default (60 s); 0 disables the timer.
+      runtimeReapIntervalMs,
+      mergeWorker,
+      turn,
       // v3.0.0: undefined keeps the relay single-node; a normalized config enables the peer routes
       // and the 1-hour/random-boot sync scheduler.
       cluster,
@@ -544,3 +655,5 @@ if (isMainModule(import.meta.url)) {
   process.on('SIGINT', () => { void shutdown('SIGINT'); });
   process.on('SIGTERM', () => { void shutdown('SIGTERM'); });
 }
+
+

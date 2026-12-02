@@ -1,0 +1,154 @@
+{
+  "schema": "w2m.teams-b3.evidence.v1",
+  "version": "3.8.3",
+  "case": "TEAMS-B3-383",
+  "kind": "positive",
+  "requirement": "verify the Teams six-skill surface, session governance, and D8 broadcast boundaries on real machines for v3.8.3",
+  "machines": ["TOFUTURE", "IM2A", "HSD", "macmini"],
+  "executed_at": "2026-11-30T07:10:00+08:00",
+  "executor": "agent",
+  "task_id": "01M8MQYWA8Z1ERMKNVBH43P55N",
+  "result": {
+    "outcome": "partial",
+    "assertions": {
+      "six_skills_listed": true,
+      "all_routes_matched_by_action": true,
+      "status_online_expected_4": true,
+      "narrowed_dispatch_live_4_leases": true,
+      "known_issues_recorded": true
+    }
+  },
+  "generated_at": "2026-11-30T07:10:00+08:00",
+  "phase": "3.8.3-closure-b3",
+  "release_executed": false,
+  "session_governance": {
+    "rule": "不得侵占现有会话；每台队员机只保留一个联合舰队专属会话；不得创建多个；损坏需归档并二次确认后再新建",
+    "im2a": {
+      "dedicated_session_id": "session-c74c338c-f4aa-4051-9b0a-be5a7e14202e",
+      "title": "联合舰队",
+      "window_title": "联合舰队 — DeepSeek Harness",
+      "origin": "本次任务在 IM2A 新建，原自动标题「调用 w2m_joint_round 查询状态」，随后重命名",
+      "transcript": "C:\\Users\\Administrator\\.dsh\\sessions\\--D-DS--\\session-c74c338c-f4aa-4051-9b0a-be5a7e14202e\\session.v4.jsonl.zstd",
+      "created_at": "2026-11-30T04:23:08+08:00",
+      "last_write_at": "2026-11-30T06:43:18+08:00",
+      "bytes": 206486,
+      "sessions_visible": ["DS", "1+1", "联合舰队"],
+      "user_session_untouched": "session-014c9294-30b7-426d-b1c9-d81257c90c7f"
+    },
+    "user_session_1plus1": {
+      "session_id": "session-014c9294-30b7-426d-b1c9-d81257c90c7f",
+      "created_at": "2026-11-10T19:57:21+08:00",
+      "last_write_at": "2026-11-30T06:10:50+08:00",
+      "bytes": 364340,
+      "note": "06:10:50 为规则前一次性误投；此后零写入，未改名、未清理"
+    },
+    "hsd": {
+      "dedicated_session_id": "session-12ba6e67-b2b0-43d4-8f65-fde2a2aefa5e",
+      "title": "联合舰队"
+    },
+    "incident": {
+      "what": "规则生效前一次性把 sync_state 误投到 IM2A 用户会话 1+1",
+      "when": "before governance rule",
+      "after_rule": "零投递、零改名、零新增会话"
+    }
+  },
+  "b3a_team_skills": {
+    "session": "session-c74c338c-f4aa-4051-9b0a-be5a7e14202e",
+    "machine_id": "1d1c0cd2-0268-456d-8ef1-be7116713e8b",
+    "list": ["teams", "team-dispatch", "team-review", "team-reconcile", "team-retro", "team-status"],
+    "routes": [
+      { "action": "assemble", "skill": "teams", "matched_by": "action" },
+      { "action": "dispatch", "skill": "team-dispatch", "matched_by": "action" },
+      { "action": "sync", "skill": "team-status", "matched_by": "action" },
+      { "action": "review", "skill": "team-review", "matched_by": "action" },
+      { "action": "reconcile", "skill": "team-reconcile", "matched_by": "action" },
+      { "action": "retro", "skill": "team-retro", "matched_by": "action" }
+    ],
+    "team_status": {
+      "online": 4,
+      "total": 20,
+      "stale": 16,
+      "stale_after_ms": 90000,
+      "relay": { "configured": true, "url": "http://43.142.74.71:8787" },
+      "online_versions": {
+        "TOFUTURE 14ba0e60-14f5-4ab8-a2fe-d7cd4f51d833": "3.8.3",
+        "IM2A 1d1c0cd2-0268-456d-8ef1-be7116713e8b": "3.8.3",
+        "HSD f4ac44d1-ca9f-4ce9-b714-048842804740": "3.8.3",
+        "macmini b1b19d49-20f1-4cdc-986e-f5630a5cd6f2": "3.8.2"
+      }
+    },
+    "assertions": {
+      "six_skills_listed": true,
+      "all_routes_matched_by_action": true,
+      "status_online_expected_4": true
+    }
+  },
+  "b3b_broadcast": {
+    "attempt_member_tool": {
+      "machine": "IM2A",
+      "call": "w2m_run{mode:broadcast,command_argv:[node,--version],executor_machine_id:1d1c0cd2-...}",
+      "result": "W2M_CONFIG",
+      "message": "configuration operatorToken is not set; a device token cannot dispatch tasks; POST /v1/task requires the operator token",
+      "root_cause_probe": {
+        "operator_token_file_exists": false,
+        "operator_token_file": "C:\\Users\\Administrator\\.w2m\\operator-token",
+        "config_key_present_but_empty": true
+      }
+    },
+    "attempt_operator_relay": {
+      "machine": "TOFUTURE",
+      "endpoint": "POST http://43.142.74.71:8787/v1/task",
+      "task_id": "01M8MQT20K5E1GZYSYWAWVYGD9",
+      "seq": 251625,
+      "body": {
+        "command_argv": ["node", "--version"],
+        "mode": "broadcast",
+        "executor_machine_id": "14ba0e60-14f5-4ab8-a2fe-d7cd4f51d833",
+        "timeout_ms": 60000
+      },
+      "executor_state": "offered",
+      "observers": "all paired devices (~300), incl. zzprobe-* residue",
+      "credential_handling": "local read only, never printed or transferred"
+    },
+    "source_correction": {
+      "file": "src/plugin/tools/dispatch.mjs",
+      "lines": "2025-2048",
+      "fact": "D8 自动收敛条件包含 mode !== 'broadcast'，broadcast 按设计不收敛观察者",
+      "scope": "replicate / split / pipeline 的未限定派发"
+    },
+    "narrowed_replicate_live": {
+      "machine": "TOFUTURE",
+      "endpoint": "POST http://43.142.74.71:8787/v1/task",
+      "task_id": "01M8MQYWA8Z1ERMKNVBH43P55N",
+      "seq": 251919,
+      "body": {
+        "command_argv": ["node", "--version"],
+        "mode": "replicate",
+        "target_machines": [
+          "14ba0e60-14f5-4ab8-a2fe-d7cd4f51d833",
+          "1d1c0cd2-0268-456d-8ef1-be7116713e8b",
+          "f4ac44d1-ca9f-4ce9-b714-048842804740",
+          "b1b19d49-20f1-4cdc-986e-f5630a5cd6f2"
+        ],
+        "index_total": 4,
+        "timeout_ms": 60000
+      },
+      "leases": 4,
+      "lease_states": "all offered",
+      "observers": "none (no zzprobe-*, no offline device)",
+      "terminal_state": "not fetched: GET /v1/tasks/<id> requires device token (operator token -> 401)"
+    },
+    "conclusion": "broadcast 观察者全集是产品语义（Q8）；D8 的真实收敛在 replicate 4 目标时真机成立：4 目标 -> 4 leases，零历史脏设备",
+    "assertions": {
+      "member_cannot_dispatch_by_design": true,
+      "broadcast_does_not_narrow_by_design": true,
+      "narrowed_dispatch_live_4_leases": true
+    }
+  },
+  "known_issues": [
+    "macmini 磁盘 package.json 已 3.8.3，运行态上报 3.8.2 属未重载陈旧值",
+    "relay 设备表含 zzprobe-* 历史残留",
+    "broadcast 观察者集合是否只保留在线机待产品决策（Q8）",
+    "两个 relay 任务终态未取回（缺 device token，按凭据不外传原则）"
+  ]
+}

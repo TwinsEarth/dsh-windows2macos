@@ -43,7 +43,7 @@ describe('w2m_skills tool', () => {
     const answer = JSON.parse(await tool.execute({}, {}));
     assert.equal(answer.ok, true);
     assert.equal(answer.action, 'list');
-    assert.equal(answer.count, 7);
+    assert.equal(answer.count, 13);
     assert.equal(answer.problems.length, 0);
     assert.equal(answer.skills.find((skill) => skill.name === 'show-me').body, undefined);
   });

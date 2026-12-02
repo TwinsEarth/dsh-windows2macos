@@ -51,7 +51,7 @@ export const RELAY = Object.freeze({
 /**
  * The six §6.3 scoring verdicts, as data.
  *
- * v3.9.0: `fleet-joint` used to keep its own copy of these six names. Two copies are a
+ * v3.8.3: `fleet-joint` used to keep its own copy of these six names. Two copies are a
  * non-consensus waiting to happen: the chat layer and the joint gate could disagree about
  * what `partial` or `divergent-platform` means while both looked correct in isolation. The
  * six are now defined here, next to the terminal list that contains them, and the joint

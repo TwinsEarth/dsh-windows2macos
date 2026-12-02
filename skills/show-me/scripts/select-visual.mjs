@@ -21,7 +21,9 @@ function arg(name, fallback = '') {
 
 const resultPath = arg('result');
 if (resultPath === '') {
-  process.stderr.write('usage: node skills/show-me/scripts/select-visual.mjs --result result.json [--out view.html] [--kind score_matrix]\n');
+  process.stderr.write(
+    'usage: node skills/show-me/scripts/select-visual.mjs --result result.json [--out view.html] [--kind score_matrix]\n',
+  );
   process.exit(2);
 }
 
@@ -33,13 +35,21 @@ const selection = selectShowMe(source, {
 });
 
 if (!selection.shouldRender) {
-  process.stdout.write(JSON.stringify({
-    ok: false,
-    code: 'SHOW_ME_NO_VISUAL',
-    visual_type: selection.type,
-    reason: selection.reason,
-    summary: selection.summary,
-  }, null, 2) + '\n');
+  process.stdout.write(
+    JSON.stringify(
+      {
+        ok: false,
+        code: 'SHOW_ME_NO_VISUAL',
+        visual_type: selection.type,
+        reason: selection.reason,
+        summary: selection.summary,
+        verdict: selection.verdict ?? null,
+        rationale: selection.rationale ?? '',
+      },
+      null,
+      2,
+    ) + '\n',
+  );
   process.exit(0);
 }
 
@@ -52,14 +62,24 @@ if (out !== '') {
   htmlPath = path.resolve(out);
 }
 
-process.stdout.write(JSON.stringify({
-  ok: true,
-  visual_type: selection.type,
-  visual_label: selection.label,
-  reason: selection.reason,
-  title: selection.title,
-  summary: selection.summary,
-  markdown: selection.markdown,
-  render: selection.render,
-  ...(htmlPath === null ? {} : { html_path: htmlPath }),
-}, null, 2) + '\n');
+process.stdout.write(
+  JSON.stringify(
+    {
+      ok: true,
+      visual_type: selection.type,
+      visual_label: selection.label,
+      reason: selection.reason,
+      title: selection.title,
+      summary: selection.summary,
+      markdown: selection.markdown,
+      render: selection.render,
+      verdict: selection.verdict ?? null,
+      secondary: selection.secondary ?? null,
+      secondary_label: selection.secondaryLabel ?? null,
+      rationale: selection.rationale ?? '',
+      ...(htmlPath === null ? {} : { html_path: htmlPath }),
+    },
+    null,
+    2,
+  ) + '\n',
+);

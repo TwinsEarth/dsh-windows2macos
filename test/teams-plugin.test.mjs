@@ -26,6 +26,7 @@ import { TOOL_NAMES as P2P_TOOL_NAMES } from '../src/plugin/p2p-webrtc-plugin.mj
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
+const pluginPkg = JSON.parse(readFileSync(join(ROOT, 'plugin.json'), 'utf8'));
 const patch = readFileSync(join(ROOT, 'cordis.patch.yml'), 'utf8');
 const NOW = Date.parse('2026-11-23T10:00:00.000Z');
 
@@ -159,14 +160,15 @@ function serviceConfig(overrides = {}) {
 }
 
 describe('dsh-teams wiring', () => {
-  it('declares the export, the lib seam, and the 40-tool package description', () => {
+  it('declares the export, the lib seam, and the 41-tool package description', () => {
+    assert.equal(pkg.version, pluginPkg.version);
     assert.equal(pkg.exports['./dsh-teams'], './lib/teams-plugin.js');
     assert.ok(existsSync(join(ROOT, 'lib/teams-plugin.js')));
     assert.ok(existsSync(join(ROOT, 'src/plugin/teams-plugin.mjs')));
-    assert.match(pkg.description, /40 tools/);
+    assert.match(pkg.description, /41 tools/);
     assert.equal(
       pkg.scripts['test:teams'],
-      'node --test --test-force-exit test/teams-data-plane.test.mjs test/teams-plugin.test.mjs test/teams-policy.test.mjs test/teams-presence.test.mjs test/teams-v2.test.mjs',
+      'node --test --test-force-exit test/teams-data-plane.test.mjs test/teams-plugin.test.mjs test/teams-policy.test.mjs test/teams-presence.test.mjs test/teams-v2.test.mjs test/teams-skill-registry.test.mjs test/teams-skills-tool.test.mjs test/team-approval-stage.test.mjs test/langgraph-adapter.test.mjs',
     );
     assert.ok(pkg.files.includes('lib'));
   });
@@ -183,7 +185,7 @@ describe('dsh-teams wiring', () => {
     assert.equal(row.includes('deviceToken'), false);
   });
 
-  it('mounts eight tools and performs no I/O at mount time', async () => {
+  it('mounts ten tools and performs no I/O at mount time', async () => {
     const { ctx, definitions, registered, effects } = fakeContext();
     let requests = 0;
     const dispose = await apply(
@@ -397,7 +399,7 @@ describe('dsh-teams wiring', () => {
     const definitions = buildTools({ service, defineTool: (definition) => definition });
     const roomTool = definitions.find((definition) => definition.name === 'w2m_team_room');
 
-    const badAction = json(await roomTool.execute({ action: 'create' }));
+    const badAction = json(await roomTool.execute({ action: 'delete' }));
     assert.equal(badAction.code, 'TEAM_ROOM_ACTION_INVALID');
     const noProject = json(await roomTool.execute({ action: 'get' }));
     assert.equal(noProject.code, 'TEAM_PROJECT_ID_REQUIRED');

@@ -427,7 +427,7 @@ export class FleetJointService {
       if (built.ok !== true) return { ...built, round: publicRound(created.round) };
       const peers = created.round.participants.map((machine) => machine.machine_id);
       const sent = await this.bus.broadcast({ peers, frame: built.frame });
-      invite = { ok: sent.ok, code: sent.code ?? null, sent: sent.sent ?? [], failed: sent.failed ?? [] };
+      invite = { ok: sent.ok, code: sent.code ?? null, sent: sent.sent ?? [], failed: sent.failed ?? [], delivery: sent.delivery ?? [] };
       if (sent.ok !== true) {
         // No peer accepted the invite. Keeping a local `collecting` round would be a false state:
         // nobody can propose into it and an operator listing rounds would see work that never
@@ -439,7 +439,7 @@ export class FleetJointService {
           return {
             ok: false,
             code: sent.code,
-            detail: { sent: sent.sent ?? [], failed: sent.failed ?? [] },
+            detail: { sent: sent.sent ?? [], failed: sent.failed ?? [], delivery: sent.delivery ?? [] },
             round_id: created.round.round_id,
             aborted: aborted.ok === true,
             abort_error: aborted.ok === true ? null : aborted,
@@ -449,7 +449,7 @@ export class FleetJointService {
         return {
           ok: false,
           code: sent.code,
-          detail: { sent: sent.sent ?? [], failed: sent.failed ?? [] },
+          detail: { sent: sent.sent ?? [], failed: sent.failed ?? [], delivery: sent.delivery ?? [] },
           round: publicRound(created.round),
           invite,
         };
@@ -526,7 +526,7 @@ export class FleetJointService {
   }
 
   /**
-   * v3.9.0: bind `w2m_run` to the approved plan before it dispatches anything.
+   * v3.8.3: bind `w2m_run` to the approved plan before it dispatches anything.
    *
    * The round owns the command hash and the machine assignment; `w2m_run` only owns the
    * relay task. Matching the command against a planned step is what stops an approved plan
@@ -1049,6 +1049,10 @@ export class FleetJointService {
       excluded: excluded.length,
       complete: resultComplete,
     });
+    // Entering `verifying` is a participant-visible transition; push it once so a participant's
+    // `status` does not keep showing `running` until the initiator closes the round.
+    if (round.status !== ROUND_STATUS.VERIFYING && savedRound.status === ROUND_STATUS.VERIFYING)
+      void this.broadcastRoundState(savedRound);
     return {
       ok: true,
       round: publicRound(savedRound),
@@ -1264,7 +1268,7 @@ export class FleetJointService {
     };
   }
 
-  markDispatched({ roundId, planSha256, dispatchEvidence = null }) {
+  markDispatched({ roundId, planSha256, dispatchEvidence = null, allowAgentApproval = false }) {
     const loaded = this.requireRound(roundId);
     if (loaded.ok !== true) return loaded;
     if (loaded.round.initiator.machine_id !== this.machineId)
@@ -1280,13 +1284,27 @@ export class FleetJointService {
     } catch {
       /* no operator key: gate below stays closed */
     }
+    // A PlanB round dispatches the merged final plan, which is a second human decision: the
+    // approval that released the analysis plan is not enough. PlanA keeps stage=plan.
+    const expectedStage = loaded.round.mode === 'planB' ? 'final' : 'plan';
     const gate = this.approvalGateFn({
       stateDir: this.planStateDir(),
       planSha: planSha256,
       requireSignature: true,
+      requireHuman: expectedStage === 'final',
+      allowAgentApproval: allowAgentApproval === true,
+      expectedStage,
       trustedOperatorKeyIds: trusted,
     });
-    if (gate.ok !== true) return { ok: false, code: 'JOINT_DISPATCH_NOT_APPROVED', detail: gate.code };
+    if (gate.ok !== true) {
+      return {
+        ok: false,
+        code: 'JOINT_DISPATCH_NOT_APPROVED',
+        detail: gate.code,
+        approval_detail: gate.detail ?? null,
+        expected_stage: expectedStage,
+      };
+    }
     const running = markRunning({
       round: loaded.round,
       now: this.now(),
@@ -1295,7 +1313,7 @@ export class FleetJointService {
     if (running.ok !== true) return running;
     const saved = this.save(running.round);
     if (saved.ok !== true) return saved;
-    this.audit('round.dispatched', running.round, { plan_sha256: planSha256 });
+    this.audit('round.dispatched', running.round, { plan_sha256: planSha256, approval_stage: expectedStage });
     void this.broadcastRoundState(running.round);
     return { ok: true, round: publicRound(running.round), dispatch_allowed: true };
   }
@@ -1353,7 +1371,7 @@ export class FleetJointService {
       return {
         ok: false,
         code: sent.code,
-        detail: { sent: sent.sent ?? [], failed: sent.failed ?? [] },
+        detail: { sent: sent.sent ?? [], failed: sent.failed ?? [], delivery: sent.delivery ?? [] },
         saved: true,
         round: publicRound(gate.round),
         proposal: normalized.proposal,
@@ -1366,7 +1384,7 @@ export class FleetJointService {
       round: publicRound(gate.round),
       proposal: normalized.proposal,
       reused,
-      p2p: { ok: true, sent: sent.sent, failed: sent.failed },
+      p2p: { ok: true, sent: sent.sent, failed: sent.failed, delivery: sent.delivery ?? [] },
     };
   }
 
@@ -1874,12 +1892,13 @@ export class FleetJointService {
             code: sent.code ?? null,
             sent: sent.sent ?? [],
             failed: sent.failed ?? [],
+            delivery: sent.delivery ?? [],
           };
           if (sent.ok !== true)
             return {
               ok: false,
               code: sent.code,
-              detail: { sent: sent.sent ?? [], failed: sent.failed ?? [] },
+              detail: { sent: sent.sent ?? [], failed: sent.failed ?? [], delivery: sent.delivery ?? [] },
               round: publicRound(next),
               gate,
               excluded: true,
@@ -1948,12 +1967,12 @@ export class FleetJointService {
       if (built.ok !== true) return { ...built, round: publicRound(next) };
       const peers = next.participants.map((machine) => machine.machine_id);
       const sent = await this.bus.broadcast({ peers, frame: built.frame });
-      notify = { ok: sent.ok, code: sent.code ?? null, sent: sent.sent ?? [], failed: sent.failed ?? [] };
+      notify = { ok: sent.ok, code: sent.code ?? null, sent: sent.sent ?? [], failed: sent.failed ?? [], delivery: sent.delivery ?? [] };
       if (sent.ok !== true)
         return {
           ok: false,
           code: sent.code,
-          detail: { sent: sent.sent ?? [], failed: sent.failed ?? [] },
+          detail: { sent: sent.sent ?? [], failed: sent.failed ?? [], delivery: sent.delivery ?? [] },
           round: publicRound(next),
           gate,
           scoring_skipped: scoringSkipped,
@@ -2069,7 +2088,7 @@ export class FleetJointService {
       return {
         ok: false,
         code: sent.code,
-        detail: { sent: sent.sent ?? [], failed: sent.failed ?? [] },
+        detail: { sent: sent.sent ?? [], failed: sent.failed ?? [], delivery: sent.delivery ?? [] },
         saved: true,
         round: publicRound(added.round),
       };
@@ -2080,7 +2099,7 @@ export class FleetJointService {
       reused: false,
       advisory: added.advisory === true,
       judge: loaded.round.judge_machine_id === this.machineId,
-      p2p: { ok: true, sent: sent.sent, failed: sent.failed },
+      p2p: { ok: true, sent: sent.sent, failed: sent.failed, delivery: sent.delivery ?? [] },
     };
   }
 
@@ -2134,7 +2153,7 @@ export class FleetJointService {
       return {
         ok: false,
         code: sent.code,
-        detail: { sent: sent.sent ?? [], failed: sent.failed ?? [] },
+        detail: { sent: sent.sent ?? [], failed: sent.failed ?? [], delivery: sent.delivery ?? [] },
         round: publicRound(next),
         candidates: next.refine_candidates,
       };
@@ -2149,7 +2168,7 @@ export class FleetJointService {
         next.refine_audit?.local_original_count ??
         next.refine_candidates.filter((candidate) => candidate.kind === 'original').length,
       reused,
-      p2p: { ok: true, sent: sent.sent, failed: sent.failed },
+      p2p: { ok: true, sent: sent.sent, failed: sent.failed, delivery: sent.delivery ?? [] },
     };
   }
 
@@ -2179,7 +2198,7 @@ export class FleetJointService {
       return {
         ok: false,
         code: sent.code,
-        detail: { sent: sent.sent ?? [], failed: sent.failed ?? [] },
+        detail: { sent: sent.sent ?? [], failed: sent.failed ?? [], delivery: sent.delivery ?? [] },
         saved: true,
         round: publicRound(refined.round),
         refine_tally: refined.refine_tally,
@@ -2190,7 +2209,7 @@ export class FleetJointService {
       round: publicRound(refined.round),
       refine_tally: refined.refine_tally,
       refined_final_plan: refined.refined_final_plan,
-      p2p: { ok: true, sent: sent.sent, failed: sent.failed },
+      p2p: { ok: true, sent: sent.sent, failed: sent.failed, delivery: sent.delivery ?? [] },
     };
   }
 
@@ -2253,7 +2272,7 @@ export class FleetJointService {
       return {
         ok: false,
         code: sent.code,
-        detail: { sent: sent.sent ?? [], failed: sent.failed ?? [] },
+        detail: { sent: sent.sent ?? [], failed: sent.failed ?? [], delivery: sent.delivery ?? [] },
         saved: true,
         round: publicRound(result.round),
         tally: result.tally,
@@ -2264,7 +2283,7 @@ export class FleetJointService {
       round: publicRound(result.round),
       tally: result.tally,
       final_plan: result.final_plan,
-      p2p: { ok: true, sent: sent.sent, failed: sent.failed },
+      p2p: { ok: true, sent: sent.sent, failed: sent.failed, delivery: sent.delivery ?? [] },
     };
   }
 
@@ -2486,6 +2505,10 @@ export class FleetJointService {
     this.audit('closeout.recorded', recorded.round, {
       release_ready: recorded.closeout.checks.release === true,
     });
+    // `closed` is a participant-visible state. Only `markDispatched` (running) and `tally`
+    // (tallied) pushed state before, so a participant stayed on `tallied` forever after the
+    // initiator closed the round. Push the closed snapshot the same fire-and-forget way.
+    void this.broadcastRoundState(recorded.round);
     const memoryWrites = [];
     for (const rule of recorded.closeout.rules)
       memoryWrites.push(
@@ -2557,6 +2580,7 @@ export class FleetJointService {
             state: sent.ok === true ? 'synced' : 'pending',
             sent: sent.sent ?? [],
             failed: sent.failed ?? [],
+            delivery: sent.delivery ?? [],
           };
           if (sent.ok === true)
             this.audit('memory.synced', loaded.round, { peers: (sent.sent ?? []).length });

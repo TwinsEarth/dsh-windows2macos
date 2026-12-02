@@ -145,7 +145,7 @@ export function registerFleetJointTools(ctx, { defineTool, service, output, mach
         task_tree_json: {
           type: 'string',
           description:
-            'action=analyze: 3.9.0 任务树 JSON。节点可带 tier/importance/merge_policy=single|score-fuse/budget_hint，叶子含 steps 或直接是 step；与旧 steps_json 兼容',
+            'action=analyze: 3.8.3 任务树 JSON。节点可带 tier/importance/merge_policy=single|score-fuse/budget_hint，叶子含 steps 或直接是 step；与旧 steps_json 兼容',
         },
         tier: { type: 'string', description: 'action=analyze: 任务层级（P0/P1...），可选' },
         budget_hint_json: {

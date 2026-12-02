@@ -17,7 +17,7 @@ function urlWithToken(url, token) {
   return token === '' ? url : `${url}${url.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`;
 }
 
-function makeClient(url, { room, role, peerId, token = '', joinTimeoutMs = 3000 }) {
+function makeClient(url, { room, role, peerId, token = '', joinTimeoutMs = 3000, capabilities = null }) {
   return new SignalingClient({
     url: urlWithToken(url, token),
     room,
@@ -26,6 +26,7 @@ function makeClient(url, { room, role, peerId, token = '', joinTimeoutMs = 3000 
     joinTimeoutMs,
     connectTimeoutMs: 3000,
     heartbeatMs: 0,
+    capabilities,
   });
 }
 
@@ -104,17 +105,114 @@ describe('signaling server and client', () => {
     await server.close();
   });
 
-  it('serves a health endpoint without exposing the token', async () => {
+  it('serves both health paths without exposing the token', async () => {
     const server = await makeServer('secret-token');
-    const health = new URL(server.url);
-    health.protocol = 'http:';
-    health.pathname = '/health';
-    const response = await fetch(health);
-    assert.equal(response.status, 200);
+    for (const path of ['/health', '/healthz']) {
+      const health = new URL(server.url);
+      health.protocol = 'http:';
+      health.pathname = path;
+      const response = await fetch(health);
+      assert.equal(response.status, 200, path);
+      const body = await response.json();
+      assert.equal(body.ok, true);
+      assert.equal(body.protocol, 'w2m-webrtc/1');
+      assert.equal(body.websocket_path, '/w2m/webrtc');
+      assert.equal(JSON.stringify(body).includes('secret-token'), false);
+    }
+    await server.close();
+  });
+
+  it('answers a plain GET on the upgrade path with 426 instead of a misleading 404', async () => {
+    const server = await makeServer();
+    const plain = new URL(server.url);
+    plain.protocol = 'http:';
+    const response = await fetch(plain);
+    assert.equal(response.status, 426);
+    assert.equal(response.headers.get('upgrade'), 'websocket');
     const body = await response.json();
-    assert.equal(body.ok, true);
-    assert.equal(body.protocol, 'w2m-webrtc/1');
-    assert.equal(JSON.stringify(body).includes('secret-token'), false);
+    assert.equal(body.ok, false);
+    assert.equal(body.error, 'upgrade_required');
+    assert.equal(body.websocket_path, '/w2m/webrtc');
+    await server.close();
+  });
+
+  it('keeps a failed upgrade diagnostic instead of collapsing it to "WebSocket error"', async () => {
+    const server = await makeServer('secret-token');
+    const bad = makeClient(server.url, { room: 'r4', role: 'client', peerId: 'client-1', token: 'wrong' });
+    const errors = [];
+    bad.on('error', (error) => errors.push(error));
+    const result = await bad.connect();
+    assert.equal(result.ok, false);
+    assert.equal(result.code, 'WEBRTC_SIGNAL_SEND_FAILED');
+    assert.match(result.detail, /WebSocket error before the join completed/);
+    assert.ok(result.detail.length > 40, result.detail);
+    assert.equal(errors.length > 0, true);
+    assert.equal(errors[0].detail.includes('WebSocket error'), true);
+    await server.close();
+  });
+
+  it('normalises a trailing slash on the signaling path', () => {
+    const built = buildSignalingUrl('ws://127.0.0.1:8788/w2m/webrtc/', {
+      room: 'r',
+      role: 'host',
+      peerId: 'p',
+    });
+    assert.equal(built.ok, true);
+    assert.equal(new URL(built.url).pathname, '/w2m/webrtc');
+  });
+
+  it('records connect and join timings in diagnostics', async () => {
+    const server = await makeServer();
+    const host = makeClient(server.url, { room: 'r5', role: 'host', peerId: 'host-1' });
+    assert.equal((await host.connect()).ok, true);
+    const diagnostics = host.diagnostics();
+    assert.equal(typeof diagnostics.timings.connect_ms, 'number');
+    assert.equal(typeof diagnostics.timings.join_ms, 'number');
+    assert.equal(diagnostics.close_code, null);
+    host.close('done');
+    await server.close();
+  });
+
+  it('negotiates transport capabilities over the control plane', async () => {
+    const server = await makeServer();
+    const host = makeClient(server.url, {
+      room: 'r6',
+      role: 'host',
+      peerId: 'host-1',
+      capabilities: {
+        'transport.p2p': true,
+        'transport.turn': false,
+        'transport.relay': true,
+        'transport.lan_accelerator': true,
+        'transport.unknown': true,
+      },
+    });
+    const client = makeClient(server.url, {
+      room: 'r6',
+      role: 'client',
+      peerId: 'client-1',
+      capabilities: {
+        'transport.p2p': true,
+        'transport.turn': true,
+        'transport.relay': true,
+        'transport.lan_accelerator': false,
+      },
+    });
+    assert.equal((await host.connect()).ok, true);
+    assert.equal((await client.connect()).ok, true);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const expected = {
+      'transport.p2p': true,
+      'transport.turn': false,
+      'transport.relay': true,
+      'transport.lan_accelerator': false,
+    };
+    assert.deepEqual(host.diagnostics().negotiated_capabilities, expected);
+    assert.deepEqual(client.diagnostics().negotiated_capabilities, expected);
+    assert.equal(host.diagnostics().capabilities['transport.unknown'], undefined);
+    assert.equal(client.diagnostics().peer_capabilities['transport.lan_accelerator'], true);
+    host.close('done');
+    client.close('done');
     await server.close();
   });
 

@@ -2,6 +2,539 @@
 
 All notable changes to this project are documented here.
 
+## [3.8.9] — 2026-12-02
+
+> 3.8.9 是 P2P 配置收敛与全舰队验收版本：把 WebRTC pool 配置从会被 profile 收敛脚本
+> 重写的 `cordis.patch.yml` 迁到独立文件 `~/.dsh/w2m/webrtc-pool.json`（0600），增加
+> 配置源优先级、备份自动迁移与显式 token 注入；provider 启动器改为跨平台 Node 探针，
+> 解决 macOS DSH Node v24 无法加载 ad-hoc `node-datachannel` 的签名问题；新增
+> `w2m p2p doctor --json` 逐机验收矩阵。本版按 npm、GitHub Release、GitHub Packages
+> 三方发布。
+
+### P2P 配置独立与迁移
+
+- **独立文件**：新增 `src/p2p/config-source.mjs`，配置写入
+  `$DSH_HOME/w2m/webrtc-pool.json`，目录 0700、文件 0600，原子替换；profile 收敛不再
+  影响 pool 凭据。文件格式 `w2m-webrtc-pool/1`，字段与 patch 的 camelCase 对齐。
+- **配置源**：解析顺序为 profile 的 `dsh-p2p-webrtc.config` → 独立文件 →
+  `W2M_WEBRTC_SIGNAL_URL` / `W2M_WEBRTC_SIGNAL_TOKEN`，按字段合并，高优先级不覆盖；
+  `config_source` 记录 signalUrl 的实际来源。
+- **明确缺失错误**：三层都没有 signalUrl 时返回 `WEBRTC_POOL_CONFIG_MISSING` 并提示
+  `w2m p2p setup`，不再落到泛化的 `WEBRTC_POOL_BAD_CONFIG`；来源存在但为空仍保留
+  `BAD_CONFIG` 并注明来源/文件。
+- **迁移命令**：新增 `w2m p2p setup --from-backup`，扫描
+  `profiles/*/cordis.patch.yml.bak-*`，取 mtime 最新且含完整 `dsh-p2p-webrtc` 段的备份，
+  写入独立文件；备份里指向旧 Doubao Node 的 `providerCommand` 会被移除，交给启动器
+  重新探测。无备份机器使用
+  `w2m p2p setup --signal-url ws://... --token-stdin --provider-command ...`，
+  `--token-stdin` 避免 token 进入 shell history。
+- **CLI**：新增 `bin/w2m.mjs` 与 `package.json#bin.w2m`，提供 `w2m p2p setup` 与
+  `w2m p2p doctor`。
+
+### Provider 启动器
+
+- **跨平台候选链**：新增 `src/agent/webrtc/provider-node.mjs`，依次尝试
+  `W2M_PROVIDER_NODE` → 显式 Node 型 `providerCommand` → 最新 Doubao runtime Node
+  （macOS `sandbox_runtime/bases/*/bin/node`，Windows `bases/*/node/node.exe`）→
+  PATH `node` → DSH runtime / `process.execPath`。
+- **子进程探针**：每个候选执行一次 `require('node-datachannel')` 探针，选第一个能加载
+  addon 的 Node；`ProviderBridge.start()` 在 spawn 前完成选择，`diagnostics()` 暴露
+  `node_source` / `node_version` / `node_candidates`。
+- **全失败命名**：全部候选失败返回 `WEBRTC_PROVIDER_NODE_INCOMPATIBLE`，detail 列出
+  每个候选的失败原因；非 Node 的原生 engine 二进制不参与探针、不会被替换。
+
+### 全舰队验收
+
+- **`w2m p2p doctor --json`**：每机输出 `signal_ws_join`、`token_valid`、
+  `provider_addon`、`device_key`（指纹）、`peer_key`（指纹）、`turn_allocation`、
+  `pool_ready`、`peers`、`backup_found`、`config_source`，并附
+  `provider_node` / `provider_candidates` / `config_file` / `residency_updated_at`。
+- **`pool_ready` 口径**：配置、machine_id、device key、信令 join、provider addon 全过
+  才为 true；TURN 单独报告，不因 TURN 失败把本机判成配置失败。真实 peer 打通由舰队
+  矩阵另行记录，不能只看单机 `pool_ready`。
+- **测试**：新增 `test/p2p-config-source.test.mjs`、`test/p2p-provider-node.test.mjs`，
+  覆盖 YAML 备份解析、三层配置优先级、0600 写入、setup 迁移、token stdin 不回显、
+  doctor 字段与 provider 候选探针；既有 P2P suite 全量回归通过。
+
+## [3.8.8] — 2026-12-02
+
+> 3.8.8 是联合协作 P0 闭环与 ShowMe 子插件升级版本：review 门禁、自动 merge worker、
+> project room 写面、12 项指标与运行态清障；传输层补 LAN/P2P/TURN/Relay 分类、
+> hot/warm/cold 调度池与 Control 平面能力协商。第二轮把调度池接到真实 `send()`、
+> 补短期 TURN 凭据与 coturn 证据，并把 reap 与 merge worker 变成 relay 常驻；
+> 同时升级 ShowMe 为七视图 + 编队裁决优先。本版按 npm、GitHub Release、
+> GitHub Packages 三方发布。
+
+### ShowMe 子插件
+
+- **七视图补全**：新增 `component_tree`（UI 结构）、`file_tree`（浅层文件树）与
+  `code_block`（完整替换）；保留 `file_tree_diff` / `component_tree_diff` 旧类型。
+  `pseudocode` / `call_tree` / `mermaid_sequence` / `diff` / `html_infographic` 语义不变。
+- **裁决优先**：`resolveFleetVerdict()` 读取 `verdict`、`gate_state`、`six_state`、
+  `round.six_state`、`round.gate_state`、`tally.gate_state`、`tally.tally.gate_state`；
+  `consistent` → 文件树/时序/舰队表，`divergent-platform` → 平台分组 diff，
+  `divergent` → 调用树 + 伪代码，`partial` → 文件树 + 覆盖率损失，`failed` /
+  `unverifiable` → 不渲染、直接指向错误或锚点。`divergent_platform` 归一为
+  `divergent-platform`；任务态 `state=partial` 不当作裁决。
+- **编队传播**：新增 `src/plugin/show-me/dispatcher.mjs`：`user_command` 广播
+  `SKILL_INTENT`（`fleet_intent`），接收机用本地快照独立渲染；`model_autonomous` 拒绝
+  `USER_INVOCATION_REQUIRED`；多机选择不一致保留全部并标 `visualization_divergent`。
+- **注册表**：`teams/registry.json` 增第 7 条 `show-me`（`invocation:"result_driven"`、
+  `fleet_aware:true`、`applies_to` 六个 W2M 结果工具，无 `trigger_events`）；
+  `INVOCATIONS` 扩为三值；`w2m_team_skills` 支持 `result_tool` 路由，事件仍归
+  `team-review`。
+- **HTML 边界**：`w2m_show_me` 返回 `html_path` / `html_url`、`html_scope:"local"` 与
+  `html_cross_machine:"data_plane_not_ready"`；HTML 仍是最后手段，不跨机同步。
+- **契约**：`skills/show-me/SKILL.md` 增 `disable-model-invocation: true`，补七视图、
+  裁决映射、guidance 原文与触发语义；`docs/SHOW-ME.md` 同步；新增
+  `test/show-me-fleet.test.mjs` 覆盖七视图、六态裁决、dispatcher 与注册表。
+
+### 协作闭环
+
+- **Review 路由与门禁**：`/v1/projects/:id/reviews` 支持 list/get/create/decide/gate；
+  `approvedFor()` 的结论在 merge queue 入队和完成两处消费；`complete` 门禁绑定队列项自身
+  `patch_sha256`，调用方另传不一致 sha 返回 `MERGE_PATCH_BINDING_MISMATCH`；新增
+  `w2m_team_review` 工具。
+- **自动 merge worker**：`src/relay/merge-worker.mjs` + `bin/w2m-merge-worker.mjs`，
+  顺序为 gate → claim → apply → runTests → promote(CAS) → complete(evidence) → cleanup。
+- **Project room 写面**：`w2m_team_room` 从 3 个读动作扩为 9 个动作，新增 create、
+  add_member、remove_member、set_role、update_settings、append_event；创建者成为 owner。
+- **12 项关键指标**：review 4 项、merge 5 项、room 2 项、gate 1 项；另有
+  `wm_runtime_reaped_total`、`wm_merge_claim_expired_total` 等扩展指标。
+- **运行态清障**：`POST /v1/runtime/reap`（operator-only）+ `sweepRuntime()`，
+  回收过期 merge claim、lock 租约与到期 review。
+- **reap 定时器**：relay `listen()` 内置 60s 定时清障（`--runtime-reap-ms` 可调），
+  `close()` 先停 timer 再停 worker；HTTP 手动入口与定时器共用 `reapRuntime(source)`。
+- **常驻 merge worker**：`merge-worker-service.mjs` 随 relay 启停，`enabled:false` 时不校验
+  其余字段；`listen()` 返回 `merge_worker` 状态，CLI 增 `--merge-worker-*` 六项开关。
+
+### 传输层
+
+- **路径分类**：LAN/P2P/TURN/Relay/Unknown；RFC1918、loopback、link-local、CGNAT、
+  Tailscale ULA 分类；overlay 地址不误判为 LAN。
+- **调度池**：hot/warm/cold；Mandatory 立即切换；Discretionary K=1.5 / D=5s；
+  cold 路径不因一次 apply 被重新提升。
+- **SCTP**：`normalizeSctpConfig()` 统一 `max_fragment_bytes`、`max_buffered_amount`
+  和 partial reliability 字段。
+- **能力协商**：`join` / `joined` / `peer-joined` 携带并回传 `capabilities`，
+  双方求交集，结果进入 diagnostics。
+- **多路径接管真实 send**：`send-policy.mjs` 每 peer 派生 `p2p`（全部 ICE）与
+  `turn`（强制 `iceTransportPolicy:'relay'`）两份计划；`WebRtcTransportPool.send()`
+  按计划建连、发送，path 级失败 retire → 切计划 → 重建 → 同一调用内重发，frame 级错误
+  不切换。`ensure()` 检测计划漂移会重建 peer，`closePeer(..., {keep:true})` 让失败 peer
+  不丢诊断。`diagnostics()` 增 `send_policy`、`via`、`path_class`，指标增
+  `wm_transport_send_route_total{plan,path,result}`。冷却期（默认 60s）后主动回探更高优先计划。
+- **短期 TURN 凭据**：relay `GET /v1/turn-credentials`（device token）按
+  `username=<expiry>:<machineId>` + HMAC-SHA1 发放，TTL 60–86400s，未配置回
+  `TURN_NOT_CONFIGURED`；`pool-runtime` 每建 pair 取新凭据，失败回退静态配置。
+
+### 修复
+
+- MacMini 白名单精确豁免 `node --version`。
+- broadcast 仅向 assignee 派发；冲突返回 `W2M_BAD_EXECUTOR`。
+- IM2A artifact ACK 使用动态预算、75% 触发 `ack_request`、最多 64 条缓存、3 次重试。
+- `JOINT_P2P_PARTIAL` 始终返回按 peer 顺序的 `delivery` 表。
+- orchestrate 文档明确 `agent` 是步骤角色枚举。
+
+### 没有改变
+
+- 3.8.7 的 broadcast 目标集收敛、租约迟到归因与 `late_result` / `late_by_ms` 语义不变。
+- ShowMe 仍是 `disable-model-invocation: true`：只接受用户命令或结果驱动，模型自主调用继续拒绝。
+- HTML 仍只写本机 `showMe.artifactDir`；`html_cross_machine` 仍为
+  `data_plane_not_ready`，不跨机同步 HTML。
+- `backup_*` 与 `p2p_webrtc_*` 工具名不变。
+
+### 已知限制
+
+- Windows 全量套件为 4443 tests / 4396 pass / 17 fail / 30 skipped；17 个失败是既有
+  Git/release-tree/crossnetwork/e2e/fleet-sync/backup-worker 夹具问题，不是 3.8.8
+  新增功能失败。发布门禁以 Release workflow 的干净 CI 为准。
+- 本版包含 relay 侧代码；三方发布只覆盖 npm、GitHub Release 与 GitHub Packages，
+  不代表生产 relay 已部署。
+- ShowMe 的跨机 HTML 数据面尚未就绪；当前跨机只传播选择意图，不传播 HTML 内容。
+
+### 验证
+
+- Windows 定向组合：333 tests / 333 pass / 0 fail；`relay.test.mjs` 201/201；`test:p0` 32/32。
+- Mac P0 套件 32/32；Mac `relay.test.mjs` 201/201。
+- Mac 全量：5264 tests / 5197 pass / 35 fail / 32 skipped；35 个失败均为宿主机
+  `/Applications/DeepSeek Harness.app` 被误识别为可用 Harness 的 backup/renumber 用例。
+- 真实运行态清障：merge_claims=1、lock_leases=1、review_due_dates=1。
+- 第二轮 Windows：`test:p0` 61/61（9 suites）、`relay.test.mjs` 206/206（49 suites）、
+  定向批次 109/109、`lint` 0 error、`layer-check` EXIT=0；全量 4420 tests / 4374 pass /
+  16 fail / 30 skipped，16 个失败与第一轮同批（Git 夹具、待重打包的 release tree）。
+- ShowMe 升级定向：`test:show-me` 45/45，组合套件 104/104，`tools-surface` 3/3，
+  `skill-check` 13 skills / 0 problems；全量 4443 tests / 4396 pass / 17 fail / 30 skipped，
+  17 个失败全部落在既有非 ShowMe 批次（Git/release tree 夹具、crossnetwork、e2e、fleet sync、
+  backup worker），ShowMe 七个套件全部通过。
+- coturn 4.5.2 secret-auth 本机回环：`turnutils_uclient` 3 轮、收发 12/12、0 丢包；
+  错误凭据 `exit=255`（Allocation 失败）。
+
+## [3.8.7] — 2026-12-01
+
+> 3.8.7 是广播目标集与租约迟到归因的修复版本。它不新增工具名、面板路由或 relay 协议字段，
+> 只处理 2026-12-01 第五轮四机实测暴露的两项 P1：broadcast 仍按在线注册表全量写观察者租约，
+> 以及终端结果晚于租约窗口时被直接记成 `expired`，无法区分“机器没回”与“回得慢”。
+
+### 广播目标集
+
+- **目标集即选择集**：`dispatchSelectionFields` 对 `broadcast` 现在同时发送
+  `target_machines: [selected_id]` 与 `executor_machine_id: selected_id`。此前只发 executor，
+  relay 会把其余所有在线设备都当成 observer；第五轮因此出现 1 个 executor + 273 个 observer
+  租约，聚合要等一台从未被要求执行的机器。
+- **收敛后语义**：选择一台机器做 broadcast，就是“这一台执行、没有观察者”；目标集只有一项，
+  不再需要去重后再截断。调用方显式传入 `executor_machine_id` 时仍完全覆盖选择，行为不变。
+- **协议不变**：两个字段都自 v0.3.3/v0.4.1 起由 relay 接受，没有新增 wire 字段。
+
+### 租约超时与迟到回报
+
+- **迟到结果可归因**：同一 attempt 的终端结果在租约 `expired` 之后到达时，租约写回 `done`，
+  同时记录 `late_result: true` 与 `late_by_ms`（相对该租约 `lease_until_ms` 的超出量，非负）。
+  普通准时结果不带这两个字段，旧消费方无感。
+- **不再永久 degraded**：`task.degraded` 现在按当前租约重新计算；迟到结果把全部 expired 租约
+  治愈后置回 `null`，observer 租约不参与判定。此前 sweep 一旦写入 `partial` 就再也不会撤销。
+- **报告可见**：aggregate 的每台机器新增 `late_result` / `late_by_ms`，`counts` 新增
+  `late_results`。读到 `expired` 时可以先看这两个字段，再判断是执行失败还是回报延迟。
+
+### 没有改变
+
+- 没有新增或重命名任何 `w2m_*` / `backup_*` / `p2p_webrtc_*` 工具。
+- 没有改变 relay HTTP/SSE 协议、租约窗口默认值（10s 心跳 × 2 + 30s grace）、任务派发字段集合
+  或 fail-closed 语义。
+- 没有改变 3.8.6 的 P2P/WebRTC 信令、pool 可用性与跨平台还原修复。
+
+### 验证（2026-12-01）
+
+- `test/relay.test.mjs` + `test/fleet-target.test.mjs`：**253 tests / 253 pass / 0 fail**。
+- 新增用例覆盖：broadcast 选择收敛为单目标、迟到终端结果标记 `late_result` / `late_by_ms`、
+  `task.degraded` 自动清除、aggregate `late_results` 计数。
+- 完整发布门禁以 `scripts/preflight.mjs` 与 Release workflow 的干净 CI 输出为准。
+
+## [3.8.6] — 2026-12-01
+
+> 3.8.6 是 P2P/WebRTC 的可观测性与恢复力版本。它不新增工具名、面板路由或 relay 协议，只修正
+> 2026-11-30 夜测暴露的三类问题：信令失败被折叠成一句 `WebSocket error`、信令服务把普通 GET
+> 误报成 404、以及 pool 把“已挂载”当成“可用”导致 `p2p_webrtc_probe` 在 3 个 peer 全 failed
+> 时仍显示 ready。
+
+### 信令与恢复力
+
+- **失败原因可读**：`SignalingClient` 现在把 WebSocket `error` 事件的 `message` / `error.message` /
+  `code` 带进 `last_error.detail`，401、404、非 101 响应和 TCP 断开不再都显示为 `WebSocket error`。
+  `close` 事件同时记录 `close_code` / `close_reason`。
+- **路径规范化**：`buildSignalingUrl` 去掉信令路径末尾的 `/`，避免 `ws://host:8790/w2m/webrtc/`
+  在服务端按字节匹配时落到 404。
+- **服务端不再误报 404**：`/healthz` 与 `/health` 一样返回 200；对升级路径的普通 HTTP GET 返回
+  `426 Upgrade Required` 和 `websocket_path`，而不是让运维误以为路由消失。
+- **有界重试**：`WebRtcTransportPool` 对可恢复的 `WEBRTC_SIGNAL_*` 启动失败默认重试 3 次（线性
+  500 ms 退避），`startAttempts` / `retryBackoffMs` 可调；缺少 peer key、provider 未安装等确定性
+  失败不重试，仍立即返回命名错误。
+- **可用性与挂载分离**：`pool.diagnostics()` 新增 `ready` / `state` / `ready_peers` / `failed_peers`；
+  `ready` 只在所有已跟踪 peer 都 ready 时为 true，空 pool 或全 failed 不再显示 ready。插件公开状态
+  用 `pool.ready` 表示可用、`pool.mounted` 表示 pool 已挂载；修复路由仍以 `mounted` 判断是否需要重建。
+- **性能字段**：每个 peer 的 `connect_ms`、`join_ms`、`handshake_ms` 进入诊断快照，便于在四机矩阵中
+  固化阈值，而不是只看 `rtt_ms`。
+- **跨平台还原修复**：POSIX 上当父路径是普通文件时 `lstat` 返回 `ENOTDIR`，旧代码把它当成
+  “unreadable target” 并在 apply 阶段静默跳过，导致带失败文件的 restore 仍返回成功。现在 `ENOTDIR`
+  与 `ENOENT` 同样按“目标不存在”规划，apply 会如实报 `BACKUP_WRITE_FAILED` 并回滚已写文件。
+
+### 没有改变
+
+- 没有新增或重命名任何 `w2m_*` / `backup_*` / `p2p_webrtc_*` 工具。
+- 没有改变 relay HTTP/SSE 协议、任务派发字段、PlanA/PlanB 轮次格式或 fail-closed 语义。
+- 没有改变 3.8.5 的备份&还原加固内容。
+
+### 验证（2026-12-01）
+
+- P2P WebRTC 定向回归：**25 suites / 115 tests / 115 pass / 0 fail**。
+- 信令新增用例覆盖 `/healthz`、升级路径 426、失败原因保留、尾斜杠规范化和 connect/join 计时。
+- Pool 新增用例覆盖瞬时 `WEBRTC_SIGNAL_SEND_FAILED` 重试与“全 failed 不等于 ready”。
+- 四机 3.8.6 真机矩阵（ToFuture / macmini / IM2A / HSD）：3/3 peer ready，6 对 1 MB 双向回显
+  6/6 成功、12 方向校验通过；`connect_ms` 23–29、`join_ms` 9–12、`rtt_ms` 8–28；路径 direct/relay 混合。
+- 四机 PlanB 完整闭环：4 份 proposal 经 P2P 到达，4/4 票 tally，winner `pr_a9c003c7930d5782`，
+  final plan sha `12e0a5f4…` 已落到全部参与节点（3 个远端 `tallied`）。
+- 完整发布门禁以 `scripts/preflight.mjs` 与 Release workflow 的干净 CI 输出为准。
+
+## [3.8.5] — 2026-11-30
+
+> 3.8.5 是 3.8.4 发布候选的重新切版。3.8.4 的 tag 已创建，但 Release preflight 在干净 CI 环境失败，
+> npm 与 GitHub Packages 均未发布；本版承接同一份备份&还原加固，并带上 clean-runner 工具面隔离修复，
+> 作为可发布的稳定版。六个 `backup_*` 工具名、面板路由和 relay 协议均未变化。
+
+### 与 3.8.4 的差异
+
+- 备份&还原加固内容与 3.8.4 相同：流式 ZIP 写入与整包 SHA-256、大小/Zip64 上限、源文件变化检测、
+  结构化归档读取失败、manifest/path 安全、悬空 symlink、还原事务回滚、导入回滚、会话 symlink 拒绝、
+  归档命名防覆盖、`pruneArchives` protect、`backup_list` 分页和 `status.health`。
+- 版本号推进到 `3.8.5`，避免复用已存在但未发布的 `v3.8.4` tag；5 个版本引用文件同步更新。
+- clean-runner 工具面修复：`w2m_joint_round` 仍只在可读到本机设备身份时挂载；`tools-surface` 快照与
+  `defineTool` shim 用例显式注入一次性 `device.json`，不再依赖宿主 `~/.dsh/xclient/device.json`。
+- `backup-subplugin-e2e` 的回滚用例改为跨平台触发真实写入失败：Windows 用文件占位，Linux/macOS 用
+  只读父目录；并让可写文件排在阻塞项之前，回滚断言不再因归档排序而空跑。
+- Release preflight 的 DPAPI 跳过预算从 7 校正为 8：`backup-machine-key` 实际已有 3 条真实 Windows
+  DPAPI 断言（另 1 条在 `backup-access`、4 条在 subplugin 路由），原注释仍按 2 条统计。
+- 没有新增工具名、面板路由或 relay 协议变更；备份仍以 [BACKUP-DESIGN.md](docs/BACKUP-DESIGN.md) 与
+  [BACKUP-SUBPLUGIN.md](docs/BACKUP-SUBPLUGIN.md) 为准。
+
+### 验证（2026-11-30）
+
+- 完整发布门禁以 Release workflow 的 `preflight`、`test:e2e` 和打包核验输出为准。
+- 3.8.4 的备份回归基线：**153 suites / 688 tests / 679 pass / 9 skipped / 0 fail**；subplugin 定向
+  **9 suites / 61 tests / 61 pass / 0 fail**；全仓 ESLint **0 errors / 314 warnings**。
+
+## [3.8.4] — 2026-11-30
+
+> 3.8.4 是备份&还原子插件的加固版：不改变六个工具的名称、面板路由或仓库布局，重点收紧归档写入、
+> 路径安全、manifest 校验、还原事务和导入/保留策略。备份仍以 [BACKUP-DESIGN.md](docs/BACKUP-DESIGN.md)
+> 与 [BACKUP-SUBPLUGIN.md](docs/BACKUP-SUBPLUGIN.md) 为准。
+
+### 备份&还原加固
+
+- **流式归档写入**：`writeZipFile` 逐条目写临时文件、fsync 后 rename，边写边算整包 SHA-256；
+  保留 `writeZip` 的 `Buffer` 返回 API，旧调用方不受影响。
+- **大小与 Zip64 边界**：新增 `maxTotalBytes` / `maxImportBytes` 配置；非 Zip64 归档最多 65534 个条目，
+  `0xffff` 作为 Zip64 哨兵拒绝；单条目、偏移或中央目录达到或超过 4 GiB 时拒绝。
+- **源文件一致性**：扫描哈希与实际写入之间源文件变化或消失时，分别返回
+  `BACKUP_ZIP_SOURCE_CHANGED` / `BACKUP_SOURCE_CHANGED`，不再静默写入不一致归档。
+- **归档读取与枚举**：归档路径为目录、无权限或读取失败时返回结构化 `BACKUP_ARCHIVE_UNREADABLE`；
+  `pruneArchives`、`backup_list`、`status.health` 使用 `lstat`，只统计普通文件，symlink 不参与归档计数、
+  列表和删除；`backup_list` 支持 `limit` / `offset` / `total` / `truncated`。
+- **manifest 与路径安全**：manifest 拒绝 NUL 字节、非法 `kind`/`rel` 前缀、空段、`.`、`..`、重复目标和
+  非法 `size`/`sha256`；`project_root` / `workspace` / `profile_dir` 非字符串或含 NUL 也拒绝。
+  `realPathDeepest` 改用 `lstat`，可识别悬空 symlink；project 目标为 symlink、悬空 symlink 或非普通文件时
+  进入 blocked/conflicts，profile 目标为 symlink/非普通文件时直接 `BACKUP_WRITE_FAILED`。
+- **还原事务与回滚**：project/profile apply 顺序保持 profile → project → sessions；失败时删除本次新建文件、
+  从 pre-restore 副本恢复被覆盖文件，并回滚会话目录/`forceRunning` 替换目录；回滚失败明确返回
+  `BACKUP_RESTORE_ROLLBACK_FAILED`，不再伪装成成功。
+- **会话与导入**：`writeSessionSet` 写入前用 `lstat` 检查会话目录和日志目标，拒绝 symlink、非目录、
+  非普通文件；`runImportSessionZip` 对 workspace 路径解析异常、上传解码超限和 attach 失败均转为结构化失败
+  并回滚。`includeSessions:false` 时不解析损坏会话，非法 `keepSessionIds` 在 plan 阶段报
+  `BACKUP_SESSION_ID_INVALID`。
+- **归档命名与保留**：`backup-YYYYMMDD-HHMMSS[-label][-N].zip` 在同秒同 label 时自动 `-2`、`-3`；
+  `pruneArchives` 的 `protect` 避免刚写入归档被本轮保留策略删除。
+- **兼容性**：六个工具名与面板路由未变：`backup_status` / `backup_list` / `backup_create` / `backup_verify` /
+  `backup_restore` / `backup_import_session_zip`；面板仍为
+  `/api/w2m/backup/archive/{status,create,verify,restore,import-zip,health}`。本版不涉及 relay 变更。
+
+### 验证（2026-11-30）
+
+- 备份全量回归：**153 suites / 688 tests / 679 pass / 9 skipped / 0 fail**，约 174 秒。
+- subplugin 定向回归：**9 suites / 61 tests / 61 pass / 0 fail**。
+- 全仓 ESLint：**0 errors / 314 warnings**（均为仓库既有 warning）。
+- `scripts/check-entrypoints.mjs`：全部 PASS；`git diff --check`：通过。
+- 发布门禁：把 `test:fleet-joint` / `test:misc` 的 20 个既有 suite 并入 `scripts.test`，使
+  `ci.yml` / `release.yml` 的 suite wiring 与 `claims.test.mjs` 的覆盖检查一致；没有新增或改写测试行为。
+- CI 工具面隔离：`w2m_joint_round` 只在可读到本机设备身份时挂载；`tools-surface` 快照与
+  `defineTool` shim 用例现在显式注入一次性 `device.json`，使干净 checkout / CI 与已配对开发机都得到
+  同一 21 工具面，避免测试结果依赖宿主 `~/.dsh/xclient/device.json`。
+- 发布资料：3.8.3 的 `fleet-closure` / `fleet-round-sync` / `teams-b3` 三份自定义证据文件补充验收 schema
+  必填元数据，原始观测内容未改写。
+- 完整发布门禁以 Release workflow 的 `preflight`、`test:e2e` 和打包核验输出为准。
+
+## [3.8.3] — 2026-11-29
+
+> 3.8.3 把 Teams 从“工具集合”升级为编队协作技能层，并补齐 PlanB 二次审批、langgraph adapter 与
+> P2P 常驻恢复；同时把此前未发布的 P0.5/P1/P2/P3 与 P-1 切片统一并入本版。工具面从 40 增至 41（Teams 9）。
+> 本节记录 3.8.3 的代码与验证事实；发布状态与三方 registry 结果以 GitHub Release `v3.8.3`、
+> `npm view @twinsearth/w2m-dsh-plugin@3.8.3` 和 `dist/*.sha256` 为准。
+
+### 发布结果（2026-11-30）
+
+- **npm**：`@twinsearth/w2m-dsh-plugin@3.8.3` 已发布到 `registry.npmjs.org`，`latest=3.8.3`；
+  从 npm 下载的 tarball SHA256 为 `5f3bc2c23b3ff52daae58752b711b29145d17888b39056c5093e869af5d71eaa`，
+  与本地 `dist/twinsearth-w2m-dsh-plugin-3.8.3.tgz`（3,329,978 bytes / 716 files）一致。
+- **GitHub Release**：`https://github.com/TwinsEarth/dsh-windows2macos/releases/tag/v3.8.3` 已发布，
+  资产为 `twinsearth-w2m-dsh-plugin-3.8.3.tgz`（GitHub digest 同上）与 `SHA256SUMS`。
+- **GitHub Packages**：Release published 触发的 `Packages` workflow run `46297036644` 成功，
+  版本已镜像到 `npm.pkg.github.com`。
+- **Git**：`release/v3.8.3` 与 annotated tag `v3.8.3` 已推送到 `TwinsEarth/dsh-windows2macos`；
+  tag 指向 `aa353cf`。发布 token 缺少 `workflow` scope，tag 的 `.github/workflows` 保留上一版；
+  npm 包不含 `.github`，包内字节与 `8bd17f8` 源码树打包结果一致，工作流改动仍保留在本地 `8bd17f8`。
+- **profile 实装**：`C:\Users\fangw\.dsh\profiles\desktop` 已用 pnpm 11.28.5 安装 3.8.3；
+  `package.json`、`pnpm-lock.yaml`、`node_modules/@twinsearth/w2m-dsh-plugin/package.json` 均为 3.8.3，
+  `Lockfile passes supply-chain policies`，`exit=0`。DSH 进程需重启后才会加载新版本。
+
+### 闭环补测（2026-11-30 晚）
+
+- **PlanB 4/4 tally**：`jr_618bdcf257ba1254da7ac951` 补齐 macmini 90、IM2A 88、HSD 86 三张 ballot，
+  加 ToFuture 92，共 4 张；`tally` 返回 `status=tallied`、winner `pr_84e4889905a18e79`、`sum=356`、
+  `average=89`、`final_sha256=ee0bded5de00282dbb89bfcdbf1268f9d920420147e34dc8fbc998171c00a2ae`。
+  `finalize` 仍受 `requireHuman:true` 约束；随后在“PlanB 闭环与真实 DSH 会话复证”一节以 final 阶段
+  Agent 签名审批完成闭环。
+  三张远端 ballot 由各机本地插件服务生成后经 P2P `BALLOT` 帧入口注入，**不是 DSH UI 会话**；
+  D11 的“对端需活跃 agent”仍是产品约束。
+- **`sync_state` 真机重放**：TOFUTURE DSH 应用崩溃期间，用独立进程启动真实
+  `P2PWebRtcService` + `FleetJointP2PBus` + `FleetJointService`；先 `POST /v1/peer/announce`
+  发布 TOFUTURE `static_key`，三台对端各自 `ensure(TOFUTURE)`，再由 TOFUTURE
+  `publishRoundState({roundId})`。结果 `ok=true`、`sent=[macmini, IM2A, HSD]`、`failed=[]`；
+  三条通道 `secure`，每条 7,897 bytes、合计 23,691 bytes。三台远端 round 全部从 `scoring`
+  收敛为 `tallied`，`final_sha256` 与 initiator 一致。
+- **完整 P2P 1 MB**：TOFUTURE 通过 `TeamsDataPlane.sendArtifact()` 向 macmini / IM2A / HSD
+  各发送 1,048,576 bytes；三台均 `ok=true`、`chunks=6`、ACK `ok=true`，
+  统一 SHA256 `732212c6ec47e11dbb8caabe9a54110cf3297619010e5817ae3c7924a632bd6d`。
+  落盘文件 SHA 全部一致：
+  macmini `9ad39a05b0fb85748683b58d869b69b6.json`、
+  IM2A `eb04721804be1c578a5a545bea009fde.json`、
+  HSD `d0d98fac5d2b2bb62fb04c38b80aa838.json`。
+  三条通道均 `secure`，`path=relay`（WebRTC DataChannel 经 TURN relay；应用层 Relay 未承载数据）。
+- **macmini profile 3.8.3 实装**：`/Users/fang/.dsh/profiles/desktop` 的
+  `package.json`、`pnpm-lock.yaml`、`node_modules/@twinsearth/w2m-dsh-plugin/package.json`
+  均为 3.8.3；`minimumReleaseAgeExclude` 已追加 3.8.3。DSH 进程仍未重启，运行进程加载的是升级前代码。
+
+### PlanB 闭环与真实 DSH 会话复证（2026-11-30 深夜）
+
+- **`jr_618` finalize 已完成**：final plan
+  `57cfc69fa7931ae02a7f782d1ce675c0ceea969306bc39e00f80baa7cc7edb6f`，step `verify`
+  （`node --version`，machine IM2A）。final 阶段 Agent 签名审批
+  `4897d7a158da1569c78a0fa1ee0a0ddc8312c63ae52c3fadc0af82ed9e934b1c`。
+- **派发与执行**：真实 relay 任务 `01M8MGFZ7KB4M2B73BYXPQS6HD`，IM2A lease `done`、exit 0、
+  stdout 10 bytes、SHA `44ce64f1…`、`aggregate=consistent`；`recordExecution`/`recordExecutionResults`
+  后 round 进入 `verifying`，`closeout` 后 `status=closed`。
+- **真实 DSH 会话**：IM2A 会话 `session-c74c338c-f4aa-4051-9b0a-be5a7e14202e` 打开 round
+  `jr_69809e0f682abe7d9c2b376b` 并 propose `pr_ccbbef152e55bb14`；HSD 会话 score 90（`judge=true`）。
+  2 人 round 在 judge=HSD 时只能 1 张 final ballot，使用 `allow_partial=true` 完成 tally；final plan `66ffade1…`、
+  Agent 审批 `e6510451…`、relay 任务 `01M8MGPVH3BG6MY9GYZE2TZKNZ` 在 IM2A exit 0，
+  round 已 `closed`。这不是“2 人 PlanB 永远不够 quorum”，而是 judge 非 null 时 required 只等于裁判本身。
+- **真实会话 2/2 足票（`jr_79ad`）**：IM2A+HSD 两个真实 DSH 会话在 judge=null 下各 propose、各 score：
+  `pr_2f3cf70d74cc581c`（IM2A）与 `pr_d25af9a07e447f86`（HSD）；HSD 投 `{A:91,B:86}`，IM2A 投 `{A:90,B:88}`。
+  `tally` 返回 `ballots=2`、`required_ballots=2`、`partial=false`、`missing=[]`、
+  `final_sha256=2fb3ecd78405fa3b74c11044d5378c044a0b1f2f0ac59763ad45f505ae9f7205`。
+  final plan `543610afb3a028c77e0b6340e81688a2acc7d5f15a03737600018c2ea7a21924`，
+  final 阶段 Agent 审批 `0ae3004d7831150861945ed6ca356981c1ba69115aa39af4f1c432d9c04fac2c`，
+  relay 任务 `01M8MKBRJRSRCYF1DHKENA9QQY` 在 IM2A 执行 `node --version`（exit 0、10 bytes、
+  SHA `44ce64f1…`、`aggregate=consistent`），round 已 `closed`。
+- **PNPM/EBADF 边界**：IM2A 安装 3.8.3 时复现
+  `EBADF … symlink '.dsh/profiles/desktop' -> pnpm/store/v11/projects/…`，安装未完成，
+  `pnpm-workspace.yaml` 已回滚，IM2A 仍为 3.8.2；该故障与 pnpm policy 无关。
+
+### fix(fleet): 真机 D7–D11 修复与 3.8.3 重打（2026-11-29/30）
+
+- **D7 `show_me` 结构化差异**：`diffMarkdown` 不再把对象差异 `String()` 成 `[object Object]`，统一走
+  `diffLines({ differences })`，输出 `IM2A.transport: "direct"` 这类 `${machine_name}.${field}` 标签；
+  新增对象差异回归用例。
+- **D8 `broadcast` 观察者收敛**：`createTask` 先计算 `onlineIds/allIds/targetIds`，`broadcast` 默认只把在线机
+  纳入观察者，`targetsFor` 以 `targetMachines: targetIds` 为权威目标集；`include_offline:true` 保留排队全部
+  的行为。新增“在线窄化”和“离线回退”两条用例。
+- **D9 artifact sink 可见**：`TeamsDataPlane.status()` 增加 `receive_ready`、`sink_configured`、`sink_kind`、
+  `receive_blocked_by`；发送前即可看出本机是否具备接收能力。IM2A、macmini、TOFUTURE 已配置目录 sink，
+  HSD 沿用既有 sink；四个接收目录分别落在各机 `~/.dsh/xclient/artifacts-received`。
+- **D10 PlanA Agent 自签**：`approvePlan` 接受 `agent_confirmation` 并写入签名体（`v:3`、`method:'agent'`、
+  `agent`、`stage`、`confirmed_at`、`plan_sha256`）；CLI 新增 `approve --agent` / `--agent-id`，
+  `status`/`dispatch` 新增 `--agent`；`markDispatched({allowAgentApproval})` 是显式降级开关。该开关
+  **只对操作员的 CLI 开放**，模型工具面不得设置（见 D13）。默认仍要求人类 TTY；PlanB final 仍
+  `requireHuman:true`。
+- **D11 PlanB 缺票可见**：`participationSummary()` 进入 `publicRound()` 的 `participation`，输出
+  `quorum_required`、`proposals_received`、`ballots_received`、`proposals_missing_machine_ids`、
+  `ballots_missing_machine_ids`、`ready_to_tally`、`blocked_by` 和逐机 `needs_active_agent`。
+- **D12 PowerShell 不再依赖 PATH**：`resolvePowershell()` 优先使用
+  `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`，仅在非常规镜像上回退到
+  `powershell.exe`。此前 DSH 进程的窄 PATH 会让 DPAPI 探测 `spawn powershell.exe ENOENT`，
+  备份的 machine envelope、unlock、8.3 短路径测试随之假失败。新增“窄 PATH 仍解析到 System32”用例，
+  并把两个只依赖 PowerShell 的测试改为绝对路径。
+- **D13 模型不得自行打开审批降级**：`w2m_joint_round` 的 `allow_agent_approval` 参数已移除；
+  Agent 自签只能由操作员在 CLI（`approve --agent` / `dispatch --agent`）显式发起。工具面
+  `w2m_joint_round` 恢复为无法设置 allow-list/凭据的暴露边界，`tool-cards` 的 exposure 断言重新通过；
+  工具面摘要 digest 因此回到 D10 之前的固定值。
+- **Loader 工具清单漂移**：真实 Loader 已注册 `w2m_show_me` / `w2m_skills`，但
+  `test/loader-entry.test.mjs` 的期望清单仍停在 18 个旧工具。没有 DSH 安装时该套件整体跳过，所以全量
+  测试看不到；在 `W2M_DSH_ROOT=D:\DSH` 的真实 Loader 门禁下补齐为 20 个 `w2m_*` 工具后
+  12 通过 / 1 跳过 / 0 失败。
+- **真机证据**：Relay `http://43.142.74.71:8787` 四机全部在线（ToFuture / macmini / IM2A / HSD，均 3.8.2）；
+  operator token 位于 `C:\Users\fangw\.w2m\operator-token`（不进入仓库）。真实 `POST /v1/task` 派发
+  replicate `01M8M22H5R3J2JA6C6RZPQVY5V`，四机 `node --version` 全部 `exit 0`、lease `done`，
+  由于未声明 `base_commit` 且 Node 大版本不同，聚合裁决为 `divergent`（执行完整、非树一致）。
+  PlanA round `jr_c2965d1ec3e65e70295ec5a4` 已从 `planned` 依次推进到 `running → verifying → closed`，
+  签名 Agent 审批 `e88d5940…`，closeout 检查 `tests/real_machine/package/gate/deploy=true`、`release=false`。
+- **PlanB 现场**：round `jr_618bdcf257ba1254da7ac951` 停在 `scoring`，本地方案
+  `pr_84e4889905a18e79`（3 段）已落库；仅 1 张 ballot，低于 `quorum_required=2`，`tally` / `finalize`
+  按 `JOINT_SCORE_QUORUM` / `JOINT_TALLY_REQUIRED` 拒绝。`participation` 现在会直接列出缺票机器。
+- **全量回归**：`node scripts/run-declared-tests.mjs` 在 Windows 本机跑出 **5053 tests / 1128 suites /
+  pass 5017 / fail 0 / skipped 36**（16m48s）；其中 D12 新增 1 条窄 PATH 用例。`npm test` 仍会超过
+  Windows 命令行长度限制，发布门禁必须走该脚本。`preflight` 结果见发布记录，71/21/116 的定向数字
+  不能替代全仓结论。
+- **未证明项（已于 2026-11-30 晚补测关闭）**：当时 `sync_state` 仍依赖 DSH 进程内共享 WebRTC pool，
+  headless CLI 只完成状态落库与本地 closeout；HSD 的 1 MB 未读取落盘文件；PlanB 未凑齐第二票。
+  后续已用独立真实 P2P 进程完成 `sync_state` 三机重放、PlanB 4/4 tally 与三机 1 MB ACK + 落盘 SHA，
+  详见本节顶部“闭环补测（2026-11-30 晚）”。`broadcast` 的 `consistent` 仍不构成多机一致证明。
+
+### feat(teams): 六个 SKILL.md 的协作技能层
+
+- **目录即技能**：新增 `skills/teams`（总入口）、`skills/team-dispatch`、`skills/team-review`、
+  `skills/team-reconcile`、`skills/team-retro`、`skills/team-status`。六个文件都带
+  `disable-model-invocation: true`，只描述“在编队中如何协作”，不重复 `w2m_run` 的执行逻辑。
+- **Teams 专属注册表**：`src/plugin/teams/registry.json`（v1）声明 `invocation`、`fleet_aware`、
+  `trigger_events`、`applies_to`；`src/plugin/teams/skill-registry.mjs` 交叉校验 SKILL.md 是否存在、
+  名称是否一致、是否为用户显式调用，坏条目只记 `problems` 并跳过，不阻断挂载。
+- **事件路由**：`w2m_reduce.divergent` / `divergent-platform` → `team-review`；
+  `w2m_council.requested` / `task.reassigned` / `merge.conflict` → `team-reconcile`；
+  `fleet.status.requested` / `w2m_devices.changed` → `team-status`。同一事件不得路由给两个技能；
+  被拒绝的条目不会预留事件。
+- **只读工具**：新增第 9 个 Teams 工具 `w2m_team_skills`（`action=list|read|route`）。`list` 返回元数据、
+  事件表与 problems 但不返回正文；`read` 返回单个 SKILL.md；`route` 返回归属技能且
+  `execution: 'not-performed'`，不派发、不审批、不评分。
+
+### feat(joint-dev): PlanB final plan 二次审批
+
+- **stage 进入签名体**：审批记录升到 `v:3`，新增 `stage: 'plan' | 'final'`；legacy 记录无 stage 时按
+  `plan` 读取。`approvePlan` 校验 stage，`loadApproval` 返回 stage，`humanConfirmationProblem`
+  拒绝 stage 不一致的 TTY 记录（`APPROVAL_HUMAN_CONFIRMATION_STAGE_MISMATCH`）。
+- **CLI**：`w2m-joint approve --stage final` 使用 `APPROVE-FINAL <plan12> <hex>` 挑战短语；
+  `status --stage final` 输出 `approval_stage` / `expected_stage` / `blocked_by`。
+- **派发门禁**：`assertDispatchAllowed` 新增 `expectedStage`，不匹配返回 `APPROVAL_STAGE_MISMATCH`
+  （`detail: {expected, actual}`）。`fleet-joint/service.mjs#markDispatched` 对 PlanB 推导
+  `expectedStage='final'` 且 `requireHuman=true`，PlanA 保持 `'plan'` / `false`；失败仍映射
+  `JOINT_DISPATCH_NOT_APPROVED`，并附 `approval_detail` / `expected_stage`。
+
+### feat(teams): 原生 langgraph adapter
+
+- **`src/plugin/teams/langgraph-adapter.mjs`**：无 Python、无网络依赖的确定性 StateGraph 子集，
+  支持 nodes（数组或对象）、普通边、条件 router、checkpoint 恢复、状态合并、显式 `next` / `finish`，
+  以及默认 32、上限 256 的 cycle guard。边按声明顺序匹配，未命中的条件边可落到后续普通边。
+- **具名拒绝**：`LANGGRAPH_GRAPH_INVALID` / `LANGGRAPH_HANDLER_REQUIRED`（`detail:{node,handler}`）/
+  `LANGGRAPH_HANDLER_FAILED` / `LANGGRAPH_ROUTE_NOT_FOUND` / `LANGGRAPH_CYCLE_GUARD`。
+- **注册口径**：`apply()` 注册后 `w2m_team_frameworks` 的 langgraph 变为 `runnable:true`，但仍
+  `requires_handler:true`；缺 handler 具名失败，不静默降级到 builtin。`deps.langgraphAdapter === null`
+  可禁用。
+
+### feat(p2p-webrtc): peer 常驻与重启恢复
+
+- **`src/plugin/p2p-webrtc/residency.mjs`**：`<dsh_home>/p2p-residency.json`（`v:1`，最多 32 peer），
+  只存 machine id 与时间戳，不存 key/token；原子写、`0600`、坏文件降级为空并标 `corrupt:true`。
+- **生命周期**：pool 模式 `start` 默认 pin（`pin:false` 关闭），`stopPeer` 默认 unpin（`unpin:false` 关闭），
+  `dispose` 保留 pin，`pool-stop` 清空；`auto_restore` 默认 true，`apply()` 在 autoStart 成功后后台
+  `rehydrate()`，并发 2、单 peer 超时、失败记 `last_error` 且不抛。
+- **状态**：`p2p_webrtc_status` 新增 `residency`、`rehydrate`、`active_peer`；未新增工具名。
+
+### feat(fleet): 优先级修正 P0.5 / P1 / P2 / P3（并入 3.8.3）
+
+- **P0.5 评分表持久化**：新增 `src/plugin/fleet-joint/score-sheet.mjs`。评分表新增必填 `rubric_version`；`score_sheet_key` 的 canonical 哈希域包含 rubric_version、round、machine、stage、候选池和分数；本机原子写入 `<stateDir>/joint-scoring/<round>/<machine>/<key>.json`。换 rubric 必须换键，不能复用旧键。CLI 新增 `--persist`、`--expect-rubric`；旧 `sheet_sha256` 字段改为 `score_sheet_key`。详见 `docs/JOINT-SCORING-AGENT.md` §2/§6。
+- **P1 合并记录契约**：定义 `task.merged` 记录形状，必须引用 P0.5 的 `score_sheet_key` + `rubric_version`，不内联评分表正文；普通任务 `task.created` append-only 不变。当前 tally/refine tally 尚未调用该记录，P1 只完成契约与普通任务部分。
+- **P2 独立部署契约**：评分 Agent 明确为独立进程/独立 DSH Agent，只读候选、不调用 `w2m_run`、不派发；四机实网未验证。
+- **P3 冷启动路由**：`negotiateRoute` 新增 `routing_basis`。`history_samples < 5` 时标记 `cold_start`，规则退化为 `critical`（路线图 core）强制多机、其余单机；样本足够后按 `history_divergence_rate`（阈值 0.25）判断。`w2m_joint_round action=negotiate` 新增 `history_samples` / `history_divergence_rate` 参数。
+- **P-1 验收标准**：补充“下游结果优先”：下游测试/门禁/人工验收不通过时，即使评分 CI 下界 > 0 也不得把融合设为默认。
+- 工具面 digest 更新为 `8c434dfbfab483b30ac98e8990d1357699c2d4ce72abeff84f966ba5a57a8d85`。
+- **整体未闭环**：四机实网 PlanA/PlanB（缺 operator token、共享 WebRTC pool 未 ready）、桌面 UI 3.7.7 未升级、1 小时弃权重派仅建议未生成新 generation、Git 缺失导致 merge 回归未过、Windows 全量 `npm test` 未完整执行。详见 `docs/FLEET-JOINT-AUDIT-MATRIX.md` §10 与 `docs/FLEET-JOINT-TEST-MATRIX.md` FJ-69..73。
+
+### feat(fleet): P-1 融合对照实验与 P0/P1/P2/P3 契约（并入 3.8.3）
+
+- **P-1 实验**：新增 `scripts/fleet-fusion-experiment.mjs` 与 `docs/FLEET-FUSION-EXPERIMENT.md`。固定 N/N+1 口径：同一张 N+1 ballot 中，臂 A 取原方案最高分，臂 B 取融合稿分，按任务/评分者配对；输出 bootstrap 95% CI、win rate 和门禁判定。30×4 合成预跑：手工质量门槛重组 `mean_delta=-0.1121`、CI `[-0.8795,0.605]`、win rate `53.3%`，**未过门禁**；当前 all-unique-section 自动补全 `mean_delta=-3.5597`，是负增益诊断。详见 `docs/FLEET-FUSION-EXPERIMENT-RESULT.md`。
+- **任务分层契约**：`w2m_run` 新增可选 `importance / merge_policy / cost_mode`，all-three-or-none；共享 `src/util/task-tier-contract.mjs`，Relay `createTask` 重新校验，task record/ledger/summary/board/`w2m_tasks` 暴露 `task_tier`。普通任务新增 `task.created` 事件广播（仅元数据），append-only ledger 仍为恢复源。详见 `docs/TASK-TIER-CONTRACT.md`。
+- **评分 Agent 契约**：新增 `docs/JOINT-SCORING-AGENT.md`、`docs/schemas/joint-score-sheet-1.json`、`scripts/joint-score-sheet.mjs`。评分 Agent 跑在参与机本机，写外部 `score-sheet.json`；校验 CLI 只输出 `scores_json`，提交仍走既有 `w2m_joint_round action=score`，没有新增独立评分工具。
+- **执行后漂移检测**：新增 `src/util/anchor-drift.mjs`，Relay `report.mjs` 为每台机器计算 `anchor_drift`，聚合输出 `post_anchors.clean/head_moved/uncollected/unreadable`。`post_tree_fingerprint` 缺失不再被当成 clean；`head_moved` 只报告、不单独翻转 six-state 判定。详见 `docs/POST-ANCHOR-DRIFT.md`。
+- **ArtifactRef 路径脱敏**：`sink` 只保留 `kind`，不再带 `rel_path`；`verifyArtifactRef` 对旧路径字段返回 `ARTIFACT_PATH_EXPOSED`。读方用本机 sink 配置 + `object_id` 解析；`scripts/webrtc-real-pair.mjs` 已改为读 `<object_id>.json`。详见 `docs/ARTIFACT-REF-PATH.md`。
+- **P2 路由/评分分离**：`collab-policy.mjs` 新增 `execution_routing`（`all_machines|selected_machines|single_machine`）、`scoring_depth`（`all_participants|initiator_only`）、`saved_token_classes`。专业关键任务只省 `execution_tokens`，评分仍全员；`compute`/`scoring_agents` 保留为兼容别名。
+- **P3 经济模式标记**：`economy` 返回 `sync_channel_not_ready=true`、`sync_channel_code=SYNC_CHANNEL_NOT_READY`，并在 warnings 说明 artifact sink / 哈希同步未闭合；不把 fused 同步当成可用生产路径。
+- **3.8.3 包**：`dist/twinsearth-w2m-dsh-plugin-3.8.3.tgz`，716 files；构建后以同目录 `.tgz.sha256` 为准。3.8.2 包保留为旧产物。
+- 边界：本轮只闭合字段与记录，不改变执行路由/transport；`manual_quality_gated` 尚不是已上线的融合默认。
+
+### test
+
+- 新增 `test/teams-skill-registry.test.mjs`、`test/teams-skills-tool.test.mjs`、
+  `test/team-approval-stage.test.mjs`、`test/langgraph-adapter.test.mjs`、
+  `test/p2p-residency.test.mjs`，并接入 `test` / `test:teams` / `test:p2p-webrtc`。
+- 同步 `test/skill-registry.test.mjs`（7→13）、`test/skills-tool.test.mjs`（7→13）、
+  `test/teams-v2.test.mjs`（legacy 4 / full 9）与 `test/teams-plugin.test.mjs`（41 tools）。
+
 ## [3.8.2] — 2026-11-29
 
 > 3.8.2 是 3.8.0/3.8.1 之后的真机闭环与 Skill 子插件版本。发布前必须通过 `scripts/preflight.mjs` 与
@@ -104,13 +637,13 @@ All notable changes to this project are documented here.
 
 ## [3.8.0] — 2026-11-28
 
-> 按用户指定的本轮发布口径，本节由 3.9.0 重编号为 3.8.0；`3.8.4` 及更早条目保留为历史记录，不据此推导发布顺序。
-> `3.8.1`–`3.8.4` 的旧段落保留原文，但降级为三级标题，不参与“最新版本/降序”判定；当前发布版本为 `3.8.0`。
+> 按用户指定的本轮发布口径，本节曾误标为更高的小版本号，现重编号为 3.8.0；3.8.2 及更早条目保留为历史记录，不据此推导发布顺序。
+> 3.8.2 及更早的旧段落保留原文，但降级为三级标题，不参与“最新版本/降序”判定；该节发布版本为 3.8.0。
 
 ### fix(report §6): D1 replicate 在线集合与 D2 PlanA 闭环
 
 - **D1 replicate 扇出**：未指定 `assignee`、未选 composer 目标、未开 `include_offline` 的 `replicate` / `split` / `pipeline` / `mapreduce`，在 `GET /v1/devices` 的在线集合小于设备总数时，显式发送 `target_machines=<online ids>`，不再让历史静默设备各占一张租约。全在线时保持原 payload；`include_offline:true`、`assignee`、`broadcast` 与 composer 选择仍由调用方/relay 权威。返回新增 `auto_targets { sent, total, excluded }`，让“为什么只租了这几台”可审计。`tests/fleet-target.test.mjs` 55/55。
-- **D2 PlanA 闭环**：`stepDone` 先看本地 `reports`；没有 report 时，允许把已绑定 task 的 relay 逐机执行结果作为第二证据（`exit_code=0` 或成功的 `status`）。`recordExecutionResults` 写入后调用 `tickRound`，所有 step 都完成时自动进入 `verifying`；`w2m_wait` 在未传 `joint_round_id` 时通过 `findExecutionByTask(taskId)` 找回发起机已绑定的 round，远端机无需本地 report，发起机也不能代报。`tests/fleet-joint-p0-390-service.test.mjs` 11/11、`tests/w2m-wait-joint-entry-390.test.mjs` 5/5。
+- **D2 PlanA 闭环**：`stepDone` 先看本地 `reports`；没有 report 时，允许把已绑定 task 的 relay 逐机执行结果作为第二证据（`exit_code=0` 或成功的 `status`）。`recordExecutionResults` 写入后调用 `tickRound`，所有 step 都完成时自动进入 `verifying`；`w2m_wait` 在未传 `joint_round_id` 时通过 `findExecutionByTask(taskId)` 找回发起机已绑定的 round，远端机无需本地 report，发起机也不能代报。`tests/fleet-joint-p0-383-service.test.mjs` 11/11、`tests/w2m-wait-joint-entry-383.test.mjs` 5/5。
 - **边界**：D1 是对 relay 行为的上游 fail-safe，不改变 `include_offline` 语义；D2 的第二证据只用于 `stepDone`，不伪造 `reports`、不替代评分/审批，也不改变 `JOINT_REPORT_STEP_NOT_YOURS` 的越权拒绝。
 
 ### feat(show-me): 结果驱动的 ShowMe Skill 子插件
@@ -148,34 +681,8 @@ All notable changes to this project are documented here.
 - **`w2m_run` 执行绑定**：新增 `joint_round_id`。执行前校验 round 为 `running`、命令哈希匹配 approved plan 步骤；POST 后校验 relay leases 属于该步骤分配机器，计划外机器取消 task。`execution_topology`（planned/executing/observer/missing）与 `scoring_topology`（candidate/excluded/judge/final/advisory）分开写入；`task_id` 写回 round，`w2m_joint_round status` 可见。`pipeline` 会绑定全部 stage 对应的 plan 步骤，并要求所有 stage 的机器集合一致；`mapreduce` 绑定 map 命令，reduce 仍是第二个独立任务。不再对这两种模式返回 `JOINT_EXECUTION_MODE_UNSUPPORTED`。
 - **`w2m_wait` 结果回写**：新增 `joint_round_id`。轮询前校验任务已被该 round 绑定；终态后按机器记录 `status/exit_code/stdout_sha256/stdout_bytes`。只有实际执行、非裁判、成功退出且有 64 位 stdout sha256 的机器进入 `candidate_machine_ids`，其余写入 `excluded_machine_ids`；结果不齐时 `scoring_topology.state=partial`，`score` 返回 `JOINT_SCORING_RESULTS_INCOMPLETE`。stdout 哈希不是方案正文，仍不自动生成 proposal/ballot。
 - **质量增益/返工风险路由**：`negotiateRoute` 新增 `history_quality_gain`（[-1,1]）与 `history_rework_rate`（[0,1]）。高质量增益（>=0.05）或高返工风险（>=0.30）走多机；负增益/低风险走单机；冷启动样本不足时忽略这两个历史指标；`normal` 仍单机。`w2m_joint_round action=open/negotiate` 都可传入。当前只消费调用方提供的已核验指标，未从评分表自动汇总。
-- **测试**：新增 `test/fleet-joint-entry-390.test.mjs`（2 条真实 `plugin.apply` 入口回归）、`test/fleet-joint-p0-390-service.test.mjs`（9 条服务层回归，含执行/评分拓扑、结果回写与 ArtifactRef 绑定）、`test/w2m-run-joint-entry-390.test.mjs`（2 条 `w2m_run` 执行前拒绝回归）、`test/w2m-wait-joint-entry-390.test.mjs`（3 条 `w2m_wait` 结果回写与原始 ref 转发回归）、`test/joint-merge-plan.test.mjs`（7 条 MergePlan v1 与 engine 交接回归）；`fleet-joint-policy.test.mjs` 新增质量/返工路由用例。定向组合共 **96 tests / 22 suites / 96 pass / 0 fail**。
+- **测试**：新增 `test/fleet-joint-entry-383.test.mjs`（2 条真实 `plugin.apply` 入口回归）、`test/fleet-joint-p0-383-service.test.mjs`（9 条服务层回归，含执行/评分拓扑、结果回写与 ArtifactRef 绑定）、`test/w2m-run-joint-entry-383.test.mjs`（2 条 `w2m_run` 执行前拒绝回归）、`test/w2m-wait-joint-entry-383.test.mjs`（3 条 `w2m_wait` 结果回写与原始 ref 转发回归）、`test/joint-merge-plan.test.mjs`（7 条 MergePlan v1 与 engine 交接回归）；`fleet-joint-policy.test.mjs` 新增质量/返工路由用例。定向组合共 **96 tests / 22 suites / 96 pass / 0 fail**。
 - **边界**：本轮仅 P0 代码切片；四机实网 PlanA/PlanB、桌面 UI 点击、operator pin 与真实发布未执行。协议常量仍为 `FLEET_JOINT_VERSION=3`，旧计划/旧 round 兼容。
-
-### 历史版本 3.8.4 — 2026-11-28
-
-### feat(fleet): 优先级修正 P0.5 / P1 / P2 / P3
-
-- **P0.5 评分表持久化**：新增 `src/plugin/fleet-joint/score-sheet.mjs`。评分表新增必填 `rubric_version`；`score_sheet_key` 的 canonical 哈希域包含 rubric_version、round、machine、stage、候选池和分数；本机原子写入 `<stateDir>/joint-scoring/<round>/<machine>/<key>.json`。换 rubric 必须换键，不能复用旧键。CLI 新增 `--persist`、`--expect-rubric`；旧 `sheet_sha256` 字段改为 `score_sheet_key`。详见 `docs/JOINT-SCORING-AGENT.md` §2/§6。
-- **P1 合并记录契约**：定义 `task.merged` 记录形状，必须引用 P0.5 的 `score_sheet_key` + `rubric_version`，不内联评分表正文；普通任务 `task.created` append-only 不变。当前 tally/refine tally 尚未调用该记录，P1 只完成契约与普通任务部分。
-- **P2 独立部署契约**：评分 Agent 明确为独立进程/独立 DSH Agent，只读候选、不调用 `w2m_run`、不派发；四机实网未验证。
-- **P3 冷启动路由**：`negotiateRoute` 新增 `routing_basis`。`history_samples < 5` 时标记 `cold_start`，规则退化为 `critical`（路线图 core）强制多机、其余单机；样本足够后按 `history_divergence_rate`（阈值 0.25）判断。`w2m_joint_round action=negotiate` 新增 `history_samples` / `history_divergence_rate` 参数。
-- **P-1 验收标准**：补充“下游结果优先”：下游测试/门禁/人工验收不通过时，即使评分 CI 下界 > 0 也不得把融合设为默认。
-- 工具面 digest 更新为 `8c434dfbfab483b30ac98e8990d1357699c2d4ce72abeff84f966ba5a57a8d85`。
-- **整体未闭环**：四机实网 PlanA/PlanB（缺 operator token、共享 WebRTC pool 未 ready）、桌面 UI 3.7.7 未升级、1 小时弃权重派仅建议未生成新 generation、Git 缺失导致 merge 回归未过、Windows 全量 `npm test` 未完整执行。详见 `docs/FLEET-JOINT-AUDIT-MATRIX.md` §10 与 `docs/FLEET-JOINT-TEST-MATRIX.md` FJ-69..73。
-
-### 历史版本 3.8.3 — 2026-11-28
-
-### feat(fleet): P-1 融合对照实验与 P0/P1/P2/P3 契约
-
-- **P-1 实验**：新增 `scripts/fleet-fusion-experiment.mjs` 与 `docs/FLEET-FUSION-EXPERIMENT.md`。固定 N/N+1 口径：同一张 N+1 ballot 中，臂 A 取原方案最高分，臂 B 取融合稿分，按任务/评分者配对；输出 bootstrap 95% CI、win rate 和门禁判定。30×4 合成预跑：手工质量门槛重组 `mean_delta=-0.1121`、CI `[-0.8795,0.605]`、win rate `53.3%`，**未过门禁**；当前 all-unique-section 自动补全 `mean_delta=-3.5597`，是负增益诊断。详见 `docs/FLEET-FUSION-EXPERIMENT-RESULT.md`。
-- **任务分层契约**：`w2m_run` 新增可选 `importance / merge_policy / cost_mode`，all-three-or-none；共享 `src/util/task-tier-contract.mjs`，Relay `createTask` 重新校验，task record/ledger/summary/board/`w2m_tasks` 暴露 `task_tier`。普通任务新增 `task.created` 事件广播（仅元数据），append-only ledger 仍为恢复源。详见 `docs/TASK-TIER-CONTRACT.md`。
-- **评分 Agent 契约**：新增 `docs/JOINT-SCORING-AGENT.md`、`docs/schemas/joint-score-sheet-1.json`、`scripts/joint-score-sheet.mjs`。评分 Agent 跑在参与机本机，写外部 `score-sheet.json`；校验 CLI 只输出 `scores_json`，提交仍走既有 `w2m_joint_round action=score`，没有新增独立评分工具。
-- **执行后漂移检测**：新增 `src/util/anchor-drift.mjs`，Relay `report.mjs` 为每台机器计算 `anchor_drift`，聚合输出 `post_anchors.clean/head_moved/uncollected/unreadable`。`post_tree_fingerprint` 缺失不再被当成 clean；`head_moved` 只报告、不单独翻转 six-state 判定。详见 `docs/POST-ANCHOR-DRIFT.md`。
-- **ArtifactRef 路径脱敏**：`sink` 只保留 `kind`，不再带 `rel_path`；`verifyArtifactRef` 对旧路径字段返回 `ARTIFACT_PATH_EXPOSED`。读方用本机 sink 配置 + `object_id` 解析；`scripts/webrtc-real-pair.mjs` 已改为读 `<object_id>.json`。详见 `docs/ARTIFACT-REF-PATH.md`。
-- **P2 路由/评分分离**：`collab-policy.mjs` 新增 `execution_routing`（`all_machines|selected_machines|single_machine`）、`scoring_depth`（`all_participants|initiator_only`）、`saved_token_classes`。专业关键任务只省 `execution_tokens`，评分仍全员；`compute`/`scoring_agents` 保留为兼容别名。
-- **P3 经济模式标记**：`economy` 返回 `sync_channel_not_ready=true`、`sync_channel_code=SYNC_CHANNEL_NOT_READY`，并在 warnings 说明 artifact sink / 哈希同步未闭合；不把 fused 同步当成可用生产路径。
-- **3.8.3 包**：`dist/twinsearth-w2m-dsh-plugin-3.8.3.tgz`，683 files；`pack.mjs --check` 压缩/内容一致；bytes/sha256 见同目录 `.tgz.sha256` 旁证。3.8.2 包保留为旧产物。
-- 边界：本轮只闭合字段与记录，不改变执行路由/transport；`manual_quality_gated` 尚不是已上线的融合默认。
 
 ### 历史版本 3.8.2 — 2026-11-28
 
@@ -358,7 +865,6 @@ All notable changes to this project are documented here.
 - 不改变 `transport:'auto'` 的旧回落语义；只有默认值和严格模式口径变化。
 - 不重新启用任何默认关闭的 P2P V2、Teams 或桌面输入控制能力。
 - 不包含键鼠注入、文件传输或跨平台输入协议。
-
 
 ## [3.7.1] — 2026-11-24
 
@@ -770,13 +1276,11 @@ All notable changes to this project are documented here.
 - **验证**：`npx eslint .` 0 error、`node scripts/layer-check.mjs` clean、`node scripts/scan-mojibake.mjs` clean、相关备份 suite 与 `test/client-bundle.test.mjs` 全绿。
 - **声明**：不 bump 版本（仍 3.5.0）、不跑 preflight、不提交。
 
-
 ### 面板凭据警告、恢复手册与 P0/P1 收尾（未发布）
 
 - 面板状态卡新增「备份范围」行（`data-w2m-backup-scopes`）与「已包含凭据」红色警告（`data-w2m-backup-secrets-warning`，仅当 `backupIncludeSecrets` 开启）；describe 载荷暴露 `scopes` / `include_secrets`。
 - 新增 `docs/RESTORE-RUNBOOK.md`：全新 `$DSH_HOME` 的恢复顺序（先装可重装依赖 `dsh-runtimes`/`node_modules`/`xray-proxy` → `restore --dry-run` → `--apply` → 身份/凭据按 P1 开关 → 逐项验收 → 回滚），并写明老快照的降级路径与已知边界。
 - 文档：BACKUP-SCOPE 标记 P1/P2 完成；BACKUP-DESIGN §27.4 更新。
-
 
 ### 备份范围扩围（P0/P1）：registry/config/state scopes 与覆盖率（未发布）
 
@@ -786,7 +1290,6 @@ All notable changes to this project are documented here.
 - **P1**：`backupIncludeSecrets` / `--include-secrets`（默认 **false**）；开启才备份 `.credentials.yaml`、`.anonymous-user-id`、`device.key`、`gpw-folders.json.key`，manifest 标 `secrets_included:true`，CLI 打印显著警告。面板状态卡红色警告尚未接（遗留 UI 项）。
 - **CLI/配置**：`run --scopes <list>`、`--include-secrets`；插件配置 `backupScopes` / `backupIncludeSecrets`；`cordis.patch.yml` 记录默认值。
 - **测试**：新增 `backup-scopes`（scope 规则/凭据开关/上限）、`backup-scope-run`（manifest 与回滚行为）、`backup-scope-restore`（注册表基底还原与文件写回）；已有备份套件相应更新。
-
 
 ### old/ 整文件副本：从副本还原、镜像 old/、verify 逐份解密（未发布）
 
@@ -820,17 +1323,14 @@ All notable changes to this project are documented here.
   不删、不做跨镜像去重。`verify` 只对**带 `full_copy` 的记录**解密副本，没有副本的记录仍只验 blocks。
 - **声明**：不 bump 版本（仍 3.5.0）、不跑 preflight、不提交。
 
-
 ### G5 运行时终审默认 nightly（未发布）
 
 - `backupRuntimeVerify` 的默认值从 `off` 改为 **`nightly`**：每次成功的定时备份（含补跑）之后异步跑一次终审并把记录写入 `state.last_runtime_verify`，面板默认显示的就是最新记录（仍带时间戳，不是实时保证）；显式 `backupRuntimeVerify: off` 可关闭，`?runtime=1` 仍可手动跑。
 - `cordis.patch.yml` 的 `dsh-backup` 行显式写 `backupRuntimeVerify: nightly`；测试更新默认断言与「显式 off 不跑、nightly 每个成功槽跑一次、失败只 warning」三组行为。
 
-
 ### 注册表写入的边界（一句话，未发布）
 
 - **注册表写入的边界（一句话）**：宿主内走 `ctx.workspaceRegistry` 服务（`attachSession` 先持久化再改内存），**不存在客户端回写竞态**；离线 CLI 走文件写 + `--watch` 复查，**只能缩小窗口、不能消除**——watch 结束后客户端一次保存仍可能移除登记（`residual_risk` 非空）。
-
 
 ### 宿主 register 的移动目录回退：按会话 header cwd 挂接（未发布）
 
@@ -885,7 +1385,6 @@ All notable changes to this project are documented here.
 - 安全边界不变：`backupEnabled:false` 仍可关闭定时器；备份目录/时间/范围/保留/加密全部可配置；未加密默认与 §25.0 一致。
 - 测试：`backup-wiring` 断言改为"随包启用 + 保留 22:00 默认槽"；文档同步更新。
 
-
 ### 备份面板解锁对话框（真正的模态，未发布）
 
 - **交互**：解锁卡标题栏新增可见的「解锁…」按钮（`data-w2m-backup-unlock-open`），打开真正的模态对话框（`data-w2m-backup-unlock-dialog`，`role="dialog"`、`aria-modal="true"`、`aria-labelledby` 指向标题；遮罩 `data-w2m-backup-unlock-overlay`）。×、Esc、点击遮罩关闭；打开时焦点进入对话框内第一个可用控件（`disabled`/`aria-disabled` 跳过），关闭后回到触发按钮；不锁 body 滚动。卡片的既有说明与按钮全部保留，行为不变。
@@ -914,7 +1413,6 @@ All notable changes to this project are documented here.
 - 测试：镜像树内 junction 指向外部 → 拒绝且目标目录零写入；快照目录被 junction 顶替 → 拒绝；正常同步不受影响（23/23）。
 - 边界：守卫与原子写之间仍有毫秒级 TOCTOU；彻底关闭需要句柄级写入，当前不做承诺。
 
-
 ### 三条边界的真机加固：register watch + 宿主服务、缓存运行时终审、renumber 追加分支可达性（未发布）
 
 - **A · register vs 运行中的客户端**：调查确认安装的 Harness 提供可被插件 `ctx` 访问的宿主服务 **`ctx.workspaceRegistry`**（`@deepseek-ai/dsh-workspace`：拥有内存工作区域 + `storages/workspace.json`，先持久化再发 `domain/changed`，GUI 读投影）。新增 `registerThroughHost()` —— `resolveByPath`/`create` + `attachSession(sessionId)`，**不写文件**，因此没有可被客户端保存覆盖的文件级写入；面板路由 `POST /api/w2m/backup/register {confirm:"register", session_ids}` 优先走它（响应 `via:"host-service"`、`residual_risk:null`）。宿主没有该服务时（或离线 CLI）退回文件路径：`w2m-backup register --session <id> --watch <minutes>` 在 apply 成功后按 2/8/20/60 s、之后每 60 s 采样直到分钟预算，发现被覆盖就用 `recheckRegistry` 重放**同一 plan**（不写第二份注册表副本），报告 `watch:{minutes,samples,clobbered,reapplied,stable_at}`；文本/JSON 均带一行诚实残余风险 `a client save after the watch window can still remove it; re-run or enable the plugin route`。面板状态卡新增「修复注册表」按钮（登记勾选会话，无勾选则登记未登记会话）并显示登记/已存在/被覆盖/已重放计数；残余风险只在 file-write 路径渲染。**诚实的边界**：watch 只缩小并量化窗口、不消除它；宿主服务也有自身边界（`attachSession` 要求会话被 `sessionPersistence` 认识且 header cwd realpath 到工作区，cwd 已消失的灾难恢复会话不接，由 CLI + watch 兜住）。
@@ -930,7 +1428,6 @@ All notable changes to this project are documented here.
 - **配置 / CLI / 面板**：配置 `backupAccountBinding: boolean`（默认 `true`；`cordis.patch.yml` 的 dsh-backup 行显式 `true`）；成功后绑定、失败只 warning、不改 `ok`。CLI `w2m-backup unlock --account-id <id>`、`unlock --check --account-id <id>`、`run --account-id <id>`（成功后绑定；CLI 不自己读宿主 id，避免可手填的"账户凭据"）；面板解锁卡新增账户行三态：一致 →「本机账户与原账户一致，可直接解锁」+ 可点按钮；不一致 →「当前账户不是原账户：请使用解锁密码」+ 按钮禁用；读不到 → 提示改用密码；未绑定则原卡片不变。新增 6 个 i18n 键与 `BACKUP_ACCOUNT_MISMATCH` 的 reason 文案映射。
 - **测试**：`backup-keystore` +4（绑定后无 machine key 可开且 DEK 不变；错 id 被拒但 machine/password 仍可开；重绑 no-op、换绑具名拒绝且文件不变；非法 id 零写入 + `account_binding` 元数据）；`backup-access` +3（describe 报告 bound/matched 且 JSON 不泄露完整 id；mismatch+password 走密码成功；mismatch 无密码 → `BACKUP_NO_PERMISSION` 且 attempts 具名）；`backup-run` +3（配置归一化；路由用假 `deepseekAccount` 比对/绑定关闭时 `matched:null`；Windows DPAPI 下 run 后自动绑定并经 account 解锁；CLI `--account-id` 解析/真实入口/JSON 形状/人类输出脱敏/usage）；`client-bundle` +2（账户路径三态与按钮禁用、字典与 reason 映射）。无新增测试文件，`package.json#scripts.test` 不变。
 - **文档**：`docs/BACKUP-DESIGN.md` 新增 §25「账户 ID 绑定解锁（用户决定）」并更新 §6/§11/§12/§18 相邻注记；`docs/SPIKE-ACCOUNT-KEK.md` 顶部加"决定更新"短记指向 §25（不改写原测量）。**诚实边界**：见 §25.1/§25.7；旧快照目录里的 `keys.json` 副本要等下一次快照才有绑定；真实仓库迁移（`bindAccount` 一行命令）由 lead 执行，不在本次代码任务内；不 bump 版本号、不跑 preflight、不提交。
-
 
 ### 备份轮转 `--old-format full`：字面兼容的整文件加密副本（P2，未发布）
 
@@ -954,7 +1451,6 @@ All notable changes to this project are documented here.
 - 新增 `addPasswordEnvelope` + `setRepositoryPassword`（`src/backup/keystore.mjs`）与 CLI `w2m-backup unlock --set-password`：用现有凭据打开 → 同一 DEK 再包一个 password 信封（scrypt）→ 原 `keys.json` 复制为 `.bak-<ts>` → 原子写 → **只用一个密码单独解一次并与 DEK 比对**。密码只从 stdin 或 `W2M_BACKUP_PASSWORD` 读取（绝不 argv/配置），最短 8 字节，重复调用 no-op。
 - 测试：`backup-keystore` 覆盖"machine-only 仓库补 password 后仅凭密码可开且 DEK 不变""错误密码被拒""重复调用不重写""短密码拒绝且文件不变""写前备份存在"。
 - 诚实边界：已有 password 信封不会被覆盖——**换密码**（轮换）尚未实现，需要"旧凭据解开→移除旧 password→写新"的命令；本机真实仓库已补 password 信封（密码文件在 `C:\Users\fangw\w2m-backup-unlock-password.txt`，请抄入密码管理器后删除）。
-
 
 ### v3.5.0 「编队版本」看板卡片（UI 半，未发布）
 
@@ -1163,7 +1659,6 @@ All notable changes to this project are documented here.
 - **复盘加固（同日）**：① 无凭据的首次运行不再创建半个仓库；② `run --dry-run` 真正零写入（不建目录、不取锁、不解锁）；③ 多会话还原的注册表改为"整次还原一个文档"，修掉 last-write-wins；④ 支持还原到全新 home（显式 `--workspace-path` 时创建最小注册表），并拒绝凭空建库；⑤ 运行时批量校验在真实仓库上暴露 V8 字符串上限（`Invalid string length`）与 Electron 堆崩溃（exit 134），改为"小批 JSON + 大会话 NDJSON 流式"，真实 15 会话计划通过；⑥ 归档包可**直接还原**（`restore --archive`，与仓库还原同一套门禁），补齐计划 4.3 的"可还原"；⑦ 还原前副本按 N 份保留；⑧ identical 会话跳过重写；⑨ verify 增加 descriptor 检查与 old 记录摘要重建；⑩ 新增 4 个 v3.4.8 路由行为用例（确认令牌、未建库状态、Windows 真实 DPAPI 全链路）。
 - **真实闭环（默认仓库 `D:\DeepSeekHarness\BackUP`，2026-11-17）**：`unlock` 报 `machine` 信封、本机可用；`verify` 2 快照 / 32 文件 / 337.4 MB / 108 块全部解块验签通过，30/30 "未来追加"模拟通过（49.1 s）；`archive --scope all` 把 16 文件打成 168.7 MB tar → 164.7 MB `.tar.zst`（2.3 s）；`restore` 计划把 15 份会话全部交给安装的 Harness 终审通过（15/15），识别出 13 份 identical、2 份 conflict（备份之后 DSH 又写过这些活会话），dry-run 零写入；来自未注册工作区的会话被默认拒绝，并以 `--workspace-path` 显式挂接后才进入计划。
 
-
 ### 备份引擎、22:00 定时与旧版本轮转（v3.4.7）
 
 - 新增 `src/backup/engine.mjs`：一次备份 = 锁 → 建库 → 开 KEK → 扫描 → 按 scope 选会话 → 写缺失块（内容寻址去重）→ 提交快照 → 轮转。第二次未改动备份 `blocks_new = 0`（单测断言），备份前后源目录字节与 mtime 不变。
@@ -1235,8 +1730,6 @@ All notable changes to this project are documented here.
   - 队列浮标监听 `/api/w2m/composer/journal?list=1`（dsh-queue-journal 未启用时隐藏，启用后才启动队列存储）；
   - 决策中心浮标监听 `/api/w2m/decisions`（dsh-decision-center 未启用时隐藏）；
   - 统一 `watchSubpluginRoute` 每 5 秒复核，禁用后抽屉自动关闭，重新启用后恢复。
-
-
 
 ## [3.4.3] - 2026-11-15
 
@@ -1310,7 +1803,6 @@ All notable changes to this project are documented here.
 - **新版 healthz**：`features` 增加 `relay-cluster-sync-v1`（仅 cluster 启用时），新增 `cluster` 诊断对象（node_id/peers/last_sync_at/next_sync_at/last_ok/imported counts）。
 - **部署**：`W2M_RELAY_VERSION=3.0.0` 报告 relay 3.0.0；参数 `--cluster-peers/--cluster-secret/--cluster-node-id/--cluster-sync-ms`（或 `W2M_RELAY_*` env）；滚动重启脚本 `deploy/relay/rolling-restart.sh`，手册 `docs/RELAY-V3.0.0-DEPLOY-RUNBOOK.md`。
 - 设计/验证：`docs/RELAY-CLUSTER-SYNC-DESIGN-v3.0.0.md`、`docs/RELAY-CLUSTER-SYNC-V3.0.0-VERIFICATION.md`（本地：cluster 单元 16/16、三 relay 集成 2/2、relay+health 回归 209/209、capabilities 5/5、eslint 0）。
-
 
 ### 插件侧
 
@@ -1897,8 +2389,6 @@ All notable changes to this project are documented here.
 - 编队绑定：w2m_status 新增 fleet 诊断块与 FLEET_UNBOUND；token 有效但 fleet_id=null 且已配置 fleetKey 时，启动路径自动重新准入，避免“只在全部机器、不在本编队”。
 - 文件传输：want-block 协议（窗口、逐块校验、续传）与 sender/receiver 双角色 E2E 脚本。
 - 测试：chacha 回退（Node + Electron）、fleet-binding、xfer 套件。
-
-
 
 ## [2.0.7] - 2026-10-29
 
@@ -4887,7 +5377,6 @@ machine in the same fleet can fetch it back by hash.**
 > write is evidence of lag, not of failure -- and the way to tell them apart is to wait and re-read, which is
 > cheaper than re-cutting a release. 1.0.8 stands as the current version because it is already published and is the
 > one `latest` names; 1.0.7 is deprecated pointing here rather than left to look like a distinct release.
-
 
 **The fleet sync channel, both directions: a machine can publish its collective memory to the relay and another
 machine in the same fleet can fetch it back by hash.**
@@ -11392,7 +11881,6 @@ without it. The reason code blamed the one component that was up to date.
 > the step this release skipped. The tag and the npm version stay as published history; they are simply
 > not installable.
 
-
 ### Added
 
 * **A dispatch-target control inside the chat composer.** A client half registers into
@@ -12764,7 +13252,6 @@ invariant a drifting implementation breaks slowly and invisibly.
   non-blocking job with the workflow token; the same code paths are covered by
   mocked tests in the blocking matrix.
 
-
 All notable changes to this project are documented here.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
@@ -12948,7 +13435,3 @@ First release. Scope: **one DeepSeek account, one instruction, several machines 
 - **测试**：`backup-keystore`（默认 none 无凭据开、PIN 建 sealed、open→sealed 删除 open、disable-protection 回 open、open 混存拒绝、DEK 不回显、模式解析优先级）；`backup-crypto`（open 记录/attempts/畸形拒绝）；`backup-access`（describe 三态 + 无凭据 unlock）；`backup-engine`（默认 none/PIN sealed/非法模式/矛盾组合）；`backup-run`（配置、路由默认 none、CLI encrypt/set-password/disable 与退出码）；`backup-verify`/`backup-restore`（none 模式无需密码）；`client-bundle`（三态解锁卡 + 徽标 + 新字典键）。既有 fixture 传密码的建库仍是 sealed。
 - **文档**：`docs/BACKUP-DESIGN.md` 新增 §25.0（用户最终决定：不是绝对保密；三态表；保护/不保护什么；何时才值得 sealed + 强密码）并重写 §25 的账户诚实声明、更新 §6/§8/§10/§11/§12；`docs/SPIKE-ACCOUNT-KEK.md` 新增 §9「用户最终决定：便捷优先」（不改写 §4-§8 的测量）。
 - **验证**：`npx eslint .` 0 error；`node scripts/layer-check.mjs`、`node scripts/scan-mojibake.mjs` clean；`backup-keystore`、`backup-crypto`、`backup-access`、`backup-engine`、`backup-run`、`backup-restore`、`backup-verify`、`backup-gc`、`backup-mirror`、`backup-wiring`、`backup-rotation`、`backup-layout`、`client-bundle`、`backup-runtime` 全绿；`node scripts/pack.mjs` 打包一次。**不 bump 版本号、不跑 preflight、不提交。**
-
-
-
-

@@ -11,7 +11,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, isAbsolute } from 'node:path';
 
 import {
   MACHINE_KEY_FORMAT,
@@ -20,6 +20,7 @@ import {
   loadMachineSecret,
   machineKeyPath,
   protectSecret,
+  resolvePowershell,
   unprotectSecret,
 } from '../src/backup/machine-key.mjs';
 import { tempDir } from './helpers/backup-fixture.mjs';
@@ -41,6 +42,12 @@ function fakeRunner(command, args, input = '') {
 }
 
 describe('machine-key: DPAPI transport on this machine', () => {
+  it('resolves PowerShell from System32, so a narrow PATH does not disable DPAPI', { skip: WIN32 ? false : 'DPAPI is Windows-only' }, () => {
+    const executable = resolvePowershell({ platform: 'win32' });
+    assert.equal(isAbsolute(executable), true, executable);
+    assert.equal(existsSync(executable), true, executable);
+  });
+
   it('protects and unprotects 32 bytes through a real PowerShell round trip', { skip: WIN32 ? false : 'DPAPI is Windows-only' }, () => {
     const secret = Buffer.from(Array.from({ length: 32 }, (_, index) => index + 1));
     const protectedSecret = protectSecret(secret);

@@ -78,6 +78,9 @@ export function createProjectRefs({ now = () => Date.now(), onEvent = null, idPr
     if (row.head_commit !== undefined && row.head_commit !== null) normalized.head_commit = SHA.test(String(row.head_commit)) ? String(row.head_commit) : null;
     if (row.conflict_sha256 !== undefined && row.conflict_sha256 !== null) normalized.conflict_sha256 = PATCH.test(String(row.conflict_sha256)) ? String(row.conflict_sha256) : null;
     if (row.settled_at !== undefined && row.settled_at !== null) normalized.settled_at = asIso(row.settled_at);
+    if (row.claimed_by !== undefined && row.claimed_by !== null) normalized.claimed_by = String(row.claimed_by);
+    if (Number.isFinite(row.claimed_until_ms)) normalized.claimed_until_ms = row.claimed_until_ms;
+    if (row.evidence !== undefined && row.evidence !== null && typeof row.evidence === 'object') normalized.evidence = copy(row.evidence);
     return normalized;
   };
   return {
@@ -130,11 +133,50 @@ export function createProjectRefs({ now = () => Date.now(), onEvent = null, idPr
       emit('merge.queued', { ...item });
       return { ok: true, already_merged: false, item: { ...item } };
     },
-    /** Record a terminal outcome. Only 'merged' advances the branch, and only from the recorded base. */
-    complete({ queueId, outcome, headCommit = null, conflictSha256 = null }) {
+    /**
+     * Claim a queued item for one worker. A claim is a lease, not a lock forever: an expired claim is
+     * reclaimable, which is what keeps a crashed worker from parking a patch in the queue silently.
+     */
+    claim({ queueId, holder, ttlMs = 600_000 }) {
       const item = items.get(queueId);
       if (item === undefined) return { ok: false, code: 'MERGE_ITEM_NOT_FOUND' };
       if (item.state !== 'queued') return { ok: false, code: 'MERGE_ITEM_ALREADY_SETTLED', state: item.state };
+      if (typeof holder !== 'string' || holder === '') return { ok: false, code: 'INVALID_HOLDER' };
+      const at = now();
+      if (item.claimed_until_ms !== undefined && item.claimed_until_ms > at && item.claimed_by !== holder) {
+        return { ok: false, code: 'MERGE_ITEM_CLAIMED', claimed_by: item.claimed_by, claimed_until: new Date(item.claimed_until_ms).toISOString() };
+      }
+      if (item.claimed_until_ms !== undefined && item.claimed_until_ms <= at && item.claimed_by !== undefined) {
+        emit('merge.claim_expired', { ...item, expired_holder: item.claimed_by });
+      }
+      const ttl = Number.isFinite(ttlMs) && ttlMs > 0 ? Math.min(ttlMs, 24 * 60 * 60 * 1000) : 600_000;
+      item.claimed_by = holder;
+      item.claimed_until_ms = at + ttl;
+      item.claimed_at = new Date(at).toISOString();
+      emit('merge.claimed', { ...item });
+      return { ok: true, item: { ...item } };
+    },
+    release({ queueId, holder }) {
+      const item = items.get(queueId);
+      if (item === undefined) return { ok: false, code: 'MERGE_ITEM_NOT_FOUND' };
+      if (item.state !== 'queued') return { ok: false, code: 'MERGE_ITEM_ALREADY_SETTLED', state: item.state };
+      if (typeof holder !== 'string' || holder === '' || item.claimed_by !== holder) {
+        return { ok: false, code: 'MERGE_ITEM_NOT_CLAIMER', claimed_by: item.claimed_by ?? null };
+      }
+      delete item.claimed_by;
+      delete item.claimed_until_ms;
+      delete item.claimed_at;
+      emit('merge.released', { ...item });
+      return { ok: true, item: { ...item } };
+    },
+    /** Record a terminal outcome. Only 'merged' advances the branch, and only from the recorded base. */
+    complete({ queueId, outcome, headCommit = null, conflictSha256 = null, holder = null, evidence = null }) {
+      const item = items.get(queueId);
+      if (item === undefined) return { ok: false, code: 'MERGE_ITEM_NOT_FOUND' };
+      if (item.state !== 'queued') return { ok: false, code: 'MERGE_ITEM_ALREADY_SETTLED', state: item.state };
+      if (holder !== null && item.claimed_by !== undefined && item.claimed_by !== holder) {
+        return { ok: false, code: 'MERGE_ITEM_NOT_CLAIMER', claimed_by: item.claimed_by };
+      }
       if (!['merged', 'conflict', 'failed'].includes(outcome)) return { ok: false, code: 'INVALID_OUTCOME', outcome };
       if (outcome === 'merged') {
         const moved = this.advance({ projectId: item.project_id, branch: item.branch, from: item.base_commit, to: headCommit });
@@ -144,6 +186,9 @@ export function createProjectRefs({ now = () => Date.now(), onEvent = null, idPr
       item.head_commit = outcome === 'merged' ? String(headCommit) : null;
       item.conflict_sha256 = outcome === 'conflict' && PATCH.test(String(conflictSha256)) ? String(conflictSha256) : null;
       item.settled_at = new Date(now()).toISOString();
+      if (evidence !== null && typeof evidence === 'object') item.evidence = copy(evidence);
+      delete item.claimed_by;
+      delete item.claimed_until_ms;
       emit('merge.' + outcome, { ...item });
       return { ok: true, item: { ...item } };
     },
@@ -151,6 +196,24 @@ export function createProjectRefs({ now = () => Date.now(), onEvent = null, idPr
       return [...items.values()]
         .filter((item) => item.project_id === projectId && (branch === null || item.branch === branch))
         .map((item) => ({ ...item }));
+    },
+    /**
+     * Release claims whose lease ran out, so a crashed worker cannot park a patch forever. Claim
+     * already does this lazily for the one item it touches; the reaper sweeps every queue.
+     */
+    reapExpiredClaims() {
+      const at = now();
+      const reaped = [];
+      for (const item of items.values()) {
+        if (item.state !== 'queued') continue;
+        if (item.claimed_until_ms === undefined || item.claimed_until_ms > at) continue;
+        reaped.push({ queue_id: item.queue_id, project_id: item.project_id, branch: item.branch, holder: item.claimed_by ?? null });
+        emit('merge.claim_expired', { ...item, expired_holder: item.claimed_by ?? null });
+        delete item.claimed_by;
+        delete item.claimed_until_ms;
+        delete item.claimed_at;
+      }
+      return reaped;
     },
     /** Serialisable copy of every branch head and merge-queue item (cross-relay merge / persistence). */
     snapshot() {

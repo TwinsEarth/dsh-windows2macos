@@ -28,6 +28,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 
 import { MAX_SIGNAL_BYTES, WEBRTC_PROTOCOL, parseBoundedJson } from './protocol.mjs';
+import { TRANSPORT_CAPABILITY_KEYS } from './path-class.mjs';
 
 /** WebSocket opcodes used by the server. */
 const OPCODE = Object.freeze({ TEXT: 0x1, CLOSE: 0x8, PING: 0x9, PONG: 0xa });
@@ -62,6 +63,23 @@ export const SIGNAL_SERVER_CODE = Object.freeze({
  */
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Keep only the transport capability keys this protocol defines, with boolean values. Unknown
+ * keys are dropped rather than forwarded: the signaling socket is not a general-purpose metadata
+ * channel, and an old peer must see "absent" as "unsupported".
+ *
+ * @param {unknown} value
+ * @returns {Record<string, boolean> | null}
+ */
+export function sanitizeTransportCapabilities(value) {
+  if (!isRecord(value)) return null;
+  const out = {};
+  for (const key of TRANSPORT_CAPABILITY_KEYS) {
+    if (typeof value[key] === 'boolean') out[key] = value[key];
+  }
+  return Object.keys(out).length === 0 ? null : out;
 }
 
 /**
@@ -217,20 +235,51 @@ export async function createSignalingServer({
   const counters = { connections: 0, joins: 0, signals: 0, rejected: 0, max_rooms: 0 };
 
   const httpServer = createServer((request, response) => {
-    if (request.url === '/health' || request.url?.startsWith('/health?')) {
+    const requestUrl = request.url ?? '/';
+    if (requestUrl === '/health' || requestUrl.startsWith('/health?') || requestUrl === '/healthz' || requestUrl.startsWith('/healthz?')) {
       const body = JSON.stringify({
         ok: true,
         protocol: WEBRTC_PROTOCOL,
+        service: 'w2m-webrtc-signal',
+        websocket_path: path,
         rooms: rooms.size,
         peers: [...rooms.values()].reduce((total, room) => total + room.size, 0),
         uptime_ms: Date.now() - startedAt,
+        counters: { ...counters },
       });
       response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
       response.end(body);
       return;
     }
+    // A plain GET to the upgrade path is not a missing route. Returning 404 here is what made the
+    // 2026-11-30 fleet test blame a healthy server: the only way to use this path is an RFC 6455
+    // upgrade, so the honest answer is 426 with the path and the protocol in the body.
+    if (requestUrl === path || requestUrl.startsWith(`${path}?`)) {
+      const body = JSON.stringify({
+        ok: false,
+        error: 'upgrade_required',
+        protocol: WEBRTC_PROTOCOL,
+        websocket_path: path,
+        detail: 'this path only accepts a WebSocket upgrade (RFC 6455), not a plain HTTP GET',
+      });
+      response.writeHead(426, {
+        'content-type': 'application/json',
+        'cache-control': 'no-store',
+        connection: 'close',
+        upgrade: 'websocket',
+      });
+      response.end(body);
+      return;
+    }
     response.writeHead(404, { 'content-type': 'application/json' });
-    response.end(JSON.stringify({ ok: false, error: 'not_found' }));
+    response.end(
+      JSON.stringify({
+        ok: false,
+        error: 'not_found',
+        health_paths: ['/health', '/healthz'],
+        websocket_path: path,
+      }),
+    );
   });
 
   /**
@@ -296,6 +345,7 @@ export async function createSignalingServer({
         const role = message.role;
         const peerId = message.peer;
         const protocol = message.protocol ?? WEBRTC_PROTOCOL;
+        const capabilities = sanitizeTransportCapabilities(message.capabilities);
         if (typeof roomName !== 'string' || roomName.length === 0 || roomName.length > 128) {
           closeWithError(connection, SIGNAL_SERVER_CODE.BAD_JOIN, 'room must be 1..128 chars');
           return;
@@ -335,6 +385,7 @@ export async function createSignalingServer({
         connection.room = roomName;
         connection.role = role;
         connection.peerId = peerId;
+        connection.capabilities = capabilities;
         counters.joins += 1;
         const other = [...room.entries()].find(([otherRole]) => otherRole !== role);
         connection.send({
@@ -343,9 +394,10 @@ export async function createSignalingServer({
           role,
           peer: other?.[1]?.peerId ?? null,
           protocol,
+          capabilities: other?.[1]?.capabilities ?? null,
         });
         if (other !== undefined) {
-          other[1].send({ type: 'peer-joined', peer: peerId, role });
+          other[1].send({ type: 'peer-joined', peer: peerId, role, capabilities });
         }
         return;
       }

@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createHmac } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -1213,6 +1214,44 @@ describe('leases (§4.3)', () => {
     const hb = state.heartbeat({ task_id: created.task_id, machine_id: 'm1' });
     assert.equal(hb.cancel, false);
     assert.equal(lease.state, 'running');
+  });
+
+  it('de-duplicates a caller-supplied target list before building leases', () => {
+    const state = new RabbitState({ now: () => T0 });
+    state.pair({ pairing_code: state.createPairingCode(), machine_id: 'm1' });
+    state.pair({ pairing_code: state.createPairingCode(), machine_id: 'm2' });
+    const created = state.createTask(taskBody({ target_machines: ['m2', 'm2'] }));
+    const task = state.getTask(created.task_id);
+    assert.equal(task.leases.size, 1, 'a repeated id is one target, not two');
+    assert.equal(task.leases.has('m2'), true);
+  });
+
+  it('a terminal result after lease expiry is a late report, not a dead machine', () => {
+    const clock = makeClock();
+    const state = new RabbitState({ now: clock.now });
+    state.pair({ pairing_code: state.createPairingCode(), machine_id: 'm1' });
+    const created = state.createTask(taskBody());
+    const task = state.getTask(created.task_id);
+    const lease = task.leases.get('m1');
+
+    clock.advance(50_000);
+    assert.equal(state.sweepExpired().length, 1);
+    assert.equal(lease.state, 'expired');
+    assert.equal(task.degraded, 'partial');
+
+    clock.advance(10_000);
+    state.submitResult(envelopeForTask(created.task_id, 'm1'));
+
+    assert.equal(lease.state, 'done');
+    assert.equal(lease.late_result, true, 'the report arrived after the lease window');
+    assert.equal(lease.late_by_ms, 10_000, 'late by the distance past the lease deadline');
+    assert.equal(task.degraded, null, 'no failed lease remains, so the task is no longer degraded');
+
+    const agg = aggregateTask(state, created.task_id);
+    assert.equal(agg.status, 'consistent');
+    assert.equal(agg.counts.late_results, 1);
+    assert.equal(agg.machines[0].late_result, true);
+    assert.equal(agg.machines[0].late_by_ms, 10_000);
   });
 
   it('heartbeat validates phase/progress and unknown tasks', async () => {
@@ -4753,12 +4792,17 @@ describe('project room routes', () => {
     });
   });
 
-  it('requires the operator token to create a project or add a member', async () => {
+  it('lets a paired device create a project but refuses an anonymous caller', async () => {
     await withRelay({}, async (relay) => {
       const device = await pairDevice(relay, 'm-room-3');
-      const denied = await request(relay.url + '/v1/projects', { method: 'POST', token: device.token, body: { name: 'nope' } });
+      const created = await request(relay.url + '/v1/projects', { method: 'POST', token: device.token, body: { name: 'mine' } });
+      assert.equal(created.status, 200, created.text);
+      assert.equal(created.json.project.members[0].kind, 'machine');
+      assert.equal(created.json.project.members[0].id, 'm-room-3');
+      assert.equal(created.json.project.members[0].role, 'owner');
+      const denied = await request(relay.url + '/v1/projects', { method: 'POST', body: { name: 'nope' } });
       assert.equal(denied.status, 401);
-      assert.equal(denied.json.error.code, 'OPERATOR_REQUIRED');
+      assert.equal(denied.json.error.code, 'UNAUTHORIZED');
     });
   });
 
@@ -5185,6 +5229,243 @@ describe('grant TOFU offer', () => {
         assert.equal(offer.event.operator_key?.key_id, keys.keyId, 'the offer carries the operator key for the TOFU pin');
         assert.equal(offer.event.grant?.grant_id, grant.grant_id);
       } finally { unsubscribe(); }
+    });
+  });
+});
+
+describe('P0 collaboration closure routes', () => {
+  it('gates merge on an approved review, enforces claim ownership, and lets a project owner write settings', async () => {
+    await withRelay({ metrics: true }, async (relay) => {
+      const owner = await pairDevice(relay, 'm-p0-owner');
+      const reviewer = await pairDevice(relay, 'm-p0-reviewer');
+      const outsider = await pairDevice(relay, 'm-p0-outsider');
+
+      const created = await request(relay.url + '/v1/projects', { method: 'POST', token: owner.token, body: { name: 'p0-room' } });
+      assert.equal(created.status, 200, created.text);
+      const projectId = created.json.project.project.project_id;
+      assert.equal(created.json.project.members[0].kind, 'machine');
+      assert.equal(created.json.project.members[0].role, 'owner');
+
+      const added = await request(relay.url + '/v1/projects/' + projectId + '/members', {
+        method: 'POST', token: owner.token,
+        body: { member: { kind: 'machine', id: 'm-p0-reviewer' }, role: 'maintainer' },
+      });
+      assert.equal(added.status, 200, added.text);
+
+      const settings = await request(relay.url + '/v1/projects/' + projectId + '/settings', {
+        method: 'POST', token: owner.token, body: { settings: { merge_requires_review: true } },
+      });
+      assert.equal(settings.status, 200, settings.text);
+      assert.equal(settings.json.settings.merge_requires_review, true);
+
+      const outsiderWrite = await request(relay.url + '/v1/projects/' + projectId + '/settings', {
+        method: 'POST', token: outsider.token, body: { settings: { merge_requires_tests: true } },
+      });
+      assert.equal(outsiderWrite.status, 403);
+      assert.equal(outsiderWrite.json.error.code, 'FORBIDDEN_ACTION');
+
+      const sha = 'a'.repeat(64);
+      const queueUrl = relay.url + '/v1/projects/' + projectId + '/merge-queue';
+      const base = 'b'.repeat(40);
+      const refused = await request(queueUrl, { method: 'POST', token: OP, body: { branch: 'main', patch_sha256: sha, base_commit: base } });
+      assert.equal(refused.status, 409);
+      assert.equal(refused.json.code, 'REVIEW_REQUIRED');
+
+      const review = await request(relay.url + '/v1/projects/' + projectId + '/reviews', {
+        method: 'POST', token: owner.token,
+        body: { target: { kind: 'patch', sha256: sha }, reviewers: [{ kind: 'machine', id: 'm-p0-reviewer' }], required_approvals: 1 },
+      });
+      assert.equal(review.status, 200, review.text);
+      const reviewId = review.json.review.review_id;
+      assert.equal(review.json.review.status, 'pending');
+
+      const pendingGate = await request(relay.url + '/v1/projects/' + projectId + '/reviews/gate?sha256=' + sha, { token: reviewer.token });
+      assert.equal(pendingGate.status, 409);
+      assert.equal(pendingGate.json.code, 'REVIEW_REQUIRED');
+
+      const approved = await request(relay.url + '/v1/projects/' + projectId + '/reviews/' + reviewId + '/decisions', {
+        method: 'POST', token: reviewer.token, body: { decision: 'approve', comment: 'looks right' },
+      });
+      assert.equal(approved.status, 200, approved.text);
+      assert.equal(approved.json.review.status, 'approved');
+
+      const approvedGate = await request(relay.url + '/v1/projects/' + projectId + '/reviews/gate?sha256=' + sha, { token: reviewer.token });
+      assert.equal(approvedGate.status, 200, approvedGate.text);
+      assert.equal(approvedGate.json.review_id, reviewId);
+
+      const queued = await request(queueUrl, { method: 'POST', token: OP, body: { branch: 'main', patch_sha256: sha, base_commit: base } });
+      assert.equal(queued.status, 200, queued.text);
+      const queueId = queued.json.item.queue_id;
+
+      const claimed = await request(queueUrl + '/' + queueId + '/claim', { method: 'POST', token: reviewer.token, body: {} });
+      assert.equal(claimed.status, 200, claimed.text);
+      assert.equal(claimed.json.item.claimed_by, 'm-p0-reviewer');
+
+      const secondClaim = await request(queueUrl + '/' + queueId + '/claim', { method: 'POST', token: owner.token, body: {} });
+      assert.equal(secondClaim.status, 409);
+      assert.equal(secondClaim.json.code, 'MERGE_ITEM_CLAIMED');
+
+      const settled = await request(queueUrl + '/' + queueId + '/complete', {
+        method: 'POST', token: reviewer.token,
+        body: { outcome: 'conflict', conflict_sha256: 'c'.repeat(64), holder: 'm-p0-reviewer', evidence: { worker: { outcome: 'conflict', duration_ms: 12, tests: null } } },
+      });
+      assert.equal(settled.status, 200, settled.text);
+      assert.equal(settled.json.item.state, 'conflict');
+
+      const room = await request(relay.url + '/v1/projects/' + projectId, { token: owner.token });
+      assert.equal(room.status, 200, room.text);
+      assert.equal(room.json.project.settings.merge_requires_review, true);
+
+      const events = await request(relay.url + '/v1/projects/' + projectId + '/events?since_seq=0', { token: owner.token });
+      assert.equal(events.status, 200, events.text);
+      assert.ok(events.json.events.some((event) => event.type === 'project.settings_updated'));
+      assert.ok(events.json.events.some((event) => event.type === 'review.approved'));
+      assert.ok(events.json.events.some((event) => event.type === 'merge.conflict'));
+
+      const unauthorizedReap = await request(relay.url + '/v1/runtime/reap', { method: 'POST', token: owner.token, body: {} });
+      assert.equal(unauthorizedReap.status, 401);
+      const reaped = await request(relay.url + '/v1/runtime/reap', { method: 'POST', token: OP, body: {} });
+      assert.equal(reaped.status, 200, reaped.text);
+      assert.equal(reaped.json.ok, true);
+      assert.equal(reaped.json.counts.merge_claims, 0);
+
+      const metrics = await request(relay.url + '/metrics');
+      assert.equal(metrics.status, 200, metrics.text);
+      // The 12 P0 collaboration series are live on the same scrape.
+      assert.match(metrics.text, /wm_review_pending 0/);
+      assert.match(metrics.text, /wm_review_requested_total\{target_kind="patch"\} 1/);
+      assert.match(metrics.text, /wm_review_decision_total\{decision="approve"\} 1/);
+      assert.match(metrics.text, /wm_review_latency_ms_count 1/);
+      assert.match(metrics.text, /wm_merge_gate_refused_total\{reason="REVIEW_REQUIRED"\} 1/);
+      assert.match(metrics.text, /wm_merge_enqueued_total\{branch="main"\} 1/);
+      assert.match(metrics.text, /wm_merge_queue_depth\{branch="main",project="[^"]+"\} 0/);
+      assert.match(metrics.text, /wm_project_room_writes_total\{action="settings_update"\} 1/);
+      assert.match(metrics.text, /wm_project_room_write_denied_total\{action="settings_update",reason="[A-Z_]+"\} 1/);
+    });
+  });
+
+  it('sweeps expired runtime leases on the timer, not only on the HTTP route', async () => {
+    await withRelay({ runtimeReapIntervalMs: 20, sweepIntervalMs: 0 }, async (relay) => {
+      assert.equal(relay.runtimeReapIntervalMs, 20);
+      assert.equal(relay.runtimeReapStatus(), null);
+      await sleep(80);
+      const status = relay.runtimeReapStatus();
+      assert.ok(status, 'the timer must have swept at least once');
+      assert.equal(status.source, 'timer');
+      assert.equal(status.ok, true);
+      assert.deepEqual(status.counts, { merge_claims: 0, lock_leases: 0, review_due_dates: 0 });
+    });
+  });
+
+  it('stops the runtime reap timer when the relay closes', async () => {
+    const relay = await startRelay({ runtimeReapIntervalMs: 20, sweepIntervalMs: 0 });
+    await sleep(60);
+    const before = relay.runtimeReapStatus();
+    assert.ok(before);
+    await relay.close();
+    await sleep(60);
+    assert.equal(relay.runtimeReapStatus().at, before.at);
+  });
+
+  it('issues short-lived TURN credentials to a paired device, never the shared secret', async () => {
+    await withRelay({
+      sweepIntervalMs: 0,
+      turn: { urls: ['turn:127.0.0.1:3479?transport=udp'], secret: 'turn-secret-test', ttlSeconds: 600 },
+    }, async (relay) => {
+      const device = await pairDevice(relay, 'm-turn');
+      const issued = await request(relay.url + '/v1/turn-credentials', { token: device.token });
+      assert.equal(issued.status, 200, issued.text);
+      assert.equal(issued.json.ok, true);
+      assert.deepEqual(issued.json.urls, ['turn:127.0.0.1:3479?transport=udp']);
+      assert.equal(issued.json.username, `${Math.floor((relay.state.nowMs() + 600_000) / 1000)}:m-turn`);
+      const expected = createHmac('sha1', 'turn-secret-test').update(issued.json.username).digest('base64');
+      assert.equal(issued.json.credential, expected);
+      assert.equal(issued.json.ttl_seconds, 600);
+      assert.equal(JSON.stringify(issued.json).includes('turn-secret-test'), false);
+
+      const short = await request(relay.url + '/v1/turn-credentials?ttl=1', { token: device.token });
+      assert.equal(short.status, 200, short.text);
+      assert.equal(short.json.ttl_seconds, 60);
+
+      const anonymous = await request(relay.url + '/v1/turn-credentials');
+      assert.equal(anonymous.status, 401);
+    });
+  });
+
+  it('a relay without TURN configuration says so instead of minting an empty credential', async () => {
+    await withRelay({ sweepIntervalMs: 0 }, async (relay) => {
+      const device = await pairDevice(relay, 'm-no-turn');
+      const issued = await request(relay.url + '/v1/turn-credentials', { token: device.token });
+      assert.equal(issued.status, 404, issued.text);
+      assert.equal(issued.json.error.detail.code, 'TURN_NOT_CONFIGURED');
+    });
+  });
+
+  it('starts and stops the relay-resident merge worker with the relay lifecycle', async () => {
+    const relay = await startRelay({
+      sweepIntervalMs: 0,
+      mergeWorker: {
+        enabled: true,
+        projectId: 'prj-worker-test',
+        repoDir: 'C:/w2m-test-repo',
+        patchDir: 'C:/w2m-test-patches',
+        intervalMs: 60_000,
+        holder: 'relay-test-worker',
+      },
+    });
+    assert.equal(relay.mergeWorker.enabled, true);
+    assert.equal(relay.mergeWorker.status().running, true);
+    assert.equal(relay.mergeWorker.status().holder, 'relay-test-worker');
+    await relay.close();
+    assert.equal(relay.mergeWorker.status().running, false);
+  });
+
+  it('binds the review gate to the queued patch, not to a caller-supplied sha', async () => {
+    await withRelay({ metrics: true }, async (relay) => {
+      const owner = await pairDevice(relay, 'm-bind-owner');
+      const reviewer = await pairDevice(relay, 'm-bind-reviewer');
+      const created = await request(relay.url + '/v1/projects', { method: 'POST', token: owner.token, body: { name: 'p0-bind' } });
+      assert.equal(created.status, 200, created.text);
+      const projectId = created.json.project.project.project_id;
+      const added = await request(relay.url + '/v1/projects/' + projectId + '/members', {
+        method: 'POST', token: owner.token,
+        body: { member: { kind: 'machine', id: 'm-bind-reviewer' }, role: 'maintainer' },
+      });
+      assert.equal(added.status, 200, added.text);
+
+      const queueUrl = relay.url + '/v1/projects/' + projectId + '/merge-queue';
+      const queuedSha = 'd'.repeat(64);
+      const otherSha = 'e'.repeat(64);
+      const queued = await request(queueUrl, { method: 'POST', token: OP, body: { branch: 'main', patch_sha256: queuedSha, base_commit: 'f'.repeat(40) } });
+      assert.equal(queued.status, 200, queued.text);
+      const queueId = queued.json.item.queue_id;
+
+      const settings = await request(relay.url + '/v1/projects/' + projectId + '/settings', {
+        method: 'POST', token: owner.token, body: { settings: { merge_requires_review: true } },
+      });
+      assert.equal(settings.status, 200, settings.text);
+
+      const review = await request(relay.url + '/v1/projects/' + projectId + '/reviews', {
+        method: 'POST', token: owner.token,
+        body: { target: { kind: 'patch', sha256: otherSha }, reviewers: [{ kind: 'machine', id: 'm-bind-reviewer' }], required_approvals: 1 },
+      });
+      assert.equal(review.status, 200, review.text);
+      const approved = await request(relay.url + '/v1/projects/' + projectId + '/reviews/' + review.json.review.review_id + '/decisions', {
+        method: 'POST', token: reviewer.token, body: { decision: 'approve' },
+      });
+      assert.equal(approved.status, 200, approved.text);
+
+      const bypass = await request(queueUrl + '/' + queueId + '/complete', {
+        method: 'POST', token: reviewer.token,
+        body: { outcome: 'failed', patch_sha256: otherSha, holder: 'm-bind-reviewer' },
+      });
+      assert.equal(bypass.status, 409, bypass.text);
+      assert.equal(bypass.json.code, 'MERGE_PATCH_BINDING_MISMATCH');
+      assert.equal(bypass.json.queue_patch_sha256, queuedSha);
+
+      const queue = await request(queueUrl, { token: owner.token });
+      assert.equal(queue.status, 200, queue.text);
+      assert.equal(queue.json.items.find((item) => item.queue_id === queueId).state, 'queued');
     });
   });
 });

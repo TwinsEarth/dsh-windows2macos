@@ -1,0 +1,228 @@
+{
+  "version": "3.8.3",
+  "case": "W2M-383-TEAMS-FLEET-JOINT",
+  "kind": "positive",
+  "requirement": "v3.8.3 delivers the Teams six-skill collaboration layer (umbrella + dispatch/review/reconcile/retro/status, disable-model-invocation, event routing, read-only w2m_team_skills); PlanB final-plan second-stage approval (stage in signed body, APPROVE-FINAL challenge, dispatch stage gate); native langgraph adapter (nodes/edges/router/checkpoint/cycle guard, named failures); P2P peer residency (pin/unpin, <dsh_home>/p2p-residency.json, bounded rehydrate). It also folds the previously unreleased P0.5/P1/P2/P3 and P-1 slices into 3.8.3.",
+  "machines": [
+    "TOFUTURE"
+  ],
+  "executed_at": "2026-11-29T23:28:42+08:00",
+  "executor": "agent",
+  "task_id": "w2m-task-383-teams-fleet-2026-11-29",
+  "commands": [
+    [
+      "node",
+      "--test",
+      "--test-force-exit",
+      "test/teams-plugin.test.mjs",
+      "test/team-approval-stage.test.mjs",
+      "test/langgraph-adapter.test.mjs",
+      "test/p2p-residency.test.mjs",
+      "test/teams-skill-registry.test.mjs",
+      "test/teams-skills-tool.test.mjs"
+    ],
+    [
+      "npm",
+      "run",
+      "test:fleet-joint"
+    ],
+    [
+      "node",
+      "--test",
+      "--test-force-exit",
+      "test/claims.test.mjs",
+      "test/tools-surface.test.mjs"
+    ]
+  ],
+  "result": {
+    "outcome": "ok",
+    "assertions": {
+      "teams_planb_langgraph_residency_tests": 52,
+      "teams_planb_langgraph_residency_failed": 0,
+      "fleet_joint_tests": 115,
+      "fleet_joint_failed": 0,
+      "claims_and_tool_surface_tests": 52,
+      "claims_and_tool_surface_failed": 0
+    },
+    "runtime_blockers": [
+      "With the default PATH, DPAPI probes report spawnSync powershell.exe ENOENT. Re-running the same backup suites with C:\\Windows\\System32\\WindowsPowerShell\\v1.0 on PATH passed.",
+      "With the default PATH, the M3 merge workflow reports spawnSync git ENOENT. Re-running it with D:\\Program Files\\Git\\cmd on PATH passed.",
+      "Desktop DSH remains 3.7.7 and 3.8.3 is not installed on the four machines; real UI and four-machine PlanA/PlanB remain unverified."
+    ]
+  },
+  "post_release": {
+    "recorded_at": "2026-11-30T02:55:00+08:00",
+    "git": {
+      "tag": "v3.8.3",
+      "tag_commit": "aa353cfedce07069889b2ddf874804cde807d3f5",
+      "branch": "release/v3.8.3",
+      "remote": "TwinsEarth/dsh-windows2macos",
+      "workflow_files_preserved": "Tag keeps previous .github/workflows because the release token lacked workflow scope; npm package excludes .github and matches 8bd17f8 pack bytes."
+    },
+    "npm": {
+      "registry": "https://registry.npmjs.org/",
+      "version": "3.8.3",
+      "latest": true,
+      "tarball_sha256": "5f3bc2c23b3ff52daae58752b711b29145d17888b39056c5093e869af5d71eaa",
+      "bytes": 3329978,
+      "files": 716
+    },
+    "github_release": {
+      "url": "https://github.com/TwinsEarth/dsh-windows2macos/releases/tag/v3.8.3",
+      "assets": [
+        "twinsearth-w2m-dsh-plugin-3.8.3.tgz",
+        "SHA256SUMS"
+      ],
+      "asset_digest": "sha256:5f3bc2c23b3ff52daae58752b711b29145d17888b39056c5093e869af5d71eaa"
+    },
+    "github_packages": {
+      "workflow_run_id": 46297036644,
+      "conclusion": "success",
+      "version": "3.8.3"
+    },
+    "full_suite": {
+      "command": "node scripts/run-declared-tests.mjs",
+      "tests": 5053,
+      "suites": 1128,
+      "pass": 5017,
+      "fail": 0,
+      "skipped": 36,
+      "duration_seconds": 1008,
+      "preflight": "16 pass / 0 fail / 1 accepted unverifiable"
+    },
+    "profile_install": {
+      "path": "C:\\Users\\fangw\\.dsh\\profiles\\desktop",
+      "package_json": "3.8.3",
+      "pnpm_lock": "3.8.3",
+      "node_modules": "3.8.3",
+      "pnpm": "11.28.5",
+      "supply_chain_policy": "Lockfile passes supply-chain policies",
+      "exit": 0
+    },
+    "profile_install_macos": {
+      "path": "/Users/fang/.dsh/profiles/desktop",
+      "package_json": "3.8.3",
+      "pnpm_lock": "3.8.3",
+      "node_modules": "3.8.3",
+      "pnpm": "11.28.5",
+      "minimumReleaseAgeExclude": "3.8.2, 3.8.3 appended",
+      "process_restarted": false
+    },
+    "planb": {
+      "round_id": "jr_618bdcf257ba1254da7ac951",
+      "status": "closed",
+      "ballots": 4,
+      "required_ballots": 4,
+      "winner_proposal_id": "pr_84e4889905a18e79",
+      "winner_machine_id": "14ba0e60-14f5-4ab8-a2fe-d7cd4f51d833",
+      "sum": 356,
+      "average": 89,
+      "final_sha256": "ee0bded5de00282dbb89bfcdbf1268f9d920420147e34dc8fbc998171c00a2ae",
+      "finalize": "run",
+      "final_plan_sha256": "57cfc69fa7931ae02a7f782d1ce675c0ceea969306bc39e00f80baa7cc7edb6f",
+      "final_approval_sha256": "4897d7a158da1569c78a0fa1ee0a0ddc8312c63ae52c3fadc0af82ed9e934b1c",
+      "dispatch_task_id": "01M8MGFZ7KB4M2B73BYXPQS6HD",
+      "execution_machine": "IM2A",
+      "execution_exit_code": 0,
+      "aggregate": "consistent",
+      "ballot_source": "local plugin service ballots injected through P2P BALLOT frames; not DSH UI sessions",
+      "d11_constraint": "live multi-machine contest still needs an active agent on each peer",
+      "peer_rounds_converged": "macmini / IM2A / HSD all tallied with same final_sha256"
+    },
+    "planb_real_sessions": {
+      "round_id": "jr_69809e0f682abe7d9c2b376b",
+      "status": "closed",
+      "participants": ["IM2A", "HSD"],
+      "im2a_session_id": "session-c74c338c-f4aa-4051-9b0a-be5a7e14202e",
+      "im2a_actions": ["open", "propose", "close_proposals", "tally(allow_partial=true)"],
+      "proposal_id": "pr_ccbbef152e55bb14",
+      "hsd_actions": ["score"],
+      "hsd_ballot_total": 90,
+      "hsd_judge": true,
+      "ballots": 1,
+      "partial": true,
+      "final_plan_sha256": "66ffade1432060dce93179d141b7178d71c930b62eefdfc9a969cdc65291a1b9",
+      "final_approval_sha256": "e651045187a0ae41ca088a93f01287f53ddc382999a15e7a529fd05a3f095f76",
+      "dispatch_task_id": "01M8MGPVH3BG6MY9GYZE2TZKNZ",
+      "aggregate": "consistent",
+      "conclusion": "jr_698 used judge=HSD, so only the judge ballot was final and the round was partial; this was a judge-topology limit, not proof that a 2-person round can never reach quorum. jr_79ad used judge=null with IM2A+HSD and reached 2/2 non-partial final ballots from two real DSH sessions."
+    },
+    "planb_real_quorum": {
+      "round_id": "jr_79ad6a4b857377f47f5e35de",
+      "status": "closed",
+      "participants": ["IM2A", "HSD"],
+      "judge_machine_id": null,
+      "im2a_session_id": "session-c74c338c-f4aa-4051-9b0a-be5a7e14202e",
+      "hsd_session_id": "session-12ba6e67-b2b0-43d4-8f65-fde2a2aefa5e",
+      "proposals": {
+        "IM2A": "pr_2f3cf70d74cc581c",
+        "HSD": "pr_d25af9a07e447f86"
+      },
+      "ballots": 2,
+      "required_ballots": 2,
+      "partial": false,
+      "missing_machine_ids": [],
+      "final_ballot_machine_ids": ["f4ac44d1-ca9f-4ce9-b714-048842804740", "1d1c0cd2-0268-456d-8ef1-be7116713e8b"],
+      "ballot_scores": {
+        "HSD": {"pr_2f3cf70d74cc581c": 91, "pr_d25af9a07e447f86": 86},
+        "IM2A": {"pr_2f3cf70d74cc581c": 90, "pr_d25af9a07e447f86": 88}
+      },
+      "winner_proposal_id": "pr_2f3cf70d74cc581c",
+      "winner_machine_id": "1d1c0cd2-0268-456d-8ef1-be7116713e8b",
+      "sum": 181,
+      "average": 90.5,
+      "final_sha256": "2fb3ecd78405fa3b74c11044d5378c044a0b1f2f0ac59763ad45f505ae9f7205",
+      "final_plan_sha256": "543610afb3a028c77e0b6340e81688a2acc7d5f15a03737600018c2ea7a21924",
+      "final_approval_sha256": "0ae3004d7831150861945ed6ca356981c1ba69115aa39af4f1c432d9c04fac2c",
+      "dispatch_task_id": "01M8MKBRJRSRCYF1DHKENA9QQY",
+      "execution_machine": "IM2A",
+      "execution_exit_code": 0,
+      "execution_stdout_sha256": "44ce64f1806e1aa8fa0bdd85b10e0413acd78557c88a8d52e94a0eb70f40b7ee",
+      "aggregate": "consistent",
+      "ballot_source": "two real DSH UI sessions, each proposed and scored; judge=null made both ballots final",
+      "hsd_round_state": "tallied (peer closeout not yet pushed)"
+    },
+    "sync_state": {
+      "ok": true,
+      "sent": ["macmini", "IM2A", "HSD"],
+      "failed": [],
+      "channels_secure": 3,
+      "frame_bytes_per_peer": 7897,
+      "total_bytes": 23691,
+      "peer_rounds": "scoring -> tallied on all three peers"
+    },
+    "data_plane_1mb": {
+      "bytes": 1048576,
+      "chunks": 6,
+      "sha256": "732212c6ec47e11dbb8caabe9a54110cf3297619010e5817ae3c7924a632bd6d",
+      "peers": {
+        "macmini": {
+          "ack": true,
+          "sink_file": "9ad39a05b0fb85748683b58d869b69b6.json",
+          "sha_match": true
+        },
+        "IM2A": {
+          "ack": true,
+          "sink_file": "eb04721804be1c578a5a545bea009fde.json",
+          "sha_match": true
+        },
+        "HSD": {
+          "ack": true,
+          "sink_file": "d0d98fac5d2b2bb62fb04c38b80aa838.json",
+          "sha_match": true
+        }
+      },
+      "transport": "webrtc-datachannel-over-turn",
+      "relay_used": false
+    },
+    "known_remaining": [
+      "DSH process still needs restart on all four machines to load installed 3.8.3.",
+      "IM2A and HSD profiles remain on 3.8.2; IM2A pnpm add reproduces EBADF symlink to .dsh/profiles/desktop and was rolled back.",
+      "Tag workflow files remain at previous version pending a workflow-scoped credential.",
+      "UI rendering of 3.8.3 remains unverified while TOFUTURE DSH is unable to start.",
+      "Closed state of jr_79ad is authoritative on initiator IM2A; HSD keeps a tallied copy until the next process-level publishRoundState/sync_state replay.",
+      "The two jr_79ad final ballots came from real DSH UI sessions; jr_618's plugin-service ballots are not session votes."
+    ]
+  },
+  "notes": "Targeted suites are code-level evidence. The full declared suite ran 5045 tests / 1128 suites / 4998 pass / 11 fail / 36 skip with the default PATH; two failures were the stale tarball and the tool-surface pin, both fixed before the final pack. The other nine failures are PATH-only: re-running backup-access, backup-machine-key, backup-run, dsh-page-boot and m3-workflow with WindowsPowerShell and Git on PATH passed 92/92. No npm publish, git tag, GitHub Release or marketplace update was performed in the original run. Post-release addendum: npm 3.8.3, GitHub Release v3.8.3 and GitHub Packages 3.8.3 are published; the final full suite is 5053 / 1128 / 5017 pass / 0 fail / 36 skip. 2026-11-30 evening addendum: PlanB reached 4/4 tallied with final_sha256 ee0bded5…; sync_state was replayed over real P2P to macmini/IM2A/HSD (3 secure channels, 7,897 bytes each); 1 MB was sent over real P2P to all three peers with 6 chunks, ACK and matching on-disk SHA256 732212c6…; Windows and macmini profiles are on 3.8.3. 2026-11-30 late addendum: PlanB jr_618 was finalized (plan 57cfc69f…), approved at final stage (4897d7a1…), dispatched as relay task 01M8MGFZ7KB4M2B73BYXPQS6HD to IM2A, executed node --version (exit 0, aggregate consistent) and closed out. Real DSH sessions participated in PlanB: IM2A session-c74c338c… opened jr_69809e0f… and proposed pr_ccbbef15…; HSD scored it 90 (judge=true); that round was partial-tallied, dispatched as 01M8MGPVH3BG6MY9GYZE2TZKNZ to IM2A, executed and closed. 2026-11-30 final addendum: jr_79ad6a4b857377f47f5e35de used judge=null with IM2A+HSD; both real DSH sessions proposed and scored, tally returned ballots=2/required=2/partial=false with final_sha256 2fb3ecd7…; final plan 543610af… was approved at final stage (0ae3004d…), dispatched as 01M8MKBRJRSRCYF1DHKENA9QQY to IM2A, executed node --version (exit 0, 10 bytes, aggregate consistent) and closed out. This corrects the earlier '2-person PlanB cannot reach quorum' statement: with judge non-null only the judge ballot is final; with judge=null both participant ballots are final. Remaining: DSH restarts, IM2A/HSD profile upgrade (EBADF), UI-level skill trigger, workflow-scope push, and propagation of the closed state to HSD."
+}

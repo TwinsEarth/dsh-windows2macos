@@ -80,6 +80,12 @@ export const ACCEPTED_ORPHANS = Object.freeze([
     removedBy: 'the agent feeding live path samples into PathScheduler',
   },
   {
+    file: 'src/agent/webrtc/transport-router.mjs',
+    reason: REASON.LIBRARY,
+    why: 'composition router for multiple transport instances (WebRTC plus relay/UDP); the WebRTC pool uses send-policy directly and no second transport adapter exists yet',
+    removedBy: 'the agent composing WebRTC with a relay or UDP transport through createTransportRouter',
+  },
+  {
     file: 'src/agent/iroh-sidecar.mjs',
     reason: REASON.LIBRARY,
     why: 'W1 iroh sidecar process contract; validated against a fake sidecar, but the real binary and TLS relay are not deployed',

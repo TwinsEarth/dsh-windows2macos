@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 评分表校验/持久化 CLI（v3.8.4 P0.5）。
+ * 评分表校验/持久化 CLI（v3.8.3 P0.5）。
  *
  * 评分 Agent 不是工具面一等公民：它在本机写一份 JSON 文件；本 CLI 校验文件，
  * 可选持久化到本机 stateDir，并输出 `score_sheet_key` 供 P1 合并记录引用。

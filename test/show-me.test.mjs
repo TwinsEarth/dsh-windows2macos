@@ -53,10 +53,30 @@ const planb = {
     tally: {
       winner_proposal_id: 'pr_c93d8c9c2e812ba6',
       ranking: [
-        { proposal_id: 'pr_c93d8c9c2e812ba6', machine_id: 'f4ac44d1-ca9f-4ce9-b714-048842804740', sum: 342, average: 85.5 },
-        { proposal_id: 'pr_4dd8b75012cdb41b', machine_id: '1d1c0cd2-0268-456d-8ef1-be7116713e8b', sum: 336, average: 84 },
-        { proposal_id: 'pr_8d069b94e5927dd0', machine_id: '14ba0e60-14f5-4ab8-a2fe-d7cd4f51d833', sum: 330, average: 82.5 },
-        { proposal_id: 'pr_615ef36b8a6e4db1', machine_id: 'b1b19d49-20f1-4cdc-986e-f5630a5cd6f2', sum: 324, average: 81 },
+        {
+          proposal_id: 'pr_c93d8c9c2e812ba6',
+          machine_id: 'f4ac44d1-ca9f-4ce9-b714-048842804740',
+          sum: 342,
+          average: 85.5,
+        },
+        {
+          proposal_id: 'pr_4dd8b75012cdb41b',
+          machine_id: '1d1c0cd2-0268-456d-8ef1-be7116713e8b',
+          sum: 336,
+          average: 84,
+        },
+        {
+          proposal_id: 'pr_8d069b94e5927dd0',
+          machine_id: '14ba0e60-14f5-4ab8-a2fe-d7cd4f51d833',
+          sum: 330,
+          average: 82.5,
+        },
+        {
+          proposal_id: 'pr_615ef36b8a6e4db1',
+          machine_id: 'b1b19d49-20f1-4cdc-986e-f5630a5cd6f2',
+          sum: 324,
+          average: 81,
+        },
       ],
       final_sha256: 'ede882f44cd31fa348f5c573769bedd01d37b6ae94a224f3e65746a7681f35a2',
     },
@@ -86,6 +106,21 @@ describe('ShowMe selector', () => {
     assert.equal(selected.shouldRender, true);
   });
 
+  it('renders structured fleet differences instead of [object Object]', () => {
+    const selected = selectShowMe({
+      ...fleet,
+      differences: [
+        { machine_id: 'm2', machine_name: 'IM2A', field: 'transport', left: 'direct', right: 'relay' },
+        { machine_id: 'm2', machine_name: 'IM2A', field: 'exit_code', left: 0, right: null },
+      ],
+    });
+    assert.equal(selected.type, 'fleet_status');
+    assert.doesNotMatch(selected.markdown, /\[object Object\]/);
+    assert.match(selected.markdown, /IM2A\.transport: "direct"/);
+    assert.match(selected.markdown, /IM2A\.transport: "relay"/);
+    assert.match(selected.markdown, /IM2A\.exit_code: 0/);
+  });
+
   it('selects a diff when only differences are present', () => {
     const selected = selectShowMe({ ok: true, differences: ['left != right'] });
     assert.equal(selected.type, 'diff');
@@ -95,7 +130,10 @@ describe('ShowMe selector', () => {
   it('selects a Mermaid sequence for multi-machine events', () => {
     const selected = selectShowMe({
       machines: [{ machine_name: 'HSD' }, { machine_name: 'IM2A' }],
-      events: [{ from: 'controller', to: 'HSD', label: 'dispatch' }, { from: 'HSD', to: 'controller', label: 'ok' }],
+      events: [
+        { from: 'controller', to: 'HSD', label: 'dispatch' },
+        { from: 'HSD', to: 'controller', label: 'ok' },
+      ],
     });
     assert.equal(selected.type, 'mermaid_sequence');
     assert.match(selected.markdown, /sequenceDiagram/);
@@ -139,13 +177,17 @@ describe('ShowMe selector', () => {
       { ...fleet, ok: false },
       { ...fleet, state: 'failed' },
       { ...fleet, state: 'partial' },
-      { ...fleet, verdict: 'unverifiable' },
     ]) {
       const selected = selectShowMe(value);
       assert.equal(selected.type, 'text_summary');
       assert.equal(selected.reason, 'failed_result');
       assert.equal(selected.shouldRender, false);
     }
+    const unverifiable = selectShowMe({ ...fleet, verdict: 'unverifiable' });
+    assert.equal(unverifiable.type, 'text_summary');
+    assert.equal(unverifiable.reason, 'verdict_unverifiable');
+    assert.equal(unverifiable.verdict, 'unverifiable');
+    assert.equal(unverifiable.shouldRender, false);
   });
 
   it('never carries a credential even when the result does', () => {
@@ -161,7 +203,12 @@ describe('ShowMe selector', () => {
   it('normalizes booleans and bounds', () => {
     assert.equal(normalizeShowMeConfig(false).enabled, false);
     assert.equal(normalizeShowMeConfig(true).enabled, true);
-    const normalized = normalizeShowMeConfig({ enabled: false, html: false, maxMarkdownChars: 10, maxHtmlBytes: 10 });
+    const normalized = normalizeShowMeConfig({
+      enabled: false,
+      html: false,
+      maxMarkdownChars: 10,
+      maxHtmlBytes: 10,
+    });
     assert.equal(normalized.enabled, false);
     assert.equal(normalized.html, false);
     assert.equal(normalized.maxMarkdownChars, 20_000);

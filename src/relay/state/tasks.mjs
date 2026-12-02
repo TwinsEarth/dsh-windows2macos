@@ -327,14 +327,36 @@ export function createTask(state, input = {}) {
    * machine that is down. A device that comes back is online again and rejoins the default set with no bookkeeping:
    * nothing is deleted, and the only state consulted is \`online\`.
    */
-  const targetIds = Array.isArray(input.target_machines) && input.target_machines.length > 0
-    ? input.target_machines
-    : input.include_offline === true || mode === 'broadcast'
-      // broadcast is NOT a fan-out: it names one executor and tells the rest the outcome. Narrowing the default set
-      // here would change WHICH machine is elected (or make the election impossible when the fixture's devices are
-      // not marked online), so the default set stays every paired device for this mode only.
-      ? [...state.devices.keys()]
-      : [...state.devices.entries()].filter(([, d]) => state.isOnlineDevice(d)).map(([id]) => id);
+  const onlineIds = [...state.devices.entries()]
+    .filter(([, d]) => state.isOnlineDevice(d))
+    .map(([id]) => id);
+  const allIds = [...state.devices.keys()];
+  /**
+   * v3.8.7: a caller-supplied target list is de-duplicated before it becomes the set. A repeated id
+   * used to reach `targetsFor` twice; the lease map collapsed it, but the target count and the
+   * executor election saw the duplicate, so "one machine" could look like two targets. The order of
+   * the first occurrence is preserved because the broadcast executor is `targetIds[0]`.
+   */
+  const requestedTargetIds = Array.isArray(input.target_machines) && input.target_machines.length > 0
+    ? [...new Set(input.target_machines)]
+    : null;
+  // The target set is narrowed before `targetsFor` runs; otherwise the broadcast executor is
+  // chosen from the narrowed set while the leases are still built for every paired device (D8).
+  const targetIds = requestedTargetIds !== null
+    ? requestedTargetIds
+    : input.include_offline === true
+      ? allIds
+      : mode === 'broadcast'
+        // broadcast still names one executor and tells the rest the outcome. Only machines that are
+        // online are told: telling 270 registered-but-silent machines made every broadcast look
+        // "partially observed" and produced 269 useless observer leases. A fixture with no online
+        // devices keeps the historical all-device behaviour so the executor election remains
+        // available; an operator who wants to queue work for a down machine uses include_offline.
+        ? (onlineIds.length > 0 ? onlineIds : allIds)
+        // Other modes keep `undefined` so the existing fleet/online selection in `targetsFor` runs
+        // unchanged. Passing the raw online set here would include a paired-but-fleetless device and
+        // turn a scoped operator dispatch into `target_outside_fleet` instead of scoping it (D8).
+        : undefined;
   const executorMachineId = mode === 'broadcast'
     ? (typeof input.executor_machine_id === 'string' && input.executor_machine_id !== ''
       ? input.executor_machine_id
@@ -586,7 +608,9 @@ export function createTask(state, input = {}) {
   const scoped = targetsFor({
     devices: [...state.devices.values()],
     requester: scopedRequester,
-    targetMachines: input.target_machines,
+    // The narrowed set is authoritative: passing the raw input here let `broadcast` build observer
+    // leases for every registered device even when its executor was picked from the online set.
+    targetMachines: targetIds,
     relayFleetId: state.fleetId ?? null,
     // The existing code did not filter offline devices at selection time -- it offered to them and
     // let the lease expire. Keeping that here avoids changing two behaviours at once, and the

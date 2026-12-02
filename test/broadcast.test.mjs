@@ -31,7 +31,7 @@ const BASE_TREE = 'a'.repeat(64);
 const BASE_COMMIT = 'b'.repeat(40);
 
 /** A harness with a controllable clock and three paired devices. */
-function harness({ machines = ['m1', 'm2', 'm3'] } = {}) {
+function harness({ machines = ['m1', 'm2', 'm3'], online = null } = {}) {
   let now = T0;
   const state = new RabbitState({ now: () => now });
   const devices = machines.map((id, i) => ({
@@ -41,7 +41,10 @@ function harness({ machines = ['m1', 'm2', 'm3'] } = {}) {
     capabilities: { case_sensitive_fs: true, symlinks: true, exec_bit: true, python: null, npm: null, node: 'v20.0.0' },
     index: i,
   }));
-  for (const d of devices) state.devices.set(d.machine_id, d);
+  for (const d of devices) {
+    if (Array.isArray(online)) d.online = online.includes(d.machine_id);
+    state.devices.set(d.machine_id, d);
+  }
   return { state, devices, advance: (ms) => { now += ms; }, now: () => now };
 }
 
@@ -120,6 +123,23 @@ describe('broadcast: one executor, the rest are told', () => {
     const states = Object.fromEntries([...task.leases.values()].map((l) => [l.machine_id, l.state]));
     // The executor is `offered` -- the command was handed to it, which is what `queued -> offered`
     // means. The observers never leave `observing`, because nothing was ever offered to them.
+    assert.deepEqual(states, { m1: 'offered', m2: 'observing', m3: 'observing' });
+  });
+
+  it('narrows the default broadcast set to online machines so silent devices do not become observers', () => {
+    const h = harness({ online: ['m1', 'm3'] });
+    const task = makeBroadcast(h);
+
+    assert.equal(task.executor_machine_id, 'm1');
+    const states = Object.fromEntries([...task.leases.values()].map((l) => [l.machine_id, l.state]));
+    assert.deepEqual(states, { m1: 'offered', m3: 'observing' });
+    assert.equal(task.leases.has('m2'), false, 'an offline device must not receive an observer lease');
+  });
+
+  it('keeps include_offline as the explicit way to queue a broadcast for every paired device', () => {
+    const h = harness({ online: ['m1', 'm3'] });
+    const task = makeBroadcast(h, { include_offline: true });
+    const states = Object.fromEntries([...task.leases.values()].map((l) => [l.machine_id, l.state]));
     assert.deepEqual(states, { m1: 'offered', m2: 'observing', m3: 'observing' });
   });
 

@@ -224,6 +224,10 @@ export function createProjectLocks({ now = () => Date.now(), defaultLeaseMs = DE
       const lock = locks.get(lockId);
       return lock === undefined ? null : lock.expires_at;
     },
+    /** Explicit lease sweep for the runtime reaper. Every other operation expires lazily. */
+    sweep() {
+      return expireDue().map((lock) => ({ lock_id: lock.lock_id, project_id: lock.projectId, holder: lock.holder }));
+    },
     /**
      * Serialisable copy of every lock the module still records (held, expired and released alike).
      *

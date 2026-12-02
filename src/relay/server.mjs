@@ -90,6 +90,8 @@ import { Persistence } from './persistence.mjs';
 import { PeerRegistry } from './peers.mjs';
 import { aggregateTask, buildReport, taskProgress } from './report.mjs';
 import { renderMetrics, METRICS_CONTENT_TYPE } from './metrics.mjs';
+import { createRelayMergeWorkerService } from './merge-worker-service.mjs';
+import { createTurnCredentialIssuer } from './turn-credentials.mjs';
 // v0.3.0 §9: request signing. This import is the entire point of the module --
 // until the HTTP layer calls it, HMAC support does not exist for any real request.
 import { DEFAULT_SKEW_SECONDS, NonceCache, verifyRequest } from '../signing.mjs';
@@ -101,6 +103,7 @@ import {
 
 export const DEFAULT_SSE_KEEPALIVE_MS = 15_000; // §3.2: every 15s a `: keepalive` line
 export const DEFAULT_SWEEP_INTERVAL_MS = 1_000;
+export const DEFAULT_RUNTIME_REAP_INTERVAL_MS = 60_000;
 export const DEFAULT_PAIR_RATE_LIMIT_PER_MINUTE = 5; // v0.1.2 §6
 // The window length is a unit and lives with the limiter. Both names are kept: `DEFAULT_WINDOW_MS` is the
 // local binding this module uses, and `RATE_LIMIT_WINDOW_MS` is the name this module has always exported.
@@ -372,6 +375,9 @@ export class RelayServer {
     this.frameLimitBytes = options.frameLimitBytes ?? MAX_FRAME_BYTES;
     this.keepaliveMs = options.keepaliveMs ?? DEFAULT_SSE_KEEPALIVE_MS;
     this.sweepIntervalMs = options.sweepIntervalMs ?? DEFAULT_SWEEP_INTERVAL_MS;
+    this.runtimeReapIntervalMs = Number.isFinite(Number(options.runtimeReapIntervalMs)) && Number(options.runtimeReapIntervalMs) >= 0
+      ? Number(options.runtimeReapIntervalMs)
+      : DEFAULT_RUNTIME_REAP_INTERVAL_MS;
     this.pairRateLimitPerMinute = Number.isFinite(options.pairRateLimitPerMinute)
       ? options.pairRateLimitPerMinute : DEFAULT_PAIR_RATE_LIMIT_PER_MINUTE;
 
@@ -398,6 +404,43 @@ export class RelayServer {
     const injected = options.state && typeof options.state === 'object' ? options.state : null;
     this.state = injected ?? new RabbitState({ ...options, persistence: this.persistence });
     this.state.setPersistence(this.persistence);
+
+    /* ---- relay-resident merge worker (optional) ---- */
+    this.mergeWorker = null;
+    if (options.mergeWorker !== undefined && options.mergeWorker !== null) {
+      const configured = typeof options.mergeWorker === 'object' ? options.mergeWorker : {};
+      const service = createRelayMergeWorkerService({
+        state: this.state,
+        config: configured,
+        logger: (message) => this.logger?.(message),
+        now: () => this.state.nowMs(),
+      });
+      if (service.ok !== true) {
+        throw new ProtocolError('BAD_REQUEST', `merge worker refused: ${service.code}`, {
+          code: service.code,
+          detail: service.detail ?? null,
+        });
+      }
+      this.mergeWorker = service;
+    }
+
+    /* ---- short-lived TURN credentials (optional) ---- */
+    this.turnCredentials = null;
+    if (options.turn !== undefined && options.turn !== null) {
+      const turn = typeof options.turn === 'object' ? options.turn : {};
+      const issuer = createTurnCredentialIssuer({
+        urls: turn.urls ?? [],
+        secret: turn.secret ?? '',
+        ttlSeconds: turn.ttlSeconds,
+        now: () => this.state.nowMs(),
+      });
+      if (issuer.ok !== true) {
+        throw new ProtocolError('BAD_REQUEST', `turn credentials refused: ${issuer.code}`, {
+          code: issuer.code,
+        });
+      }
+      this.turnCredentials = issuer;
+    }
 
     // v0.3.9: P2P signalling. Ephemeral by design -- see src/relay/peers.mjs.
     this.peers = options.peers ?? new PeerRegistry({ nowMs: () => this.state.nowMs() });
@@ -581,6 +624,8 @@ export class RelayServer {
     this.host = null;
     this.port = null;
     this._sweepTimer = null;
+    this._runtimeReapTimer = null;
+    this._lastRuntimeReap = null;
 
     // SSE connections are long-lived: never let Node time the request out.
     this.server.requestTimeout = options.requestTimeoutMs ?? 0;
@@ -884,6 +929,13 @@ export class RelayServer {
           this.maintenance();
         }, this.sweepIntervalMs);
         this._sweepTimer.unref?.();
+        if (this.runtimeReapIntervalMs > 0) {
+          this._runtimeReapTimer = setInterval(() => {
+            this.reapRuntime('timer');
+          }, this.runtimeReapIntervalMs);
+          this._runtimeReapTimer.unref?.();
+        }
+        this.mergeWorker?.start();
         // v3.0.0: the first peer pull is scheduled 60–600 s from now (random), never at listen time —
         // a rolling restart of three relays must not make them all pull at the same instant.
         this.cluster?.start();
@@ -907,6 +959,9 @@ export class RelayServer {
           operatorTokenPrintReason: this.operatorTokenPrintReason ?? null,
           scheme: this.scheme,
           cluster: this.cluster === null ? null : this.cluster.status(),
+          runtime_reap_interval_ms: this.runtimeReapIntervalMs,
+          merge_worker: this.mergeWorker?.status() ?? null,
+          turn: this.turnCredentials?.describe() ?? null,
         });
       });
     });
@@ -916,14 +971,66 @@ export class RelayServer {
     return this.state.sweepExpired();
   }
 
-  close() {
-    return new Promise((resolve) => {
-      if (this._sweepTimer) clearInterval(this._sweepTimer);
-      this._sweepTimer = null;
-      this.cluster?.stop();
-      // v0.4.0: a deferred P2P offer is a pending timer, and a closed relay must not fire one.
-      this.state.clearPendingOffers?.();
-      for (const sub of [...this.subscribers]) this._closeSubscriber(sub);
+  /**
+   * Run the P0 runtime reaper. The timer and the operator HTTP route share this method so a
+   * background sweep and a manual sweep cannot drift in semantics. A background failure is logged
+   * and recorded, never thrown into the timer.
+   *
+   * @param {'timer'|'http'} source
+   */
+  reapRuntime(source = 'http') {
+    const started = Date.now();
+    try {
+      const swept = this.state.sweepRuntime();
+      this._lastRuntimeReap = {
+        ...swept,
+        source,
+        duration_ms: Math.max(0, Date.now() - started),
+      };
+      if (source === 'timer') {
+        const total = Object.values(swept.counts ?? {}).reduce((sum, value) => sum + Number(value ?? 0), 0);
+        if (total > 0) {
+          this._log(`[w2m-rabbit] runtime reaper (${source}) expired ${total} lease(s): `
+            + Object.entries(swept.counts ?? {}).map(([kind, count]) => `${kind}=${count}`).join(', '));
+        }
+      }
+      return swept;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      this._lastRuntimeReap = {
+        ok: false,
+        code: 'RUNTIME_REAP_FAILED',
+        detail,
+        source,
+        at: new Date(this.state.nowMs()).toISOString(),
+        duration_ms: Math.max(0, Date.now() - started),
+      };
+      this._log(`[w2m-rabbit] runtime reaper (${source}) failed: ${detail}`);
+      return {
+        ok: false,
+        code: 'RUNTIME_REAP_FAILED',
+        detail,
+        counts: { merge_claims: 0, lock_leases: 0, review_due_dates: 0 },
+      };
+    }
+  }
+
+  /** Last runtime sweep, for diagnostics and tests. */
+  runtimeReapStatus() {
+    return this._lastRuntimeReap === null ? null : { ...this._lastRuntimeReap };
+  }
+
+  async close() {
+    if (this._sweepTimer) clearInterval(this._sweepTimer);
+    this._sweepTimer = null;
+    if (this._runtimeReapTimer) clearInterval(this._runtimeReapTimer);
+    this._runtimeReapTimer = null;
+    await this.mergeWorker?.stop();
+    this.cluster?.stop();
+    // v0.4.0: a deferred P2P offer is a pending timer, and a closed relay must not fire one.
+    this.state.clearPendingOffers?.();
+    for (const sub of [...this.subscribers]) this._closeSubscriber(sub);
+    await new Promise((resolve) => {
       this.server.close(() => resolve());
       this.server.closeAllConnections?.();
     });
@@ -1144,28 +1251,62 @@ export class RelayServer {
     }
 
     /**
+     * P0 runtime reaper: one operator-only sweep for expired merge claims, lock leases and review
+     * due dates. Operators can call it before a deploy or from a timer; it never settles a queue
+     * item or touches a live lease.
+     */
+    if (method === 'POST' && path === '/v1/runtime/reap') {
+      const token = bearerToken(req);
+      if (token === null || token !== this.operatorToken) {
+        throw new ProtocolError('UNAUTHORIZED', 'runtime reaping needs the operator token');
+      }
+      const swept = this.reapRuntime('http');
+      if (swept.ok === false) {
+        throw new ProtocolError('RUNTIME_REAP_FAILED', swept.detail ?? 'runtime reaper failed', {
+          code: swept.code ?? 'RUNTIME_REAP_FAILED',
+        });
+      }
+      return sendJson(res, 200, { protocol_version: PROTOCOL_VERSION, rabbit_time: this.state.nowIso(), ...swept });
+    }
+
+    /**
      * v1.3.10-beta.14: project-room writes (M4).
      *
-     * Above the shared device guard on purpose: an operator token is not a device token, and these change who may act on
-     * shared state, so they take the same credential that dispatches tasks.
+     * The operator token still owns global project creation. A paired machine may also create a
+     * project, and then owns it: that is what turns "the room is read-only from a tool" into a
+     * usable write surface without handing every machine the relay's operator credential.
      */
     if (method === 'POST' && (path === '/v1/projects' || /^\/v1\/projects\/[^/]+\/members$/.test(path))) {
-      const auth = this.authorizeTaskDispatch(req);
-      if (auth.role !== 'operator') throw new ProtocolError('FORBIDDEN_ACTION', 'only the operator may change project membership', { required_role: 'owner' });
+      const token = bearerToken(req);
+      const device = token === null ? null : this.state.authenticate(token);
+      const isOperator = token !== null && token === this.operatorToken;
+      if (!isOperator && device === null) {
+        throw new ProtocolError('UNAUTHORIZED', 'creating a project or changing membership needs an operator token or a paired device token');
+      }
       const body = takeJson();
       const membersMatch = /^\/v1\/projects\/([^/]+)\/members$/.exec(path);
       if (membersMatch !== null) {
         const target = decodeURIComponent(membersMatch[1]);
+        if (!isOperator) {
+          const allowed = this.state.projects.mayAct({ projectId: target, member: { kind: 'machine', id: device.machine_id }, action: 'members' });
+          if (allowed.ok !== true) {
+            try { this.state.metrics.inc('wm_project_room_write_denied_total', { action: 'member_add', reason: allowed.code }); } catch { /* metrics */ }
+            throw new ProtocolError('FORBIDDEN_ACTION', 'only a project owner may change membership', { required_role: 'owner', current_role: allowed.current_role ?? null });
+          }
+        }
         const added = this.state.projects.addMember({ projectId: target, member: { kind: body?.member?.kind, id: body?.member?.id, name: body?.member?.name ?? null }, role: body?.role ?? 'worker' });
         return sendJson(res, 200, { protocol_version: PROTOCOL_VERSION, rabbit_time: this.state.nowIso(), ok: true, member: added.member, snapshot: this.state.projects.snapshot({ projectId: target }) });
       }
       if (body?.origin !== undefined && body?.origin !== null && (typeof body.origin !== 'object' || Array.isArray(body.origin))) {
         throw new ProtocolError('INVALID_ORIGIN', 'origin must be a JSON object or null', { received: typeof body.origin });
       }
+      const createdBy = isOperator
+        ? { kind: 'operator', id: typeof body?.created_by?.id === 'string' ? body.created_by.id : 'operator', name: typeof body?.created_by?.name === 'string' ? body.created_by.name : null }
+        : { kind: 'machine', id: device.machine_id, name: device.machine_name ?? null };
       const created = this.state.projects.createProject({
         name: body?.name,
         origin: body?.origin ?? null,
-        createdBy: { kind: 'operator', id: typeof body?.created_by?.id === 'string' ? body.created_by.id : 'operator', name: typeof body?.created_by?.name === 'string' ? body.created_by.name : null },
+        createdBy,
       });
       const createdId = created.project.project.project_id;
       if (Array.isArray(body?.members)) {
@@ -1174,6 +1315,123 @@ export class RelayServer {
         }
       }
       return sendJson(res, 200, { protocol_version: PROTOCOL_VERSION, rabbit_time: this.state.nowIso(), ok: true, project: this.state.projects.snapshot({ projectId: createdId }) });
+    }
+
+    /**
+     * P0 write surface: members beyond add, settings, and an explicit project event append. Every
+     * mutation is role-checked against the project room, and a refusal is counted so an operator can
+     * see "the tool tried and was told no" without reading every response.
+     */
+    const roomWriteMatch = /^\/v1\/projects\/([^/]+)\/(members\/(?:remove|role)|settings|events)$/.exec(path);
+    if (method === 'POST' && roomWriteMatch !== null) {
+      const projectId = decodeURIComponent(roomWriteMatch[1]);
+      const actionName = roomWriteMatch[2];
+      const token = bearerToken(req);
+      const device = token === null ? null : this.state.authenticate(token);
+      const isOperator = token !== null && token === this.operatorToken;
+      if (!isOperator && device === null) throw new ProtocolError('UNAUTHORIZED', 'project writes need a paired device token');
+      const actionLabel = actionName === 'settings' ? 'settings_update' : actionName === 'events' ? 'event_append' : 'member_manage';
+      if (!isOperator) {
+        const requiredAction = actionName === 'settings' ? 'settings' : actionName === 'events' ? 'dispatch' : 'members';
+        const allowed = this.state.projects.mayAct({ projectId, member: { kind: 'machine', id: device.machine_id }, action: requiredAction });
+        if (allowed.ok !== true) {
+          try { this.state.metrics.inc('wm_project_room_write_denied_total', { action: actionLabel, reason: allowed.code }); } catch { /* metrics */ }
+          throw new ProtocolError('FORBIDDEN_ACTION', 'project role does not allow this write', { action: requiredAction, required_role: allowed.required_role ?? null, current_role: allowed.current_role ?? null });
+        }
+      }
+      const body = takeJson();
+      if (actionName === 'settings') {
+        const updated = this.state.projects.updateSettings({ projectId, settings: body?.settings, actor: isOperator ? { kind: 'operator', id: 'operator' } : { kind: 'machine', id: device.machine_id } });
+        return sendJson(res, 200, { protocol_version: PROTOCOL_VERSION, rabbit_time: this.state.nowIso(), ok: true, ...updated });
+      }
+      if (actionName === 'events') {
+        const appended = this.state.projects.appendEvent({
+          projectId,
+          type: typeof body?.type === 'string' && body.type !== '' ? body.type : 'event.appended',
+          actor: isOperator ? { kind: 'operator', id: 'operator' } : { kind: 'machine', id: device.machine_id },
+          payload: body?.payload ?? {},
+        });
+        return sendJson(res, 200, { protocol_version: PROTOCOL_VERSION, rabbit_time: this.state.nowIso(), ok: true, event: appended.event });
+      }
+      const member = { kind: body?.member?.kind, id: body?.member?.id };
+      if (actionName === 'members/remove') {
+        const removed = this.state.projects.removeMember({ projectId, member });
+        return sendJson(res, 200, { protocol_version: PROTOCOL_VERSION, rabbit_time: this.state.nowIso(), ok: true, removed });
+      }
+      const changed = this.state.projects.setRole({ projectId, member, role: body?.role });
+      return sendJson(res, 200, { protocol_version: PROTOCOL_VERSION, rabbit_time: this.state.nowIso(), ok: true, ...changed });
+    }
+
+    /**
+     * P0 reviews: a patch is reviewed as a content-addressed object. Create is a worker act,
+     * decisions are a maintainer act, and the gate answers the merge queue's exact question.
+     */
+    const reviewMatch = /^\/v1\/projects\/([^/]+)\/reviews(?:\/([^/]+))?(?:\/(decisions|gate))?$/.exec(path);
+    if (reviewMatch !== null) {
+      const projectId = decodeURIComponent(reviewMatch[1]);
+      if (projectId === this.state.defaultProjectId) throw new ProtocolError('BAD_REQUEST', 'reviews require an explicit project; the default project has no membership table');
+      const reviewId = reviewMatch[2] === undefined ? null : decodeURIComponent(reviewMatch[2]);
+      const reviewAction = reviewMatch[3] ?? null;
+      const token = bearerToken(req);
+      const device = token === null ? null : this.state.authenticate(token);
+      if (device === null) throw new ProtocolError('UNAUTHORIZED', 'reviews need a paired device token');
+      const member = { kind: 'machine', id: device.machine_id };
+      const roleOf = (candidate) => {
+        if (candidate?.kind !== 'machine') return null;
+        const entry = this.state.projects.memberOf({ projectId, member: { kind: candidate.kind, id: candidate.id } });
+        return entry?.role ?? null;
+      };
+      if (method === 'GET' && reviewId === null) {
+        const allowed = this.state.projects.mayAct({ projectId, member, action: 'read' });
+        if (allowed.ok !== true) throw new ProtocolError('FORBIDDEN_ACTION', 'not a member of this project');
+        const status = url.searchParams.get('status');
+        return sendJson(res, 200, { protocol_version: PROTOCOL_VERSION, rabbit_time: this.state.nowIso(), ok: true, reviews: this.state.reviews.list({ projectId, status: status === null ? null : String(status) }) });
+      }
+      if (method === 'GET' && reviewId === 'gate') {
+        const sha256 = url.searchParams.get('sha256');
+        const allowed = this.state.projects.mayAct({ projectId, member, action: 'read' });
+        if (allowed.ok !== true) throw new ProtocolError('FORBIDDEN_ACTION', 'not a member of this project');
+        const gate = this.state.reviewGate({ projectId, sha256 });
+        return sendJson(res, gate.ok === true ? 200 : 409, { protocol_version: PROTOCOL_VERSION, rabbit_time: this.state.nowIso(), ...gate });
+      }
+      if (method === 'GET' && reviewId !== null && reviewAction === null) {
+        const review = this.state.reviews.get({ reviewId });
+        if (review === null || review.project_id !== projectId) throw new ProtocolError('NOT_FOUND', 'unknown review', { review_id: reviewId });
+        const allowed = this.state.projects.mayAct({ projectId, member, action: 'read' });
+        if (allowed.ok !== true) throw new ProtocolError('FORBIDDEN_ACTION', 'not a member of this project');
+        return sendJson(res, 200, { protocol_version: PROTOCOL_VERSION, rabbit_time: this.state.nowIso(), ok: true, review });
+      }
+      if (method === 'POST' && reviewId === null) {
+        const allowed = this.state.projects.mayAct({ projectId, member, action: 'artifact' });
+        if (allowed.ok !== true) throw new ProtocolError('FORBIDDEN_ACTION', 'review requests need a worker role');
+        const body = takeJson();
+        const reviewers = Array.isArray(body?.reviewers) ? body.reviewers.map((entry) => ({ kind: entry?.kind ?? 'machine', id: entry?.id })) : [];
+        const created = this.state.reviews.create({
+          projectId,
+          target: { kind: body?.target?.kind ?? 'patch', sha256: body?.target?.sha256, source_task_id: body?.target?.source_task_id ?? null, diffstat: body?.target?.diffstat ?? null },
+          requestedBy: member,
+          reviewers,
+          requiredApprovals: Number.isInteger(body?.required_approvals) ? body.required_approvals : 1,
+          dueAt: typeof body?.due_at === 'string' ? body.due_at : null,
+          roleOf,
+          allowSelfReview: body?.allow_self_review === true && allowed.role === 'owner',
+        });
+        return sendJson(res, created.ok === true ? 200 : 403, { protocol_version: PROTOCOL_VERSION, rabbit_time: this.state.nowIso(), ...created });
+      }
+      if (method === 'POST' && reviewId !== null && reviewAction === 'decisions') {
+        const allowed = this.state.projects.mayAct({ projectId, member, action: 'merge' });
+        if (allowed.ok !== true) throw new ProtocolError('FORBIDDEN_ACTION', 'review decisions need a maintainer role');
+        const body = takeJson();
+        const decided = this.state.reviews.decide({
+          reviewId,
+          reviewer: member,
+          decision: body?.decision,
+          comment: body?.comment ?? null,
+          findings: Array.isArray(body?.findings) ? body.findings : [],
+        });
+        return sendJson(res, decided.ok === true ? 200 : 403, { protocol_version: PROTOCOL_VERSION, rabbit_time: this.state.nowIso(), ...decided });
+      }
+      throw new ProtocolError('BAD_REQUEST', 'reviews accept list/get/create/decide or GET gate?sha256=', { method, path });
     }
 
 
@@ -1235,7 +1493,7 @@ export class RelayServer {
       }
       throw new ProtocolError('BAD_REQUEST', 'refs accept GET or POST /advance', { method, path });
     }
-    const mergeMatch = /^\/v1\/projects\/([^/]+)\/merge-queue(?:\/([^/]+))?(?:\/(complete))?$/.exec(path);
+    const mergeMatch = /^\/v1\/projects\/([^/]+)\/merge-queue(?:\/([^/]+))?(?:\/(claim|release|complete))?$/.exec(path);
     if (mergeMatch !== null) {
       const projectId = decodeURIComponent(mergeMatch[1]);
       const queueId = mergeMatch[2] === undefined ? null : decodeURIComponent(mergeMatch[2]);
@@ -1245,19 +1503,69 @@ export class RelayServer {
         if (token === null || this.state.authenticate(token) === null) throw new ProtocolError('UNAUTHORIZED', 'reading the merge queue needs a paired device token');
         return sendJson(res, 200, { protocol_version: PROTOCOL_VERSION, rabbit_time: this.state.nowIso(), ok: true, items: this.state.refs.listQueue({ projectId }) });
       }
-      const auth = this.authorizeTaskDispatch(req);
-      if (auth.role !== 'operator') throw new ProtocolError('OPERATOR_REQUIRED', 'merge queue mutations are operator acts');
+      const token = bearerToken(req);
+      const device = token === null ? null : this.state.authenticate(token);
+      const isOperator = token !== null && token === this.operatorToken;
+      if (!isOperator && device === null) throw new ProtocolError('UNAUTHORIZED', 'merge queue mutations need an operator or paired device token');
+      const holder = isOperator ? null : device.machine_id;
+      const requireMerge = () => {
+        if (isOperator) return;
+        const allowed = this.state.projects.mayAct({ projectId, member: { kind: 'machine', id: device.machine_id }, action: 'merge' });
+        if (allowed.ok !== true) throw new ProtocolError('FORBIDDEN_ACTION', 'merge queue mutations need a maintainer role', { required_role: 'maintainer', current_role: allowed.current_role ?? null });
+      };
       if (method === 'POST' && queueId === null) {
+        if (!isOperator) throw new ProtocolError('OPERATOR_REQUIRED', 'enqueueing a patch is an operator act');
         const body = takeJson();
+        const gate = this.state.reviewGate({ projectId, sha256: body?.patch_sha256 });
+        if (gate.ok !== true) {
+          try { this.state.metrics.inc('wm_merge_gate_refused_total', { reason: String(gate.code ?? 'REVIEW_REQUIRED') }); } catch { /* metrics */ }
+          return sendJson(res, 409, { protocol_version: PROTOCOL_VERSION, rabbit_time: this.state.nowIso(), ...gate });
+        }
         const queued = this.state.refs.enqueue({ projectId, branch: body?.branch, patchSha256: body?.patch_sha256, baseCommit: body?.base_commit, sourceTaskId: body?.source_task_id ?? null });
-        return sendJson(res, queued.ok === true ? 200 : 400, { protocol_version: PROTOCOL_VERSION, rabbit_time: this.state.nowIso(), ...queued });
+        return sendJson(res, queued.ok === true ? 200 : 400, { protocol_version: PROTOCOL_VERSION, rabbit_time: this.state.nowIso(), ...queued, review: gate.required === true ? { review_id: gate.review_id } : null });
+      }
+      if (method === 'POST' && queueId !== null && action === 'claim') {
+        requireMerge();
+        const body = takeJson();
+        const claimed = this.state.refs.claim({ queueId, holder: typeof body?.holder === 'string' && body.holder !== '' ? body.holder : holder, ttlMs: Number(body?.ttl_ms) });
+        return sendJson(res, claimed.ok === true ? 200 : 409, { protocol_version: PROTOCOL_VERSION, rabbit_time: this.state.nowIso(), ...claimed });
+      }
+      if (method === 'POST' && queueId !== null && action === 'release') {
+        requireMerge();
+        const body = takeJson();
+        const released = this.state.refs.release({ queueId, holder: typeof body?.holder === 'string' && body.holder !== '' ? body.holder : holder });
+        return sendJson(res, released.ok === true ? 200 : 409, { protocol_version: PROTOCOL_VERSION, rabbit_time: this.state.nowIso(), ...released });
       }
       if (method === 'POST' && queueId !== null && action === 'complete') {
+        requireMerge();
         const body = takeJson();
-        const settled = this.state.refs.complete({ queueId, outcome: body?.outcome, headCommit: body?.head_commit ?? null, conflictSha256: body?.conflict_sha256 ?? null });
+        const queuedItem = this.state.refs.listQueue({ projectId }).find((item) => item.queue_id === queueId);
+        if (queuedItem === undefined) throw new ProtocolError('NOT_FOUND', 'unknown merge queue item', { queue_id: queueId });
+        if (typeof body?.patch_sha256 === 'string' && body.patch_sha256 !== queuedItem.patch_sha256) {
+          return sendJson(res, 409, {
+            protocol_version: PROTOCOL_VERSION,
+            rabbit_time: this.state.nowIso(),
+            ok: false,
+            code: 'MERGE_PATCH_BINDING_MISMATCH',
+            queue_patch_sha256: queuedItem.patch_sha256,
+          });
+        }
+        const gate = this.state.reviewGate({ projectId, sha256: queuedItem.patch_sha256 });
+        if (gate.ok !== true) {
+          try { this.state.metrics.inc('wm_merge_gate_refused_total', { reason: String(gate.code ?? 'REVIEW_REQUIRED') }); } catch { /* metrics */ }
+          return sendJson(res, 409, { protocol_version: PROTOCOL_VERSION, rabbit_time: this.state.nowIso(), ...gate });
+        }
+        const settled = this.state.refs.complete({
+          queueId,
+          outcome: body?.outcome,
+          headCommit: body?.head_commit ?? null,
+          conflictSha256: body?.conflict_sha256 ?? null,
+          holder: typeof body?.holder === 'string' && body.holder !== '' ? body.holder : holder,
+          evidence: body?.evidence ?? null,
+        });
         return sendJson(res, settled.ok === true ? 200 : 409, { protocol_version: PROTOCOL_VERSION, rabbit_time: this.state.nowIso(), ...settled });
       }
-      throw new ProtocolError('BAD_REQUEST', 'merge queue accepts GET, POST enqueue or POST /:id/complete', { method, path });
+      throw new ProtocolError('BAD_REQUEST', 'merge queue accepts GET, POST enqueue, /claim, /release or /complete', { method, path });
     }
 
     /**
@@ -1417,6 +1725,34 @@ export class RelayServer {
       throw new ProtocolError('UNAUTHORIZED', 'missing or invalid device_token', {});
     }
     this.state.touchDevice(device.machine_id);
+
+    /**
+     * Short-lived TURN credentials. The relay holds the coturn shared secret; a paired device
+     * gets an expiry-prefixed username and its HMAC, never the secret. The same route is
+     * deliberately device-only: an operator token is not a peer and does not need relay
+     * allocation.
+     */
+    if (method === 'GET' && path === '/v1/turn-credentials') {
+      if (this.turnCredentials === null) {
+        throw new ProtocolError('NOT_FOUND', 'TURN credentials are not configured on this relay', {
+          code: 'TURN_NOT_CONFIGURED',
+        });
+      }
+      const url = new URL(req.url ?? '/', 'http://w2m-relay.invalid');
+      const requestedTtl = url.searchParams.get('ttl');
+      const issued = this.turnCredentials.issue({
+        machineId: device.machine_id,
+        ...(requestedTtl === null ? {} : { ttlSeconds: Number(requestedTtl) }),
+      });
+      if (issued.ok !== true) {
+        throw new ProtocolError('BAD_REQUEST', 'could not issue TURN credentials', { code: issued.code });
+      }
+      return sendJson(res, 200, {
+        protocol_version: PROTOCOL_VERSION,
+        rabbit_time: this.state.nowIso(),
+        ...issued,
+      });
+    }
 
     const projectLockMatch = /^\/v1\/projects\/([^/]+)\/locks(?:\/([^/]+)(?:\/(renew))?)?$/.exec(path);
     if (projectLockMatch !== null && method !== undefined) {

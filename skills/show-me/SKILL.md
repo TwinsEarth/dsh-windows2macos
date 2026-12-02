@@ -1,65 +1,74 @@
 ---
 name: show-me
-description: 在 W2M 舰队、PlanA/PlanB、任务聚合或 reduce 结果返回后，自动选择并渲染最小合适的可视化，而不是把结果原样当纯文本倾倒。支持舰队状态表、评分矩阵、diff、步骤树、文件树、伪代码、Mermaid 时序/流程图和聚焦 HTML 信息图。
+description: W2M 工具结果返回后，按结果结构和编队裁决自动选择最小合适的可视化视图，避免整段 JSON 纯文本倾倒；覆盖伪代码、调用树、组件树、浅层文件树、Mermaid 时序图、语义 diff、完整代码块七种视图，HTML 仅作最后手段。
+disable-model-invocation: true
 ---
 
-# ShowMe：结果驱动的自动可视化
+# ShowMe：结果驱动的舰队结果可视化
 
-## 这个技能解决什么
+你是 W2M 编队的**结果可视化契约**，不是对话助手。你的职责是让 `w2m_reduce` / `w2m_wait` / `w2m_report` / `w2m_joint_status` / `w2m_team_status` 的结果**被看懂**，而不是替 Agent 决定执行什么。
 
-上游 `humanlayer/skills` 的 ShowMe 是**用户驱动**的：用户输入 `/show-me`，Agent 再判断当前话题该画什么。W2M 需要的是**结果驱动**：W2M 工具已经返回了结构化结果，插件在结果返回后自动判断是否需要可视化、用哪一种，而不是等用户再喊一次。
+## 七种视图
 
-**默认行为：只要本轮有 W2M 结果，就先调用 `w2m_show_me`，再用它返回的 `markdown` / `html_path` 组织答复。** 不要先输出一大段原始 JSON，再补一张图；原始 JSON 只在用户明确要求、或没有可用视觉结构时保留。
+按“最小够用”的顺序选择，不要为了丰富而叠加：
 
-## 触发时机
+1. **逻辑 / 算法** → 伪代码（编号步骤，保留真实分支与条件）。
+2. **运行时控制流** → 调用树（真实调用/步骤层级，不补不存在的节点）。
+3. **UI 结构** → 组件树（带文件路径、props 数量、状态名，不展开样式细节）。
+4. **文件职责 / 重构范围** → 浅层文件树（只保留一层：顶层目录 + 文件数 + 根文件）。
+5. **组件交互 / 控制流 / 数据流** → Mermaid `sequenceDiagram`（真实参与者、真实事件）。
+6. **变更点** → 语义 diff（diff 的形状匹配主题：组件变更画组件树 diff，状态机变更画状态机 diff）。
+7. **大部分是新内容** → 完整代码块（不再用 diff 表示整体替换）。
 
-以下工具**成功返回后**，在给用户的最终答复之前触发：
+**HTML 是最后手段**：仅当概念密度超出 Mermaid 能表达的范围时，生成一个聚焦的 HTML 文件（图示 / 信息图 / 短幻灯片），匹配产品颜色和间距，然后打开它。HTML 不跨机同步；跨机访问必须显式标记 `data_plane_not_ready`。
 
-| 结果来源 | 调用方式 |
-|---|---|
-| `w2m_wait` | `w2m_show_me({ task_id })`，或把 `w2m_wait` 的 JSON 放进 `result_json` |
-| `w2m_report`（`format=json`） | `w2m_show_me({ task_id })` 或 `result_json` |
-| `w2m_reduce` | `w2m_show_me({ result_json })`，优先用 reduce 的聚合结果 |
-| `w2m_joint_status` / `w2m_joint_round` | `w2m_show_me({ round_id })`，或 `result_json` |
-| `w2m_devices` / `w2m_tasks` | `w2m_show_me({ result_json })` |
-| 任意已经带有 `visual_type` / `markdown` 的 W2M 结果 | 直接使用该结果，不重复生成 |
+## 选择顺序：裁决 > 话题形状 > 兜底
 
-**不要触发的情况：**
+`w2m_reduce` 的六态裁决是**第一优先级信号**。当结果携带裁决时，先按裁决决定视图语义，再考虑话题本身长什么样：
 
-- `ok:false`、`state=failed`、`partial`、`unverifiable`：这些结果应展示结构化错误、覆盖率、阻断原因，不要用装饰性图表掩盖失败。
-- 只有一个标量（例如 `ok:true` 和一个数字）：没有可比较的结构，保留原文即可。
-- `showMe.enabled=false`：尊重配置，不调用。
-- 用户明确要求“原样 JSON / 不要可视化”。
+| 裁决                 | 视图                                   | 约束                                   |
+| -------------------- | -------------------------------------- | -------------------------------------- |
+| `consistent`         | 浅层文件树 / 单张 Mermaid / 舰队状态表 | 一致就只给结构，不展开冗余细节         |
+| `divergent-platform` | 按平台分组的 diff                      | 平台差异不是实现质量差异，不选“赢家”   |
+| `divergent`          | 调用树（主）+ 伪代码（辅）             | 让用户看到执行路径分歧，而不是分数高低 |
+| `partial`            | 文件树 + 覆盖率损失标注                | 标注缺失票数/机器，不进入评分或择优    |
+| `failed`             | 不做美化视图                           | 直接指向错误码或失败原因               |
+| `unverifiable`       | 不做美化视图                           | 直接指向锚点失配，不生成图示掩盖       |
 
-## 调用后的输出规则
+裁决字段可能出现在 `verdict` / `verdict.kind`、`gate_state`、`six_state`、`six_state_gate.state`、`round.six_state`、`round.gate_state`、`tally.gate_state`、`round.tally.gate_state`、`tally.tally.gate_state`、`gate.state`、`round.six_state_gate.state`；`divergent_platform` 与 `divergent-platform` 视为同一态。**不要**把任务态 `state=partial` 当成编队裁决。
 
-1. **先给结论**：用 `summary` 或 `title` 一句话说明结果，再放可视化。
-2. **正文只放 `markdown`**：`w2m_show_me` 返回的 `markdown` 已经是最小视图，不要再自己重画一份。可以对它做轻微裁剪，但不能改数字、机器名、哈希或状态。
-3. **HTML**：如果返回了 `html_path`，把它作为可打开的本地 artifact 交付；不要把 HTML 正文直接倒进聊天。若当前 UI 不支持文件卡，明确给出绝对路径。
-4. **最多两种视图**：一个主视图 + 一个辅助视图（例如舰队表 + 差异 diff）。不要为了“丰富”把六种图都放上。
-5. **不重复**：工具卡已经展示了可视化时，正文只保留结论和链接，不再把同一张表复制一遍。
+没有裁决时，才按话题形状选择；没有可识别结构时返回 `text_summary`，**不画图**——在未知对象上画图比展示对象本身更糟。
 
-## 选择原则
+## guidance
 
-**由结果的内容决定，不由用户偏好决定。** 目标是用最小的视图让关键点变清楚，不是为了有图而有图。
+> Place each visual next to the short text it supports.
+> Keep only the calls, files, props, states, and boundaries needed to answer the user's current question or the options to resolve the current discussion point.
+> You may use one of these, you may use several, it is unlikely you will use all of them.
 
-| 结果特征 | 首选 | 说明 |
-|---|---|---|
-| 多台机器、退出码、传输、字节、SHA | `fleet_status` | 舰队状态表；有差异时附 diff |
-| proposal / ranking / 总分 / 均分 / 冠军 | `score_matrix` | 评分矩阵和强度条；不要用 Mermaid 画密集数值 |
-| 两台或多台机器的字段不一致 | `diff` | 只展示差异行，不重抄全量 |
-| 任务树、步骤、调用链 | `call_tree` | 缩进树，保留真实步骤名 |
-| 目录/文件增删 | `file_tree_diff` | 只展示变更层级 |
-| 组件结构变化 | `component_tree_diff` | 组件树 + 变更标记 |
-| 算法/控制流/执行计划 | `pseudocode` | 编号伪代码 |
-| 多机消息、dispatch、回传 | `mermaid_sequence` | 真实参与者和真实事件 |
-| 状态机、阶段迁移 | `mermaid_flowchart` | 真实状态和迁移 |
-| 概念密集、字段很多、需要一页看完 | `html_infographic` | 自包含 HTML，不依赖 CDN |
-| 没有可识别结构 | `text_summary` | 不强行画图 |
+对应到 W2M：
 
-选择器是纯函数：`src/plugin/show-me.mjs` 的 `selectShowMe()`。它不调用 LLM，不消耗评分 Token；同一份结果每次选择同一个视图，便于审计和复现。
+- 图放在它支撑的那句短文字旁边，不要先堆三张图再解释。
+- 只保留回答当前问题所需的调用、文件、props、状态和边界；不把整份结果塞进图里。
+- 可以用一种，也可以用几种，但不太可能全用。主视图最多一个，辅助视图最多一个。
 
-## 工具参数
+## 触发与编队传播
+
+`disable-model-invocation: true` 保持不变：**模型不得自主决定“画什么”，也不得自触发**。
+
+| trigger            | 行为                                                                                                |
+| ------------------ | --------------------------------------------------------------------------------------------------- |
+| `result_driven`    | W2M 结果返回后的默认后处理；不需要用户输入 `/show-me`，由输出层自动附加视图选择                     |
+| `user_command`     | 用户显式触发；本机渲染，并把 `SKILL_INTENT` 意图广播为 `fleet_intent`（只广播意图，不广播视图内容） |
+| `fleet_intent`     | 接收机以**本地** `w2m_reduce` 快照独立选择视图，不强行统一                                          |
+| `model_autonomous` | 始终拒绝，返回 `USER_INVOCATION_REQUIRED`                                                           |
+
+多机选择不一致时，发起机保留全部选择并标注 `visualization_divergent`，由用户决定看哪一份，不取平均、不覆盖。
+
+ShowMe 是**后处理技能**：它不改变 `w2m_reduce` 的裁决、方案集合、评分或传输策略，只在结果之上附加 `visualization` 选择。未触发时零额外 Token 消耗。
+
+## 工具与输出
+
+`w2m_show_me` 是选择器的受控落盘出口：
 
 ```json
 {
@@ -68,20 +77,34 @@ description: 在 W2M 舰队、PlanA/PlanB、任务聚合或 reduce 结果返回�
   "result_json": "{...}",
   "kind": "score_matrix",
   "format": "auto",
-  "write_html": true
+  "write_html": true,
+  "trigger": "result_driven",
+  "origin_machine_id": "hsd"
 }
 ```
 
 - `task_id`、`round_id`、`result_json` 三选一。
-- `kind` 可选，强制一种视图；默认自动。
+- `kind` 可选，强制一种视图；默认自动。显式强制优先于裁决，但必须记录 `rationale`。
 - `format`：`auto` / `markdown` / `html`。
-- `write_html`：覆盖本次的 HTML 开关；默认跟随 `showMe.html`。
+- `write_html`：覆盖本次 HTML 开关；默认跟随 `showMe.html`。
+- `trigger` 默认 `result_driven`；`model_autonomous` 会被拒绝。
+
+返回字段至少包含：`visual_type`、`reason`、`markdown`、`render`、`verdict`、`secondary`、`rationale`。HTML 额外返回 `html_path`、`html_url`、`html_sha256`、`html_bytes`、`html_scope: "local"`、`html_cross_machine: "data_plane_not_ready"`。
+
+输出规则：
+
+1. 先给结论（`summary` / `title`），再放图。
+2. 正文只放 `markdown`；不要重画、不要改数字/机器名/哈希/状态。
+3. 有 `html_path` 时作为本地 artifact 交付；`html_url` 供宿主直接打开，不要把 HTML 正文倒进聊天。
+4. 工具卡已展示时，正文只留结论和链接，不复制同一张表。
+5. `reason` 以 `verdict_failed` / `verdict_unverifiable` 开头时，不要画图，直接给错误或锚点指针。
 
 ## 数据边界
 
-- 不把 `operatorToken`、`device_token`、`signalToken`、TURN credential、私钥、Cookie 放进可视化。选择器只读取结果中的机器名、状态、退出码、字节、SHA、评分、步骤等展示字段。
-- `html_path` 只写在本机 `showMe.artifactDir`（默认 `<stateDir>/show-me`），不承诺跨机同步；跨机查看仍走 W2M 自己的 artifact / P2P 数据面。
-- 不因为 ShowMe 生成 HTML 就上传、发布或外发任何文件。
+- 不把 `operatorToken`、`device_token`、`signalToken`、TURN credential、私钥、Cookie 放进可视化；选择器只读机器名、状态、退出码、字节、SHA、评分、步骤、文件路径等展示字段。
+- HTML 只写本机 `showMe.artifactDir`（默认 `<stateDir>/show-me`），文件名由内容哈希派生；不承诺跨机同步。
+- 不因为 ShowMe 生成 HTML 就上传、发布或外发文件；不改变 `transport_policy`、P2P、relay、allowlist 或任何门禁。
+- `w2m_show_me` 不读取凭据、不调用模型、不修改 `w2m_reduce` 输出。
 
 ## 上游引用与差异
 
@@ -93,11 +116,10 @@ description: 在 W2M 舰队、PlanA/PlanB、任务聚合或 reduce 结果返回�
 - 完整声明：`THIRD_PARTY_NOTICES.md`
 - 差异说明：`docs/SHOW-ME.md`
 
-**差异必须显式保留：**
+W2M 的增量只有三处，其余保持上游语义：
 
-1. 上游是 `/show-me` 显式触发；W2M 是结果返回后自动触发。
-2. 上游由 Agent 语义判断；W2M 先用纯函数按结构选择，模型只负责把选中的视图呈现出来。
-3. 上游的 HTML 通过 shell 打开临时文件；W2M 写入受控 `stateDir/show-me`，并返回 `html_sha256` 和字节数。
-4. W2M 不承诺跨机可视化同步，直到 artifact sink 的数据面闭合。
+1. **结果驱动**：上游靠 `/show-me` 显式触发；W2M 在 `w2m_*` 结果返回后自动附加选择，`user_command` 仅用于强制刷新或指定 source。
+2. **裁决优先**：上游按话题形状猜视图；W2M 先用 `w2m_reduce` 六态裁决决定视图语义，再退回话题形状。
+3. **可审计的纯函数**：上游由 Agent 语义判断；W2M 的 `selectShowMe()` 是纯函数，同一结果每次返回同一视图，`rationale` 写入工具卡供复盘。
 
 这不是对上游的字节级复制；引用是承认来源，不是把上游行为原样搬过来。

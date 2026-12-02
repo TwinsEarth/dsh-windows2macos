@@ -12,7 +12,7 @@ import {
   resolveCollabPolicy,
   resolveImportance,
 } from '../src/plugin/fleet-joint/collab-policy.mjs';
-import { FLEET_JOINT_VERSION, createRound } from '../src/plugin/fleet-joint/protocol.mjs';
+import { FLEET_JOINT_VERSION, createRound, participationSummary, publicRound } from '../src/plugin/fleet-joint/protocol.mjs';
 
 const MACHINES = [
   { machine_id: 'm1', name: 'ToFuture' },
@@ -274,5 +274,46 @@ describe('协作模式策略', () => {
     assert.equal(created.round.collab.sync.project_id, 'proj-pay');
     assert.equal(created.round.collab.sync.server, 'relay');
     assert.equal(created.round.v, FLEET_JOINT_VERSION);
+  });
+
+  it('exposes which PlanB machines still need an active agent for proposal or scoring', () => {
+    const round = {
+      participants: MACHINES,
+      abandoned_machines: [],
+      judge_machine_id: null,
+      proposals: [{ machine_id: 'm1', proposal_id: 'pr_1' }],
+      ballots: { m1: { machine_id: 'm1', scores: { pr_1: 90 } } },
+    };
+
+    const blocked = participationSummary(round);
+    assert.equal(blocked.quorum_required, 2);
+    assert.equal(blocked.proposals_received, 1);
+    assert.equal(blocked.ballots_received, 1);
+    assert.equal(blocked.ready_to_tally, false);
+    assert.equal(blocked.blocked_by, 'JOINT_SCORE_QUORUM');
+    assert.deepEqual(blocked.proposals_missing_machine_ids, ['m2', 'm3', 'm4']);
+    assert.deepEqual(blocked.ballots_missing_machine_ids, ['m2', 'm3', 'm4']);
+    assert.equal(blocked.machines.length, 4);
+    assert.equal(blocked.machines[0].needs_active_agent, false);
+    assert.equal(blocked.machines[1].needs_active_agent, true);
+
+    const ready = participationSummary({
+      ...round,
+      proposals: MACHINES.map((machine, index) => ({ machine_id: machine.machine_id, proposal_id: `pr_${index}` })),
+      ballots: Object.fromEntries(MACHINES.map((machine) => [machine.machine_id, { machine_id: machine.machine_id, scores: {} }])),
+    });
+    assert.equal(ready.ready_to_tally, true);
+    assert.equal(ready.blocked_by, null);
+    assert.deepEqual(ready.ballots_missing_machine_ids, []);
+
+    const scored = createRound({
+      mode: 'planB',
+      task: { title: 'participation', brief: 'participation' },
+      initiator: { machine_id: 'm1', name: 'ToFuture' },
+      participants: MACHINES,
+      now: 1_000,
+    });
+    assert.equal(scored.ok, true, JSON.stringify(scored));
+    assert.equal(publicRound(scored.round).participation.blocked_by, 'JOINT_PROPOSAL_REQUIRED');
   });
 });

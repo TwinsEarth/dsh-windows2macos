@@ -44,7 +44,9 @@ import { createWebRtcTransport, WEBRTC_TRANSPORT_CODE } from '../agent/webrtc/tr
 import { describeIceServers, normalizeIceServers } from '../agent/webrtc/path.mjs';
 import { buildIceServersForPeer, describeTurnServers, normalizeTurnServers } from '../agent/webrtc/turn-pool.mjs';
 import { redactSignalingUrl } from '../agent/webrtc/signaling.mjs';
-import { createWebRtcPoolRuntime } from './p2p-webrtc/pool-runtime.mjs';
+import { createWebRtcPoolRuntime, POOL_RUNTIME_CODE } from './p2p-webrtc/pool-runtime.mjs';
+import { loadPoolConfig, poolConfigPath } from '../p2p/config-source.mjs';
+import { DEFAULT_RESIDENCY_BASENAME, createResidencyStore } from './p2p-webrtc/residency.mjs';
 import { loadDefineTool, request } from './tools/shared.mjs';
 
 /** The Cordis plugin name. */
@@ -119,11 +121,10 @@ function providerNodeCommand(env) {
   if (typeof env?.W2M_PROVIDER_NODE === 'string' && env.W2M_PROVIDER_NODE !== '') {
     return env.W2M_PROVIDER_NODE;
   }
-  // When the host itself is a Node process, use its exact binary instead of a PATH lookup: DSH's
-  // bundled runtime is often not on PATH, and `node` may resolve to an unrelated system install.
-  const execPath = typeof process.execPath === 'string' ? process.execPath : '';
-  if (/(?:^|[\\/])node(?:\.exe)?$/i.test(execPath)) return execPath;
-  return 'node';
+  // An empty command plus a script argument tells ProviderBridge to run the cross-platform Node
+  // launcher. That preserves the required candidate order (Doubao before PATH before DSH) instead
+  // of pinning the host's own v24 runtime, whose macOS signature cannot load the provider addon.
+  return '';
 }
 
 function missingProviderScript(cfg) {
@@ -170,13 +171,19 @@ function discoverProviderConfig(cfg, deps = {}) {
     const resolved = resolvePath(value);
     if (!dirs.includes(resolved)) dirs.push(resolved);
   };
-  if (Array.isArray(deps.providerDirs)) for (const value of deps.providerDirs) add(value);
-  add(cfg.provider_cwd);
-  add(env.W2M_PROVIDER_DIR);
-  add(join(homedir(), '.w2m', 'webrtc-provider'));
-  add(join(cfg.dsh_home, 'webrtc-provider'));
-  add(join(cfg.dsh_home, '..', 'w2m-webrtc-provider'));
-  add(join(homedir(), 'w2m-webrtc-provider'));
+  // An explicit providerDirs list is the caller's complete search path. This keeps tests and
+  // embedders deterministic without silently mixing in machine-local providers.
+  const explicitDirs = Array.isArray(deps.providerDirs);
+  if (explicitDirs) {
+    for (const value of deps.providerDirs) add(value);
+  } else {
+    add(cfg.provider_cwd);
+    add(env.W2M_PROVIDER_DIR);
+    add(join(homedir(), '.w2m', 'webrtc-provider'));
+    add(join(cfg.dsh_home, 'webrtc-provider'));
+    add(join(cfg.dsh_home, '..', 'w2m-webrtc-provider'));
+    add(join(homedir(), 'w2m-webrtc-provider'));
+  }
 
   const scripts = packagedProviderScripts();
   for (const dir of dirs) {
@@ -227,6 +234,17 @@ export function normalizePluginConfig(config = {}, deps = {}) {
   const env = deps.env ?? process.env;
   const dshHome =
     typeof deps.dshHome === 'string' && deps.dshHome !== '' ? resolvePath(deps.dshHome) : defaultDshHome(env);
+  const loaded =
+    deps.configSource ??
+    loadPoolConfig({
+      dshHome,
+      env,
+      profileConfig: config,
+      ...(typeof deps.profile === 'string' && deps.profile !== '' ? { profile: deps.profile } : {}),
+    });
+  // The profile row keeps precedence; the independent file and environment fill only what it left
+  // empty. This is the 3.8.9 source order, resolved once at mount time.
+  config = { ...config, ...loaded.config };
   const rawProvider = config.providerCommand ?? '';
   let providerCommand = '';
   let providerArgs = [];
@@ -270,6 +288,11 @@ export function normalizePluginConfig(config = {}, deps = {}) {
     device_key_file: typeof config.deviceKeyFile === 'string' ? config.deviceKeyFile : '',
     device_key_dir: typeof config.deviceKeyDir === 'string' ? config.deviceKeyDir : '',
     allow_create_device_key: config.allowCreateDeviceKey === true,
+    config_source: loaded.config_source ?? 'none',
+    config_file: loaded.config_file ?? poolConfigPath(dshHome),
+    config_file_present: loaded.config_file_present === true,
+    profile_config_present: loaded.profile_config_present === true,
+    config_warnings: Array.isArray(loaded.warnings) ? loaded.warnings : [],
     provider_command: providerCommand,
     provider_args: providerArgs,
     provider_cwd: typeof config.providerCwd === 'string' ? config.providerCwd : '',
@@ -279,6 +302,7 @@ export function normalizePluginConfig(config = {}, deps = {}) {
     turn_servers: turn.ok === true ? turn.servers : [],
     turn_refused: turn.ok === true ? turn.refused : [{ entry: String(config.turnServers), reason: turn.detail }],
     turn_policy: config.turnPolicy === 'primary' ? 'primary' : 'balanced',
+    turn_credentials_url: typeof config.turnCredentialsUrl === 'string' ? config.turnCredentialsUrl : '',
     prefer_p2p: config.preferP2p !== false,
     allow_relay: config.allowRelay !== false,
     max_rtt_ms:
@@ -301,6 +325,12 @@ export function normalizePluginConfig(config = {}, deps = {}) {
         ? Number(config.maxFragmentBytes)
         : 16 * 1024,
     auto_start: config.autoStart === true,
+    auto_restore: config.autoRestore !== false,
+    residency_file:
+      typeof config.residencyFile === 'string' && config.residencyFile !== ''
+        ? resolvePath(config.residencyFile)
+        : join(dshHome, DEFAULT_RESIDENCY_BASENAME),
+    residency: deps.residency ?? null,
     provider_factory: deps.providerFactory ?? null,
     signaling_factory: deps.signalingFactory ?? null,
     device_key: deps.deviceKey ?? null,
@@ -322,6 +352,10 @@ export function normalizePluginConfig(config = {}, deps = {}) {
 export function describeConfig(cfg) {
   return {
     mode: cfg.mode,
+    config_source: cfg.config_source,
+    config_file: cfg.config_file,
+    config_file_present: cfg.config_file_present,
+    config_warnings: cfg.config_warnings,
     signal_url: cfg.signal_url === '' ? '' : redactSignalingUrl(cfg.signal_url),
     signal_token: cfg.signal_token === '' ? null : '<redacted>',
     rabbit_url: cfg.rabbit_url === '' ? null : redactSignalingUrl(cfg.rabbit_url),
@@ -420,6 +454,42 @@ export class P2PWebRtcService {
     this.lastStop = null;
     this.lastEnsure = null;
     this.createdAt = null;
+    // Residency is injected by `apply()`; a directly constructed service (unit tests) has none and
+    // therefore persists nothing. That keeps tests hermetic without a special test mode.
+    this.residency = cfg.residency ?? deps.residency ?? null;
+    this.activePeer = '';
+    this.rehydrateState = null;
+    this.rehydrating = null;
+  }
+
+  /** Pin a prepared peer unless the caller explicitly opted out. Never throws into start(). */
+  #pin(peer, options = {}) {
+    if (this.residency === null || peer === '' || options.pin === false) return;
+    try {
+      this.residency.pin(peer);
+    } catch {
+      /* residency is best-effort; a read-only home must not fail a working transport */
+    }
+  }
+
+  #unpin(peer, options = {}) {
+    if (this.residency === null || peer === '' || options.unpin === false) return;
+    try {
+      this.residency.unpin(peer);
+    } catch {
+      /* best-effort */
+    }
+  }
+
+  #residencySnapshot() {
+    if (this.residency === null || typeof this.residency.snapshot !== 'function') {
+      return { v: 1, available: false, corrupt: false, count: 0, peers: [] };
+    }
+    try {
+      return this.residency.snapshot();
+    } catch (error) {
+      return { v: 1, available: true, corrupt: true, count: 0, peers: [], error: error instanceof Error ? error.message : String(error) };
+    }
   }
 
   /** @returns {object} Transport options derived from config plus per-start overrides. */
@@ -461,6 +531,7 @@ export class P2PWebRtcService {
       iceServers,
       turnServers: cfg.turn_servers,
       turnPolicy: cfg.turn_policy,
+      turnCredentialsUrl: cfg.turn_credentials_url,
       preferP2p: cfg.prefer_p2p,
       allowRelay: cfg.allow_relay,
       maxRttMs: cfg.max_rtt_ms,
@@ -483,6 +554,8 @@ export class P2PWebRtcService {
         identity: source.identity,
         signal_url: source.signal_url,
         signal_token: source.signal_token,
+        config_source: source.config_source,
+        config_file: source.config_file,
         rabbit_url: source.rabbit_url,
         device_key: this.deps.deviceKey ?? source.device_key,
         device_key_file: source.device_key_file,
@@ -495,6 +568,7 @@ export class P2PWebRtcService {
         ice_servers: source.ice_servers,
         turn_servers: source.turn_servers,
         turn_policy: source.turn_policy,
+        turn_credentials_url: source.turn_credentials_url,
         prefer_p2p: source.prefer_p2p,
         allow_relay: source.allow_relay,
         max_rtt_ms: source.max_rtt_ms,
@@ -548,17 +622,55 @@ export class P2PWebRtcService {
    * @returns {Promise<object>}
    */
   async ensurePool(overrides = {}) {
-    const provider = overrides.provider_command ?? this.cfg.provider_command;
+    const source = { ...this.cfg, ...overrides };
+    let provider = source.provider_command ?? '';
     const poolFactory = this.deps.poolFactory ?? this.cfg.pool_factory;
     if (provider === '' && typeof poolFactory !== 'function') {
-      const refusal = {
-        ok: false,
-        code: 'WEBRTC_PROVIDER_UNAVAILABLE',
-        detail:
-          'providerCommand is required to publish the shared pool; the package has no bundled WebRTC engine',
-      };
-      this.lastEnsure = { ...refusal, at: Date.now() };
-      return refusal;
+      const discovered = this.discoverProvider();
+      if (discovered.ok === true) {
+        overrides = {
+          ...overrides,
+          provider_command: discovered.provider_command ?? '',
+          provider_args: discovered.provider_args ?? [],
+          provider_cwd: discovered.provider_cwd ?? '',
+        };
+        provider = overrides.provider_command;
+      } else if (source.signal_url === '') {
+        const refusal = {
+          ok: false,
+          code: POOL_RUNTIME_CODE.CONFIG_MISSING,
+          detail:
+            'no WebRTC pool config was found: set dsh-p2p-webrtc.config, create ' +
+            '~/.dsh/w2m/webrtc-pool.json, or set W2M_WEBRTC_SIGNAL_URL; run `w2m p2p setup` to create it',
+        };
+        this.lastEnsure = { ...refusal, at: Date.now() };
+        return refusal;
+      } else {
+        const refusal = {
+          ok: false,
+          code: 'WEBRTC_PROVIDER_UNAVAILABLE',
+          detail:
+            'providerCommand is required to publish the shared pool; the package has no bundled WebRTC engine',
+          checked: discovered.checked ?? [],
+        };
+        this.lastEnsure = { ...refusal, at: Date.now() };
+        return refusal;
+      }
+    }
+    if (provider === '' && typeof poolFactory !== 'function') {
+      // A discovered provider may legitimately carry an empty command and a script argument: the
+      // cross-platform Node launcher chooses the executable after probing candidates.
+      const args = overrides.provider_args ?? this.cfg.provider_args ?? [];
+      if (!args.some((arg) => typeof arg === 'string' && /\.(?:cjs|mjs|js)$/i.test(arg))) {
+        const refusal = {
+          ok: false,
+          code: 'WEBRTC_PROVIDER_UNAVAILABLE',
+          detail:
+            'providerCommand is required to publish the shared pool; the package has no bundled WebRTC engine',
+        };
+        this.lastEnsure = { ...refusal, at: Date.now() };
+        return refusal;
+      }
     }
     const runtime = this.#poolRuntime(overrides);
     let result;
@@ -619,10 +731,14 @@ export class P2PWebRtcService {
     const peers = Array.isArray(diagnostics?.peers) ? diagnostics.peers : [];
     return {
       mode: 'pool',
-      ready: status.ready === true,
+      ready: status.usable === true,
+      mounted: status.mounted === true || status.ready === true,
+      state: status.state ?? (status.usable === true ? 'ready' : 'idle'),
       owner: status.owner ?? null,
       machine_id: status.machine_id ?? null,
       signal_url: status.signal_url ?? null,
+      config_source: status.config_source ?? this.cfg.config_source ?? null,
+      config_file: status.config_file ?? this.cfg.config_file ?? null,
       device_key_present: status.device_key_present === true,
       peers,
       peer_count: Number.isInteger(diagnostics?.peer_count) ? diagnostics.peer_count : peers.length,
@@ -681,6 +797,8 @@ export class P2PWebRtcService {
     if (result.ok !== true) {
       await this.transport.stop();
       this.transport = null;
+    } else {
+      this.activePeer = this.#peer(overrides);
     }
     return this.lastStart;
   }
@@ -734,6 +852,10 @@ export class P2PWebRtcService {
     const { transport, ...publicReady } = ready;
     void transport;
     this.lastStart = { ...publicReady, at: Date.now() };
+    if (ready.ok === true) {
+      this.activePeer = peer;
+      this.#pin(peer, overrides);
+    }
     return { ...this.lastStart, pool: this.#poolStatus() };
   }
 
@@ -744,7 +866,7 @@ export class P2PWebRtcService {
    * @param {string} peerMachineId
    * @returns {Promise<object>}
    */
-  async stopPeer(peerMachineId) {
+  async stopPeer(peerMachineId, options = {}) {
     const pool = this.#livePool();
     if (pool === null || typeof pool.closePeer !== 'function') {
       return {
@@ -768,6 +890,12 @@ export class P2PWebRtcService {
       scope: 'peer',
       at: Date.now(),
     };
+    // A peer the operator closed is no longer part of the resident set. Disposal is different:
+    // `dispose()` keeps the pin so the next mount can restore it.
+    if (result.ok === true) {
+      this.#unpin(peerMachineId, options);
+      if (this.activePeer === peerMachineId) this.activePeer = '';
+    }
     return {
       ...this.lastStop,
       was_live: before !== null,
@@ -778,7 +906,7 @@ export class P2PWebRtcService {
   /** Pool-mode stop: one peer by default, the whole pool only with `confirm: "pool-stop"`. */
   async #stopPool(options = {}) {
     const peer = this.#peer(options);
-    if (peer !== '') return this.stopPeer(peer);
+    if (peer !== '') return this.stopPeer(peer, options);
     if (options.confirm !== 'pool-stop') {
       return {
         ok: false,
@@ -797,7 +925,15 @@ export class P2PWebRtcService {
       result = { ok: false, code: 'WEBRTC_POOL_STOP_FAILED', detail: error instanceof Error ? error.message : String(error) };
     }
     this.lastStop = { ...result, scope: 'pool', at: Date.now() };
-    if (result.ok === true) this.pool = null;
+    if (result.ok === true) {
+      this.pool = null;
+      this.activePeer = '';
+      try {
+        this.residency?.clear?.();
+      } catch {
+        /* best-effort */
+      }
+    }
     return { ...this.lastStop, pool: this.#poolStatus() };
   }
 
@@ -818,6 +954,10 @@ export class P2PWebRtcService {
     this.transport = null;
     const result = await transport.stop();
     this.lastStop = { ...result, at: Date.now() };
+    if (result.ok !== false) {
+      this.#unpin(this.activePeer || this.#peer(), options);
+      this.activePeer = '';
+    }
     return this.lastStop;
   }
 
@@ -833,7 +973,87 @@ export class P2PWebRtcService {
     if (peer === '') {
       return { ok: true, scope: 'pool-provider', closed: false, detail: 'no peer configured; pool left published' };
     }
-    return this.stopPeer(peer);
+    return this.stopPeer(peer, { unpin: false });
+  }
+
+  /**
+   * Re-prepare the peers that were pinned before the last shutdown. Pool mode only: a single-mode
+   * transport has one peer and no resident set. Failures are recorded per peer and never reject;
+   * the mount path calls this without awaiting it.
+   *
+   * @param {{concurrency?: number, timeoutMs?: number}} [options]
+   * @returns {Promise<object>}
+   */
+  async rehydrate(options = {}) {
+    if (this.residency === null) return { ok: false, code: 'P2P_RESIDENCY_UNAVAILABLE' };
+    if (this.mode !== 'pool') return { ok: false, code: 'P2P_RESIDENCY_POOL_ONLY' };
+    if (this.rehydrating !== null) return this.rehydrating;
+
+    const run = async () => {
+      let peers = [];
+      try {
+        peers = this.residency.peers();
+      } catch {
+        peers = [];
+      }
+      const concurrency = Number.isFinite(Number(options.concurrency))
+        ? Math.max(1, Math.min(4, Math.floor(Number(options.concurrency))))
+        : 2;
+      const timeoutMs = Number.isFinite(Number(options.timeoutMs))
+        ? Math.max(1_000, Number(options.timeoutMs))
+        : this.cfg.peer_timeout_ms;
+      const results = [];
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < peers.length) {
+          const peer = peers[cursor];
+          cursor += 1;
+          let timer = null;
+          try {
+            const started = await Promise.race([
+              this.start({ peer_machine_id: peer, pin: false }),
+              new Promise((resolve) => {
+                timer = setTimeout(() => resolve({ ok: false, code: 'P2P_RESIDENCY_TIMEOUT' }), timeoutMs);
+              }),
+            ]);
+            if (started.ok === true) {
+              this.residency.markOk(peer);
+              results.push({ peer, ok: true, state: started.state ?? 'ready' });
+            } else {
+              const code = started.code ?? 'P2P_RESIDENCY_FAILED';
+              this.residency.markError(peer, code);
+              results.push({ peer, ok: false, code });
+            }
+          } catch (error) {
+            const code = error instanceof Error ? error.message : String(error);
+            try {
+              this.residency.markError(peer, code);
+            } catch {
+              /* best-effort */
+            }
+            results.push({ peer, ok: false, code });
+          } finally {
+            if (timer !== null) clearTimeout(timer);
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(concurrency, Math.max(1, peers.length)) }, worker));
+      const restored = results.filter((entry) => entry.ok === true).length;
+      const state = {
+        at: new Date().toISOString(),
+        attempted: peers.length,
+        restored,
+        failed: peers.length - restored,
+        results,
+      };
+      this.rehydrateState = state;
+      return { ok: state.failed === 0, ...state };
+    };
+
+    this.rehydrating = run().finally(() => {
+      this.rehydrating = null;
+    });
+    return this.rehydrating;
   }
 
   /** @returns {object} */
@@ -849,13 +1069,16 @@ export class P2PWebRtcService {
         plugin: name,
         mode: this.mode,
         config: describeConfig(this.cfg),
-        state: pool.ready === true ? (peerStatus?.state ?? 'pool-ready') : 'idle',
+        state: pool.ready === true ? (peerStatus?.state ?? 'pool-ready') : (pool.state ?? 'idle'),
         transport: null,
         pool,
         peer: peerStatus,
+        active_peer: this.activePeer || null,
         last_start: this.lastStart,
         last_stop: this.lastStop,
         last_ensure: this.lastEnsure,
+        residency: this.#residencySnapshot(),
+        rehydrate: this.rehydrateState,
         created_at: this.createdAt,
         tools: [...TOOL_NAMES],
       };
@@ -869,9 +1092,12 @@ export class P2PWebRtcService {
       transport: diagnostics,
       pool: this.#singlePoolStatus(),
       peer: null,
+      active_peer: this.activePeer || null,
       last_start: this.lastStart,
       last_stop: this.lastStop,
       last_ensure: null,
+      residency: this.#residencySnapshot(),
+      rehydrate: this.rehydrateState,
       created_at: this.createdAt,
       tools: [...TOOL_NAMES],
     };
@@ -951,7 +1177,7 @@ export function buildTools({ service, defineTool }) {
   register({
     name: 'p2p_webrtc_status',
     description:
-      'Show the P2P WebRTC subplugin configuration, mode and shared-pool state: owner, machine id, peers, signaling room, selected ICE pair, direct/relay/fallback verdict, Noise state and provider status. In pool mode every desktop / Teams / P2P-V2 consumer is visible through this one pool. Read-only and safe to call before starting.',
+      'Show the P2P WebRTC subplugin configuration, mode and shared-pool state: owner, machine id, peers, signaling room, selected ICE pair, direct/relay/fallback verdict, Noise state, provider status and the resident peer set used for restart recovery. In pool mode every desktop / Teams / P2P-V2 consumer is visible through this one pool. Read-only and safe to call before starting.',
     parameters: {},
     output: textOutput,
     async execute() {
@@ -962,7 +1188,7 @@ export function buildTools({ service, defineTool }) {
   register({
     name: 'p2p_webrtc_start',
     description:
-      'Start the WebRTC transport or publish the shared pool. In pool mode (the production profile) it builds or borrows the one process pool owned by dsh-p2p-webrtc, then prepares one pair when peerMachineId is supplied. Requires an external WebRTC engine (providerCommand) because the package has no runtime dependencies. confirm:"start" is required because this spawns a process and opens a signaling socket.',
+      'Start the WebRTC transport or publish the shared pool. In pool mode (the production profile) it builds or borrows the one process pool owned by dsh-p2p-webrtc, then prepares one pair when peerMachineId is supplied. Requires an external WebRTC engine (providerCommand) because the package has no runtime dependencies. confirm:"start" is required because this spawns a process and opens a signaling socket. A prepared peer is pinned for restart recovery unless pin:false.',
     parameters: {
       confirm: {
         type: 'string',
@@ -975,6 +1201,10 @@ export function buildTools({ service, defineTool }) {
       peerMachineId: { type: 'string', description: 'Peer machine id to prepare inside the pool, or the single-mode peer.' },
       peerPublicKey: { type: 'string', description: 'Override the pinned peer static public key (single-mode client).' },
       providerCommand: { type: 'string', description: 'Override the WebRTC engine executable or script (used before the pool is built).' },
+      pin: {
+        type: 'boolean',
+        description: 'Pin a prepared peer so a later mount can rehydrate it (default true). Pass false for a one-off pair.',
+      },
     },
     output: textOutput,
     async execute(args = {}) {
@@ -995,6 +1225,7 @@ export function buildTools({ service, defineTool }) {
         overrides.peer_public_key = args.peerPublicKey;
       if (typeof args.providerCommand === 'string' && args.providerCommand !== '')
         overrides.provider_command = args.providerCommand;
+      if (args.pin === false) overrides.pin = false;
       const result = await service.start(overrides);
       return jsonText(result);
     },
@@ -1003,7 +1234,7 @@ export function buildTools({ service, defineTool }) {
   register({
     name: 'p2p_webrtc_stop',
     description:
-      'Close one peer in the shared pool, or stop the single-mode transport. Pool mode never tears down the pool by default because the desktop viewer, Teams data plane and P2P V2 use it; pass confirm:"pool-stop" for an explicit whole-pool stop. Idempotent.',
+      'Close one peer in the shared pool, or stop the single-mode transport. Pool mode never tears down the pool by default because the desktop viewer, Teams data plane and P2P V2 use it; pass confirm:"pool-stop" for an explicit whole-pool stop. Closing a peer unpins it from restart recovery unless unpin:false. Idempotent.',
     parameters: {
       confirm: {
         type: 'string',
@@ -1013,12 +1244,17 @@ export function buildTools({ service, defineTool }) {
         type: 'string',
         description: 'Peer machine id to close. Defaults to the configured peerMachineId.',
       },
+      unpin: {
+        type: 'boolean',
+        description: 'Remove the peer from the resident set (default true). Pass false to keep it for the next mount.',
+      },
     },
     output: textOutput,
     async execute(args = {}) {
       const options = {};
       if (typeof args.peerMachineId === 'string' && args.peerMachineId !== '')
         options.peer_machine_id = args.peerMachineId;
+      if (args.unpin === false) options.unpin = false;
       if (args.confirm === 'pool-stop') options.confirm = 'pool-stop';
       return jsonText(await service.stop(options));
     },
@@ -1076,7 +1312,7 @@ export function registerP2pWebRtcRepairRoute(ctx, service) {
       fetch: async () => {
         let before = null;
         try { before = service.status(); } catch { /* status is best-effort */ }
-        if (before?.pool?.ready === true) {
+        if (before?.pool?.mounted === true || before?.pool?.ready === true) {
           return Response.json(
             {
               ok: true,
@@ -1084,7 +1320,7 @@ export function registerP2pWebRtcRepairRoute(ctx, service) {
               pool: before.pool,
               status: before,
               provider: null,
-              stages: [{ name: 'pool', ok: true, detail: 'already ready' }],
+              stages: [{ name: 'pool', ok: true, detail: 'already mounted' }],
             },
             { headers: { 'cache-control': 'no-store' } },
           );
@@ -1146,7 +1382,7 @@ export function registerP2pWebRtcRepairRoute(ctx, service) {
         }
         let after = null;
         try { after = service.status(); } catch { /* status is best-effort */ }
-        const ok = result?.ok === true && after?.pool?.ready === true;
+        const ok = result?.ok === true && (after?.pool?.mounted === true || after?.pool?.ready === true);
         const payload = {
           ...result,
           ok,
@@ -1165,14 +1401,14 @@ export function registerP2pWebRtcRepairRoute(ctx, service) {
         if (!ok && typeof payload.code !== 'string') {
           payload.code = 'WEBRTC_REPAIR_FAILED';
           if (payload.detail === undefined || payload.detail === null) {
-            payload.detail = 'the repair call did not publish a ready shared pool';
+            payload.detail = 'the repair call did not publish a mounted shared pool';
           }
         }
         stages.push({
           name: 'pool',
           ok,
           code: ok ? null : (payload.code ?? null),
-          detail: ok ? 'pool ready' : (payload.detail ?? null),
+          detail: ok ? 'pool mounted' : (payload.detail ?? null),
         });
         return Response.json(payload, {
           status: ok ? 200 : 502,
@@ -1196,7 +1432,10 @@ export function registerP2pWebRtcRepairRoute(ctx, service) {
  */
 export async function apply(ctx, config = {}, deps = {}) {
   const cfg = normalizePluginConfig(config, deps);
-  const service = new P2PWebRtcService(cfg, deps);
+  // Residency lives beside the DSH home, not inside the package: an upgrade replaces the package
+  // directory, and the resident set must survive that.
+  const residency = deps.residency ?? createResidencyStore({ file: cfg.residency_file });
+  const service = new P2PWebRtcService(cfg, { ...deps, residency });
   ctx.logger?.info?.(
     `${name}: configured; mode=${cfg.mode} signalUrl=${cfg.signal_url || '<unset>'} room=${cfg.room} role=${cfg.role || '<unset>'} ` +
       `provider=${cfg.provider_command || '<unset>'}`,
@@ -1246,6 +1485,23 @@ export async function apply(ctx, config = {}, deps = {}) {
         `${name}: autoStart ${cfg.mode === 'pool' ? 'published/borrowed the shared pool' : 'started the transport'}` +
           (result.pool?.owner ? ` (pool owner=${result.pool.owner})` : ''),
       );
+      if (cfg.auto_restore === true && cfg.mode === 'pool') {
+        // Deliberately not awaited: a peer that is offline or slow must not delay the mount. The
+        // result is visible in `p2p_webrtc_status.rehydrate`.
+        void service
+          .rehydrate()
+          .then((restored) => {
+            if (restored.attempted > 0) {
+              ctx.logger?.info?.(
+                `${name}: residency rehydrate restored ${restored.restored}/${restored.attempted} peer(s)` +
+                  (restored.failed > 0 ? `; ${restored.failed} failed` : ''),
+              );
+            }
+          })
+          .catch((error) => {
+            ctx.logger?.warn?.(`${name}: residency rehydrate failed: ${error instanceof Error ? error.message : String(error)}`);
+          });
+      }
     }
   }
 
@@ -1259,6 +1515,7 @@ export async function apply(ctx, config = {}, deps = {}) {
     registered,
     disposed: () => disposed,
     service,
+    residency,
     config: describeConfig(cfg),
   })) {
     dispose[key] = value;
@@ -1266,3 +1523,4 @@ export async function apply(ctx, config = {}, deps = {}) {
   Object.defineProperty(dispose, 'name', { value: name, configurable: true });
   return dispose;
 }
+

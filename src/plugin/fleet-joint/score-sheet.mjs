@@ -1,5 +1,5 @@
 /**
- * 评分表契约与本地持久化（v3.8.4 P0.5）。
+ * 评分表契约与本地持久化（v3.8.3 P0.5）。
  *
  * 评分 Agent 不是工具面一等公民：它在本机写一份 JSON 文件，CLI/上层 Agent 校验后
  * 用 `score_sheet_key` 作为 append-only ledger 的引用键。这里不做 relay RPC，也不读
@@ -22,7 +22,7 @@ const DIMENSIONS = new Set([
   'coverage',
   'risk',
   'cost',
-  // 3.9.0 refine four-dimension rubric.
+  // 3.8.3 refine four-dimension rubric.
   'completeness',
   'maintainability',
   'platform_fit',

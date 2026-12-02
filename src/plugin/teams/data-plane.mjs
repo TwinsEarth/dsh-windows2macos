@@ -49,8 +49,14 @@ export const TEAM_ARTIFACT_CHUNK_BYTES = 192 * 1024;
 /** How long a sender waits for the receiver's sink-level ACK before failing the artifact. */
 export const TEAM_DATA_ACK_TIMEOUT_MS = 30_000;
 
+/** Upper bound for the size-scaled ACK budget; a 1 MiB artifact gets roughly a minute, not an hour. */
+export const TEAM_DATA_ACK_TIMEOUT_MAX_MS = 120_000;
+
 /** Receiver confirms only after SHA-256 verification and a successful sink write. */
 export const TEAM_DATA_ACK_TYPE = 'team.artifact.ack';
+
+/** Sender asks the receiver to resend an ACK that was lost on the way back. */
+export const TEAM_DATA_ACK_REQUEST_TYPE = 'team.artifact.ack_request';
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
@@ -86,10 +92,17 @@ export class TeamsDataPlane {
         : TEAM_ARTIFACT_CHUNK_BYTES;
     this.pending = new Map();
     this.acks = new Map();
+    // The receiver keeps the last few ACK payloads so a lost ACK can be answered again without
+    // re-running the sink write. Bounded because this is a retry cache, not a transfer ledger.
+    this.completedAcks = new Map();
     this.ackTimeoutMs =
       Number.isInteger(options.ackTimeoutMs) && options.ackTimeoutMs >= 0
         ? options.ackTimeoutMs
         : TEAM_DATA_ACK_TIMEOUT_MS;
+    this.ackTimeoutMaxMs =
+      Number.isInteger(options.ackTimeoutMaxMs) && options.ackTimeoutMaxMs >= this.ackTimeoutMs
+        ? options.ackTimeoutMaxMs
+        : Math.max(TEAM_DATA_ACK_TIMEOUT_MAX_MS, this.ackTimeoutMs);
     this.alerts = [];
     this.stats = {
       artifacts_sent: 0,
@@ -125,11 +138,19 @@ export class TeamsDataPlane {
   }
 
   status() {
+    const sinkKind = typeof this.sink?.kind === 'string' && this.sink.kind !== '' ? this.sink.kind : null;
     return {
       channel: TEAM_DATA_CHANNEL,
       transport: 'webrtc-v1',
       max_attempts: this.router.policy.data_max_attempts,
       available: this.pool !== null,
+      // Receive readiness is separate from send availability: a peer can accept every frame and
+      // still fail the ACK because no artifact sink is configured (D9). Surface it before a transfer
+      // so the sender sees "this machine cannot receive" instead of a generic ACK failure.
+      receive_ready: this.sink !== null,
+      sink_configured: this.sink !== null,
+      sink_kind: sinkKind,
+      receive_blocked_by: this.sink === null ? 'TEAM_DATA_SINK_REQUIRED' : null,
       pool: typeof this.pool?.diagnostics === 'function' ? this.pool.diagnostics() : null,
       stats: { ...this.stats },
       alerts: this.alerts.length,
@@ -193,6 +214,17 @@ export class TeamsDataPlane {
   }
 
   /**
+   * A bigger artifact spends longer in the receiver's sink, and a relay path can add a slow final
+   * write; a fixed 30 s treated a 64 MiB artifact like a 10-byte one. One extra second per 64 KiB
+   * (a 1 MiB artifact gets ~46 s), capped at two minutes. `ackTimeoutMs: 0` still disables the wait.
+   */
+  _ackBudgetFor(bytes) {
+    if (this.ackTimeoutMs === 0) return 0;
+    const extra = Math.floor(Math.max(0, bytes) / (64 * 1024)) * 1_000;
+    return Math.min(this.ackTimeoutMaxMs, this.ackTimeoutMs + extra);
+  }
+
+  /**
    * Wait for one receiver ACK. Returns before the first chunk is sent; the receiver may ACK as
    * soon as its sink write completes.
    *
@@ -201,24 +233,42 @@ export class TeamsDataPlane {
    *
    * @param {string} transferId
    * @param {string} expectedDigest
+   * @param {number} [timeoutMs]
+   * @param {string|null} [peer]
    * @returns {{promise: Promise<object>, cancel: Function}}
    */
-  _waitForAck(transferId, expectedDigest) {
-    if (this.ackTimeoutMs === 0) {
+  _waitForAck(transferId, expectedDigest, timeoutMs = this.ackTimeoutMs, peer = null) {
+    if (timeoutMs === 0 || this.ackTimeoutMs === 0) {
       return { promise: Promise.resolve({ ok: true, skipped: true }), cancel: () => {} };
     }
     let timer = null;
+    let nudge = null;
     let settle = null;
     const promise = new Promise((resolve) => {
       settle = (result) => {
         if (timer !== null) clearTimeout(timer);
+        if (nudge !== null) clearTimeout(nudge);
         timer = null;
+        nudge = null;
         this.acks.delete(transferId);
         resolve(result);
       };
+      // Most ACK losses on a busy peer are one dropped frame, not a dead receiver. Ask for a resend
+      // before the deadline so a retry can still arrive inside the budget.
+      nudge = setTimeout(() => {
+        nudge = null;
+        if (peer === null || typeof this.pool?.send !== 'function') return;
+        void Promise.resolve(
+          this.pool.send(peer, {
+            type: TEAM_DATA_ACK_REQUEST_TYPE,
+            transfer_id: transferId,
+            sha256: expectedDigest,
+          }),
+        ).catch(() => {});
+      }, Math.max(1_000, Math.floor(timeoutMs * 0.75)));
       timer = setTimeout(() => {
         settle({ ok: false, code: TEAMS_DATA_CODE.ACK_TIMEOUT, transfer_id: transferId });
-      }, this.ackTimeoutMs);
+      }, timeoutMs);
       this.acks.set(transferId, { expectedDigest, settle });
     });
     return {
@@ -255,7 +305,7 @@ export class TeamsDataPlane {
     let attempts = 0;
     // Register the waiter before the first chunk: a fast receiver can ACK before the last send
     // resolves, and a late registration would lose that ACK.
-    const ackWaiter = this._waitForAck(transferId, digest);
+    const ackWaiter = this._waitForAck(transferId, digest, this._ackBudgetFor(bytes.length), peer);
     for (let seq = 0; seq < total; seq += 1) {
       const start = seq * this.chunkBytes;
       const chunk = bytes.subarray(start, Math.min(bytes.length, start + this.chunkBytes));
@@ -386,6 +436,26 @@ export class TeamsDataPlane {
       });
       return;
     }
+    if (frame.type === TEAM_DATA_ACK_REQUEST_TYPE) {
+      if (typeof frame.transfer_id !== 'string') return;
+      const cached = this.completedAcks.get(frame.transfer_id);
+      if (cached === undefined) return;
+      const peer = cached.peer ?? (typeof event?.peer === 'string' ? event.peer : null);
+      if (peer === null || typeof this.pool?.send !== 'function') return;
+      void Promise.resolve(this.pool.send(peer, cached.payload)).then(
+        (result) => {
+          if (result?.ok === true) this.stats.acks_sent += 1;
+          this._emit({
+            type: 'artifact-ack-resent',
+            peer,
+            transfer_id: frame.transfer_id,
+            ok: result?.ok === true,
+          });
+        },
+        () => {},
+      );
+      return;
+    }
     if (frame.type !== 'team.artifact.chunk') return;
     if (
       typeof frame.transfer_id !== 'string' ||
@@ -479,47 +549,64 @@ export class TeamsDataPlane {
 
   async _sendAck(entry, sha256Hex, bytes, ok, code) {
     if (entry.peer === null || typeof this.pool?.send !== 'function') return;
-    try {
-      const result = await this.pool.send(entry.peer, {
-        type: TEAM_DATA_ACK_TYPE,
-        transfer_id: entry.transfer_id,
-        task_id: entry.task_id,
-        sha256: sha256Hex,
-        bytes,
-        ok,
-        code: code ?? null,
-      });
-      if (result?.ok === true) {
-        this.stats.acks_sent += 1;
-        this._emit({
-          type: 'artifact-ack-sent',
-          peer: entry.peer,
-          transfer_id: entry.transfer_id,
-          ok,
-          code: code ?? null,
-        });
-      } else {
+    const payload = {
+      type: TEAM_DATA_ACK_TYPE,
+      transfer_id: entry.transfer_id,
+      task_id: entry.task_id,
+      sha256: sha256Hex,
+      bytes,
+      ok,
+      code: code ?? null,
+    };
+    // Keep the ACK for a short retry window even if its first send fails: the sender's
+    // `ack_request` is exactly the case where the payload is still needed.
+    this.completedAcks.set(entry.transfer_id, { peer: entry.peer, payload, at: this.now() });
+    if (this.completedAcks.size > 64) {
+      const oldest = [...this.completedAcks.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+      if (oldest !== undefined) this.completedAcks.delete(oldest[0]);
+    }
+    let lastCode = 'WEBRTC_SEND_FAILED';
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      try {
+        const result = await this.pool.send(entry.peer, payload);
+        if (result?.ok === true) {
+          this.stats.acks_sent += 1;
+          this._emit({
+            type: 'artifact-ack-sent',
+            peer: entry.peer,
+            transfer_id: entry.transfer_id,
+            ok,
+            code: code ?? null,
+            attempts: attempt,
+          });
+          return;
+        }
+        lastCode = result?.code ?? 'WEBRTC_SEND_FAILED';
+      } catch (error) {
+        lastCode = 'TEAM_DATA_ACK_SEND_THREW';
         this._emit({
           type: 'artifact-ack-send-failed',
           peer: entry.peer,
           transfer_id: entry.transfer_id,
-          code: result?.code ?? 'WEBRTC_SEND_FAILED',
+          code: lastCode,
+          detail: error instanceof Error ? error.message : String(error),
+          attempt,
         });
       }
-    } catch (error) {
-      this._emit({
-        type: 'artifact-ack-send-failed',
-        peer: entry.peer,
-        transfer_id: entry.transfer_id,
-        code: 'TEAM_DATA_ACK_SEND_THREW',
-        detail: error instanceof Error ? error.message : String(error),
-      });
+      if (attempt < 3) await new Promise((resolve) => { setTimeout(resolve, 250 * attempt); });
     }
+    this._emit({
+      type: 'artifact-ack-send-failed',
+      peer: entry.peer,
+      transfer_id: entry.transfer_id,
+      code: lastCode,
+    });
   }
 
   close() {
     this.unsubscribe();
     this.pending.clear();
+    this.completedAcks.clear();
     for (const waiter of this.acks.values()) {
       waiter.settle({ ok: false, code: 'TEAM_DATA_ACK_CANCELLED' });
     }

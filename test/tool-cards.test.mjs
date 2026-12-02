@@ -245,11 +245,11 @@ const NAMED_PARAMETER_EXCEPTIONS = Object.freeze({
   allowOutdated:
     'the v3.5.0 minimum-version gate override: per-dispatch, default false, audited; it cannot write an allow-list',
   token_budget:
-    'the 3.9.0 joint-round budget label (normal/tight/etc.): a planning budget, not a credential; it cannot select or spend an operator token',
+    'the 3.8.3 joint-round budget label (normal/tight/etc.): a planning budget, not a credential; it cannot select or spend an operator token',
   token_budget_remaining:
-    'the 3.9.0 joint-round remaining-budget number: a routing input, not a credential; it cannot select or spend an operator token',
+    'the 3.8.3 joint-round remaining-budget number: a routing input, not a credential; it cannot select or spend an operator token',
   allow_partial:
-    'the 3.9.0 joint-round tally flag: it permits a partial score set, not a command allow-list; it cannot widen what any machine executes',
+    'the 3.8.3 joint-round tally flag: it permits a partial score set, not a command allow-list; it cannot widen what any machine executes',
 });
 
 /** Is this parameter name forbidden, and why? `null` when it is fine. */

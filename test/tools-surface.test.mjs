@@ -17,14 +17,31 @@
 
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, it } from 'node:test';
+import { after, describe, it } from 'node:test';
 
 // Same isolation as the behaviour suite: these tests own their operator-token input.
 process.env.W2M_OPERATOR_TOKEN_FILE = path.join(os.tmpdir(), 'w2m-tool-surface-test-no-token-' + process.pid);
 
 import * as plugin from '../src/plugin/tools.mjs';
+
+// `w2m_joint_round` is only mounted when a local device identity is readable. The snapshot must not
+// depend on the host that runs it (the first clean CI run exposed exactly that: 20 tools on a runner
+// with no `~/.dsh/xclient/device.json`). Pin a throwaway paired identity for every registration.
+const identityDir = fs.mkdtempSync(path.join(os.tmpdir(), 'w2m-tool-surface-identity-'));
+fs.writeFileSync(
+  path.join(identityDir, 'device.json'),
+  JSON.stringify({
+    machine_id: '3f2a9c14-6d1e-4a77-9f10-2c8b1d5e7a30',
+    machine_name: 'surface-fixture',
+    device_token: 'tok-surface-fixture',
+    rabbit_url: 'http://127.0.0.1:8787',
+  }),
+  'utf8',
+);
+after(() => fs.rmSync(identityDir, { recursive: true, force: true }));
 
 /** The 21 tools this release registers. Order is irrelevant; names are not. */
 const EXPECTED_NAMES = [
@@ -61,7 +78,14 @@ const EXPECTED_NAMES = [
 function canon(value) {
   if (Array.isArray(value)) return '[' + value.map(canon).join(',') + ']';
   if (value !== null && typeof value === 'object') {
-    return '{' + Object.keys(value).sort().map((key) => JSON.stringify(key) + ':' + canon(value[key])).join(',') + '}';
+    return (
+      '{' +
+      Object.keys(value)
+        .sort()
+        .map((key) => JSON.stringify(key) + ':' + canon(value[key]))
+        .join(',') +
+      '}'
+    );
   }
   return JSON.stringify(value);
 }
@@ -88,7 +112,7 @@ async function registerTools() {
       callback(ctx);
     },
   };
-  await plugin.apply(ctx, { autoStartAgent: false });
+  await plugin.apply(ctx, { autoStartAgent: false, stateDir: identityDir });
   return { tools, warnings };
 }
 
@@ -106,7 +130,7 @@ describe('tool surface snapshot (P1 refactor guard)', () => {
     const digest = crypto.createHash('sha256').update(canon(rows)).digest('hex');
     assert.equal(
       digest,
-      'b8c9b1888f26dff577f6ff1c395b5d0a3a093bd4a5ab50dd21402fb0732ad33c',
+      '9f34724149f225c6c18da011651741f84f3baa7a7103dfa8c116bc4428b4bc89',
       'the registered tool surface changed; if that is intentional, update the pin in the same reviewed change',
     );
   });
@@ -115,20 +139,32 @@ describe('tool surface snapshot (P1 refactor guard)', () => {
     const { tools } = await registerTools();
     for (const [name, definition] of tools) {
       assert.equal(definition.name, name);
-      assert.ok(typeof definition.description === 'string' && definition.description.trim() !== '', `${name}: description`);
+      assert.ok(
+        typeof definition.description === 'string' && definition.description.trim() !== '',
+        `${name}: description`,
+      );
       const schema = definition.parameters ?? definition.parametersJsonSchema;
       assert.ok(schema !== null && typeof schema === 'object', `${name}: parameter declaration`);
       // Two shapes exist in this plugin by design: a full JSON Schema (`{type:'object', properties:{...}}`)
       // and a flat property map (`{argName: {type, description}}`). Both are supported by the DSH shim, so the
       // snapshot accepts either but requires every declared property to be an object with a `type`.
-      const properties = schema.properties !== null && typeof schema.properties === 'object' ? schema.properties : schema;
+      const properties =
+        schema.properties !== null && typeof schema.properties === 'object' ? schema.properties : schema;
       assert.ok(properties !== null && typeof properties === 'object', `${name}: parameter properties`);
       for (const [property, declaration] of Object.entries(properties)) {
-        if (property === 'type' || property === 'properties' || property === 'required' || property === 'additionalProperties') continue;
-        assert.ok(declaration !== null && typeof declaration === 'object', `${name}.${property}: declaration`);
+        if (
+          property === 'type' ||
+          property === 'properties' ||
+          property === 'required' ||
+          property === 'additionalProperties'
+        )
+          continue;
+        assert.ok(
+          declaration !== null && typeof declaration === 'object',
+          `${name}.${property}: declaration`,
+        );
         assert.ok(typeof declaration.type === 'string', `${name}.${property}: declaration.type`);
       }
     }
   });
 });
-

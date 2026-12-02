@@ -188,9 +188,15 @@ describe('teams data plane', () => {
     const pool = fakePool(() => ({ ok: true }));
     const plane = new TeamsDataPlane({ pool, stateDir, dataRetryDelayMs: 0 });
     assert.equal(plane.sink?.kind, 'dir');
+    assert.equal(plane.status().receive_ready, true);
+    assert.equal(plane.status().sink_configured, true);
+    assert.equal(plane.status().sink_kind, 'dir');
+    assert.equal(plane.status().receive_blocked_by, null);
 
     const explicitNone = new TeamsDataPlane({ pool, stateDir, sink: null });
     assert.equal(explicitNone.sink, null);
+    assert.equal(explicitNone.status().receive_ready, false);
+    assert.equal(explicitNone.status().receive_blocked_by, TEAMS_DATA_CODE.SINK_REQUIRED);
   });
 
   it('refuses without a pool instead of producing a relay send', async () => {

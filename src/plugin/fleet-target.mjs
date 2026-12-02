@@ -329,14 +329,20 @@ export function sessionKeyFor(exec) {
  * The mapping is per mode because the relay's two selection fields are not interchangeable:
  *
  *   replicate / split / pipeline  →  `target_machines: [id]` constrains **which machines run**.
- *   broadcast                     →  `executor_machine_id: id` names **which one runs**, while the
- *                                    others stay in the task as observers. Sending
- *                                    `target_machines` here would *remove* the observers, which is a
- *                                    different task than the caller asked for.
+ *   broadcast                     →  both `target_machines: [id]` and `executor_machine_id: id`.
+ *                                    The target set is the machine the operator selected; it is
+ *                                    the executor and nobody else. Sending only the executor used
+ *                                    to leave every other online machine in the task as an
+ *                                    observer, which produced one lease per registry row (273 at
+ *                                    fleet scale) and made the verdict depend on machines that
+ *                                    were never asked to run anything. A broadcast is still a
+ *                                    broadcast when its target set is one machine: the selected
+ *                                    machine runs, and the relay has no observers to wait for.
  *
  * Both fields already exist in the relay's `POST /v1/task` (§4.1, §4.3) and neither is invented
- * here, so no protocol moves. `null` in a field means "the caller said nothing"; the caller's own
- * value always wins, which is enforced by the call site, not here.
+ * here, so no protocol moves. The selected id is de-duplicated because it is the only member of
+ * the set. `null` in a field means "the caller said nothing"; the caller's own value always wins,
+ * which is enforced by the call site, not here.
  *
  * @param {object|null} selection A stored selection, or null for "no selection".
  * @param {string} mode The dispatch mode.
@@ -348,9 +354,40 @@ export function dispatchSelectionFields(selection, mode) {
     : null;
   if (machineId === null) return { fields: {}, applied_as: null };
   if (mode === 'broadcast') {
-    return { fields: { executor_machine_id: machineId }, applied_as: 'executor_machine_id' };
+    return {
+      fields: { target_machines: [machineId], executor_machine_id: machineId },
+      applied_as: 'target_machines',
+    };
   }
   return { fields: { target_machines: [machineId] }, applied_as: 'target_machines' };
+}
+
+/**
+ * Resolve the one executor a `broadcast` dispatch may use.
+ *
+ * The relay runs a broadcast on exactly one machine and records every other target as an observer.
+ * If the caller names only `assignee`, that machine is also the only one allowed to execute, so it
+ * must be sent as `executor_machine_id`; sending only `assignee` let the relay elect a different
+ * executor and produce a task whose lease set no machine could satisfy (an empty/expired task).
+ *
+ * Two different named machines are refused instead of silently choosing one: either choice would
+ * execute on a machine the caller did not intend.
+ *
+ * @param {{mode?: string, executorMachineId?: string|null, assignee?: string|null}} input
+ * @returns {{ok: true, executor: string|null, source: string|null}|{ok: false, code: string, detail: object}}
+ */
+export function broadcastExecutorFor({ mode = 'replicate', executorMachineId = null, assignee = null } = {}) {
+  if (mode !== 'broadcast') return { ok: true, executor: null, source: null };
+  if (executorMachineId !== null && assignee !== null && executorMachineId !== assignee) {
+    return {
+      ok: false,
+      code: 'W2M_BAD_EXECUTOR',
+      detail: { executor_machine_id: executorMachineId, assignee },
+    };
+  }
+  if (executorMachineId !== null) return { ok: true, executor: executorMachineId, source: 'executor_machine_id' };
+  if (assignee !== null) return { ok: true, executor: assignee, source: 'assignee' };
+  return { ok: true, executor: null, source: null };
 }
 
 /**

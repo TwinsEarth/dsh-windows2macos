@@ -25,6 +25,12 @@ export const PROJECT_ACTIONS = Object.freeze({
   members: 'owner',
 });
 
+/** Settings a project may carry. Unknown keys are refused so a typo cannot look like a policy. */
+export const PROJECT_SETTINGS = Object.freeze({
+  merge_requires_review: 'boolean',
+  merge_requires_tests: 'boolean',
+});
+
 export class ProjectRoomError extends Error {
   constructor(code, message, detail = null) {
     super(message);
@@ -113,6 +119,29 @@ export function createProjectRoom({ now = () => Date.now(), onEvent = null } = {
       entry.role = role;
       emit(projectId, 'member.role_changed', member, { from: previous, to: role });
       return { ok: true, member: { ...entry }, changed: true };
+    },
+    /**
+     * Update project policy. Only declared boolean settings are accepted: a merge gate that cannot be
+     * read as a boolean is worse than no gate, because it looks enforced and is not.
+     */
+    updateSettings({ projectId, settings, actor = null }) {
+      const project = requireProject(projectId);
+      if (settings === null || typeof settings !== 'object' || Array.isArray(settings)) {
+        throw new ProjectRoomError('BAD_REQUEST', 'settings must be an object', { code: 'INVALID_SETTINGS' });
+      }
+      const next = {};
+      for (const [key, value] of Object.entries(settings)) {
+        const type = PROJECT_SETTINGS[key];
+        if (type === undefined) throw new ProjectRoomError('BAD_REQUEST', 'unknown project setting', { code: 'UNKNOWN_SETTING', key });
+        if (typeof value !== type) throw new ProjectRoomError('BAD_REQUEST', 'project setting has the wrong type', { code: 'INVALID_SETTING', key, expected: type });
+        next[key] = value;
+      }
+      if (Object.keys(next).length === 0) return { ok: true, changed: false, settings: { ...project.settings } };
+      const before = { ...project.settings };
+      Object.assign(project.settings, next);
+      const changed = Object.keys(next).filter((key) => before[key] !== project.settings[key]);
+      if (changed.length > 0) emit(projectId, 'project.settings_updated', actor, { before, after: { ...project.settings }, changed });
+      return { ok: true, changed: changed.length > 0, settings: { ...project.settings } };
     },
     memberOf({ projectId, member }) {
       const project = requireProject(projectId);
