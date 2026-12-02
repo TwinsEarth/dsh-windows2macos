@@ -122,6 +122,9 @@ Every install path below registers 21 tools in the fleet plugin; enabling the op
 # 1. 把包装进你的 DSH profile
 dsh plugin add @twinsearth/w2m-dsh-plugin
 
+# 插件市场/Web profile 的等价安装命令（市场自动抓取识别的标准格式）
+dsh plugin --profile web add @twinsearth/w2m-dsh-plugin
+
 # 2. 在 profile 的 bundle 列表里写上包名 —— 没进 bundle 的包永远不会被加载
 # ~/.dsh/profiles/<profile>/dsh.profile.yml
 plugins:
@@ -263,6 +266,7 @@ Known gaps：
 
 ```bash
 dsh plugin add @twinsearth/w2m-dsh-plugin
+dsh plugin --profile web add @twinsearth/w2m-dsh-plugin
 # 在 ~/.dsh/profiles/<profile>/dsh.profile.yml 中加入：
 plugins:
   - '@twinsearth/w2m-dsh-plugin'
@@ -316,3 +320,4 @@ node cli/bin/dsh-fix-attachments.mjs restore --session <片段> --apply
 - 跨宿主互通走 http 或 file：客户端按 **local → http → file → legacy** 自动降级。
 - 升级契约 SDK：`npm pack @twinsearth/dsh-fang-contract@<版本>` → 覆盖 `src/interop/contract/` →
   重生成 `PROVENANCE.md` → `npm run verify:contract`。
+
