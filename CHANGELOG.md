@@ -20,7 +20,7 @@ All notable changes to this project are documented here.
 - **客户端**：删除侧边栏备份入口、主面板、归档标签页、解锁对话框及对应中英文文案
   与 `.w2mBackup_*` 样式；surface 面收敛为 `gpw`、`desktop`、`journal`、`decisions`。
 - **配置中心**：删除 `dsh-backup`、`dsh-backup-plugin` 两个配置组，现为 8 组 /
-  91 字段 / 91 可写。
+  91 字段 / 90 可写（`fleetKey` 只读）。
 - **测试**：删除 33 个备份/还原测试文件及备份专用 fixture、页面探针；受影响的
   client-bundle、budget、config-center、loader-entry、registry、claims 套件按新
   表面与模块路径更新。
@@ -46,7 +46,11 @@ All notable changes to this project are documented here.
   `tools-surface`：**68 pass / 4 skipped / 0 fail**（skipped 为无 Release 资产与
   无网络的既有跳过）。
 - 发布门禁：lint **0 error**、mojibake clean、入口 **8/8**、打包 **702 files**；
-  完整 `scripts/preflight.mjs`（367 个测试文件）由 `.github/workflows/release.yml`
+  `portable-plugins` **10/10 pass**。
+- 首次 tag 发布时 Linux pre-flight 暴露 3 个失败，均为平台清单仍钉在 3.9.1：
+  `.claude-plugin/plugin.json`、`.claude-plugin/marketplace.json`、
+  `codex/mcp-servers.toml`。三处版本已同步为 3.9.2 并重跑该套件。
+- 完整 `scripts/preflight.mjs`（367 个测试文件）由 `.github/workflows/release.yml`
   在 Linux 上对 tag 执行通过后才发布。
 
 ## [3.9.1] — 2026-12-03
