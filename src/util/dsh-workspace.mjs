@@ -5,7 +5,7 @@
  *
  * Two places need the same answer -- "which sessions does DSH list, which are archived, which are pinned":
  * `scripts/session-doctor.mjs` (the read-only validator added after the 2026-11-17 recovery drill) and the
- * backup scanner (`src/backup/scan.mjs`). The drill is the reason the answer must not be computed twice: a
+ * workspace-registry guard (`src/util/workspace-registry-guard.mjs`). The drill is the reason the answer must not be computed twice: a
  * session was written to disk, hand-added to the registry, overwritten by the client from its in-memory table,
  * and then invisible in the UI while every tool said it was there. Two parsers would let the two callers
  * disagree about the same file, and the disagreement would be silent.
@@ -13,8 +13,9 @@
  * ## What is deliberately NOT here
  *
  * No writer. The registry is owned by the DSH client, which rewrites it from memory; a helper that offered
- * "add a session id" would invite exactly the failure above. Callers that must change it do so under the
- * read-back protocol documented in `docs/BACKUP-DESIGN.md` (gate G2), not through this module.
+ * "add a session id" would invite exactly the failure above. Callers that must repair it use
+ * `src/util/workspace-registry-guard.mjs` under the read-back protocol documented in
+ * `docs/WORKSPACE-REGISTRY.md`, not this module.
  */
 
 import { readFileSync } from 'node:fs';

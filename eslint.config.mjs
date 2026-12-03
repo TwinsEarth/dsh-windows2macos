@@ -36,7 +36,7 @@ export default [
   // committed, and the deploy/ copies are templates rather than code.
   // ---------------------------------------------------------------------
   {
-    ignores: ['dist/', 'dist-*/', 'node_modules/', '*.tgz', '.w2m/', 'coverage/', 'e2e-tmp/', 'test-tmp/', '.release-*/', '.tmp-*/'],
+    ignores: ['dist/', 'dist-*/', 'node_modules/', '*.tgz', '.w2m/', 'coverage/', 'e2e-tmp/', 'test-tmp/', 'tmp/', '.release-*/', '.tmp-*/', 'w2m-release-tmp-*/', 'W2M-evidence/'],
   },
 
   // ---------------------------------------------------------------------
@@ -164,10 +164,8 @@ export default [
   // The browser half. `lib/client.js` is the *shipped* client bundle: the file
   // the DSH web shell loads as a plugin, written by hand in the module-loader
   // format (`window.__ModuleLoader__.load({ id, factory })`) because this
-  // package has no build step and no dependencies. `src/restore/lib/client.js`
-  // is the same format for the restore subplugin's standalone entry. Both are
-  // browser code with a deliberate `var` prelude, so they get browser globals
-  // and three exemptions:
+  // package has no build step and no dependencies. It is browser code with a
+  // deliberate `var` prelude, so it gets browser globals and three exemptions:
   //
   //   no-var        the loader's entry shape is `var module = {exports:{}}` +
   //                 `var exports = module.exports` around the factory body, and
@@ -188,7 +186,7 @@ export default [
   // for a file that runs in a page.
   // ---------------------------------------------------------------------
   {
-    files: ['lib/client.js', 'src/restore/lib/client.js'],
+    files: ['lib/client.js'],
     languageOptions: {
       ecmaVersion: 2024,
       sourceType: 'script',

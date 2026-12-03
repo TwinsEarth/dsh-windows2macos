@@ -12,8 +12,8 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { inspectWorkspaceRegistry, repairWorkspaceRegistry, workspaceRegistryFile } from '../src/backup/workspace-registry-guard.mjs';
-import { tempDir } from './helpers/backup-fixture.mjs';
+import { inspectWorkspaceRegistry, repairWorkspaceRegistry, workspaceRegistryFile } from '../src/util/workspace-registry-guard.mjs';
+import { tempDir } from './helpers/session-fixture.mjs';
 
 /** A home whose registry is exactly the given rows/ids/default (null ids = derive from rows). */
 function homeWith({ rows, ids = null, defaultId = null, raw = null }) {

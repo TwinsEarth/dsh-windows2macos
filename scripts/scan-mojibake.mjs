@@ -13,7 +13,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const SKIP = new Set(['node_modules', '.git', 'dist', '.w2m-update']);
+const SKIP = new Set(['node_modules', '.git', 'dist', '.w2m-update', 'tmp']);
 const EXT = /\.(mjs|js|json|md|yml|yaml|sh|ps1)$/;
 
 /**
@@ -42,6 +42,9 @@ function walk(dir) {
     // Their repair tables legitimately contain the corrupt sequences, so scanning them would flag
     // the archive rather than the source.
     if (entry.name.startsWith('.release-')) continue;
+    // Local release/verification work dirs keep raw evidence and repair tables; they are not
+    // part of the shipped tree. `tmp/` is the operator's scratch area and is excluded above.
+    if (entry.name.startsWith('w2m-release-tmp-') || entry.name === 'W2M-evidence') continue;
     const path = join(dir, entry.name);
     if (entry.isDirectory()) {
       walk(path);

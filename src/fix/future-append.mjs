@@ -46,7 +46,7 @@
  * pass. Callers that need the distinction read the three code lists and `observation`.
  */
 
-import { compressFrame, decompressFrame, scanFrames } from '../fix/zstd.mjs';
+import { compressFrame, decompressFrame, scanFrames } from './zstd.mjs';
 import { diagnoseSessionBuffer } from '../util/session-validate.mjs';
 
 /** The type/data of the one event the simulation appends. */

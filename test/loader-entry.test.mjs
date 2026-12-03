@@ -198,29 +198,13 @@ const OVERLAY = `# Written by test/loader-entry.test.mjs: keep the plugin's stat
 const ROUTE_DEFECT_ENV = 'W2M_ROUTE_DEFECT';
 
 /**
- * v3.5.6/B1: the mixed-availability probe.
+ * v3.5.7: opt-in real-page probe for the decision inbox.
  *
- * The throwaway profile ships every UI row `disabled: true`, so a plain boot has no UI row to show. Setting
- * this makes the test enable **the archive row and nothing else** in the installed profile's copy of the
- * bundle patch (never in the tree under test), which is the one state that proves both halves of B1 at once:
- * an enabled row registers, a disabled row does not, and the archive tab appears only because its row
- * answered. Since v3.5.7 a 404 is authoritative, so this probe owns the archive row exclusively and cannot
- * be combined with the two row-state probes below.
- */
-const SURFACES_PROBE_ENV = 'W2M_SURFACES_PROBE';
-
-/**
- * v3.5.7: opt-in real-page probes that need a UI row enabled.
- *
- * The same rule as {@link SURFACES_PROBE_ENV}: the shipped patch leaves these rows disabled, and a disabled
- * row now answers 404 and mounts nothing, so each probe enables the rows it asserts on in the *installed*
- * copy of the patch before the boot. `DECISION_PROBE_ENV` drives the decision inbox and also reads the GPW
- * panel and the backup seats, so it enables the GPW and backup rows; `BACKUP_PROBE_ENV` drives the backup
- * panel and its unlock dialog, so it enables the backup row only (the archive row stays off, and the probe
- * asserts its tab is absent).
+ * The shipped patch leaves the UI rows disabled, and a disabled row answers 404 and mounts nothing, so the
+ * probe enables the rows it asserts on in the *installed* copy of the patch before the boot. It reads the
+ * GPW panel and the decision inbox; the removed backup/restore rows are not part of it.
  */
 const DECISION_PROBE_ENV = 'W2M_DECISION_PROBE';
-const BACKUP_PROBE_ENV = 'W2M_BACKUP_PROBE';
 
 /** The web app's own flags: an OS-chosen port, and no browser launch from a test. */
 const APP_ARGS = ['--port', '0', '--no-open'];
@@ -469,23 +453,13 @@ describe('loader entry: the packed artifact, mounted by the real Loader', () => 
       await fsp.writeFile(installedRoute, patched, 'utf8');
     }
 
-    // v3.5.7: each opt-in page probe asserts on a UI row that the shipped patch leaves `disabled: true`, and a
+    // v3.5.7: the opt-in page probe asserts on a UI row that the shipped patch leaves `disabled: true`, and a
     // disabled row answers 404 and mounts nothing -- by design. So the probe enables the rows it drives in the
-    // *installed copy* of the bundle patch (never in the tree under test). `W2M_SURFACES_PROBE` is the mixed
-    // state (archive on, everything else off) and is therefore exclusive.
-    assert.equal(
-      process.env[SURFACES_PROBE_ENV] === '1'
-        && (process.env[DECISION_PROBE_ENV] === '1' || process.env[BACKUP_PROBE_ENV] === '1'),
-      false,
-      `${SURFACES_PROBE_ENV}=1 enables the archive row and nothing else; run the decision/backup probes without it.`,
-    );
+    // *installed copy* of the bundle patch (never in the tree under test).
     const enableRows = new Set();
-    if (process.env[SURFACES_PROBE_ENV] === '1') enableRows.add('dsh-backup-plugin');
     if (process.env[DECISION_PROBE_ENV] === '1') {
       enableRows.add('dsh-gpw');
-      enableRows.add('dsh-backup');
     }
-    if (process.env[BACKUP_PROBE_ENV] === '1') enableRows.add('dsh-backup');
     if (enableRows.size > 0) {
       const patchPath = path.join(profileDir, 'node_modules', '@twinsearth', 'w2m-dsh-plugin', 'cordis.patch.yml');
       let patchSource = await fsp.readFile(patchPath, 'utf8');
@@ -494,18 +468,6 @@ describe('loader entry: the packed artifact, mounted by the real Loader', () => 
         const patched = patchSource.replace(pattern, (match, prefix) => `${prefix}false`);
         assert.notEqual(patched, patchSource, `could not enable the ${row} row in ${patchPath}`);
         patchSource = patched;
-      }
-      if (enableRows.has('dsh-backup')) {
-        // The shipped backup row points at the operator's real repository (`D:\DeepSeekHarness\BackUP`). A probe
-        // that clicks 「运行」/「归档」 must never write there, so its installed copy is pointed at a repository
-        // inside this test's throwaway home. Every other key of the row is left exactly as shipped.
-        const repoDir = path.join(workDir, 'backup-repo').replace(/\\/gu, '/');
-        const redirected = patchSource.replace(
-          /(- id: dsh-backup\n(?:[ \t]+[^\n]*\n)*?[ \t]+backupDir: )'[^']*'/u,
-          (match, prefix) => `${prefix}'${repoDir}'`,
-        );
-        assert.notEqual(redirected, patchSource, `could not point the dsh-backup row at ${repoDir}`);
-        patchSource = redirected;
       }
       await fsp.writeFile(patchPath, patchSource, 'utf8');
     }
@@ -696,29 +658,24 @@ describe('loader entry: the packed artifact, mounted by the real Loader', () => 
     const surfaces = page.surfaces;
     assert.ok(surfaces !== null && surfaces?.diag !== null, `the page exposed no surface diagnostics: ${JSON.stringify(surfaces)}`);
     const { available = {}, fallback } = surfaces.diag;
-    for (const key of ['gpw', 'backup', 'desktop', 'archive', 'journal', 'decisions']) {
+    for (const key of ['gpw', 'desktop', 'journal', 'decisions']) {
       assert.equal(typeof available[key], 'boolean', `__W2M_SURFACES__.available.${key} is a boolean`);
       assert.equal(typeof surfaces.diag.reasons?.[key], 'string', `__W2M_SURFACES__.reasons.${key} names the probe outcome`);
     }
     assert.equal(typeof surfaces.diag.probedAt, 'string', 'the diagnostics say when they were probed');
     const markers = new Set(surfaces.markers ?? []);
-    assert.equal(markers.has('archive'), false, 'the archive surface has no slot entry of its own: it is a tab');
     if (fallback === true) {
       // The throwaway profile disables every UI row, which is exactly the "probe cannot decide" case: the
       // entries must stay, because a probe failure must never make working buttons disappear.
-      for (const key of ['gpw', 'backup', 'desktop']) assert.ok(markers.has(key), `the fallback keeps the ${key} entry`);
-      assert.equal(available.archive, false, 'the fallback does not invent an archive surface');
+      for (const key of ['gpw', 'desktop']) assert.ok(markers.has(key), `the fallback keeps the ${key} entry`);
     } else {
       for (const key of ['gpw', 'desktop']) {
         assert.equal(markers.has(key), available[key] === true, `the ${key} entry follows its probe (available=${String(available[key])})`);
       }
-      // The backup panel is reachable when *either* backend row answers, because the archive tab lives
-      // inside it (design A1): an enabled archive row with a disabled repository row still needs a door.
-      assert.equal(
-        markers.has('backup'),
-        available.backup === true || available.archive === true,
-        `the backup panel follows its row or the archive row (backup=${String(available.backup)}, archive=${String(available.archive)})`,
-      );
+    }
+    for (const removed of ['backup', 'restore', 'archive']) {
+      assert.equal(available[removed], undefined, `the removed ${removed} surface is not probed`);
+      assert.equal(markers.has(removed), false, `the removed ${removed} surface registers no entry`);
     }
   });
 
@@ -777,47 +734,6 @@ describe('loader entry: the packed artifact, mounted by the real Loader', () => 
     }
   });
 
-  it('shows the archive tab only for an enabled archive row', async (t) => {
-    if (skipReason !== null) return t.skip(skipReason);
-    if (process.env[SURFACES_PROBE_ENV] !== '1') {
-      return t.skip(`${SURFACES_PROBE_ENV}=1 enables the archive row in the throwaway profile and drives this probe`);
-    }
-    // The page half of this probe needs a browser like its neighbours do: without one the driver reports
-    // `{ skipped }` and there is no page to read, which is a skip carrying the reason, not a failed probe.
-    const page = report.clientPage;
-    assert.ok(page !== undefined, 'the driver reported no page boot');
-    if (typeof page.skipped === 'string') return t.skip(page.skipped);
-    const probe = page.surfacesProbe ?? {};
-    assert.equal(page.surfaces?.diag?.ok, true, `the probes must be authoritative with one row enabled: ${JSON.stringify(page.surfaces?.diag)}`);
-    assert.equal(page.surfaces?.diag?.available?.archive, true, 'the enabled archive row answers');
-    assert.equal(page.surfaces?.diag?.available?.backup, false, 'the repository row stays disabled');
-    assert.equal(probe.seat?.found, true, 'the archive row makes the backup entry reachable');
-    assert.equal(
-      probe.seat?.archiveLabel,
-      1,
-      `the entry reads 「归档备份」 when only the archive row is enabled: ${JSON.stringify(probe.seat)}`,
-    );
-    assert.equal(probe.seat?.backupLabel, 0, 'the repository label must not claim a backend this profile does not have');
-    assert.equal(probe.opened?.found, true, 'the panel is reachable because the archive row made it so, with the repository row off');
-    assert.equal(probe.panel?.panel, true, 'clicking the backup entry opens the panel page');
-    assert.equal(probe.panel?.tabs, true, 'the tab bar appears only with an available archive surface');
-    assert.equal(probe.clicked?.clicked, true, 'the 归档 tab accepts a click');
-    assert.equal(probe.archive?.status, true, 'the 归档 tab renders the archive view');
-    assert.equal(probe.created?.clicked, true, 'the 归档 tab offers a create action');
-    assert.ok(Number(probe.listed?.rows) >= 1, `the created archive appears in the list: ${JSON.stringify(probe.listed)}`);
-    assert.ok(Number(probe.listed?.verifyButtons) >= 1, 'each archive row offers 校验');
-    assert.ok(Number(probe.listed?.planButtons) >= 1, 'each archive row offers 恢复计划');
-    assert.equal(probe.verified?.clicked, true, 'the verify action accepts a click');
-    assert.equal(probe.verifiedCard?.present, true, `the verification result renders: ${JSON.stringify(probe.verifiedCard)}`);
-    assert.deepEqual([...(probe.verifiedCard?.counts ?? [])].sort(), ['checked', 'extras', 'mismatched', 'missing'], 'the result table reports checked/missing/mismatched/extras');
-    assert.equal(probe.archive?.create, true, 'the tab offers create');
-    assert.equal(probe.archive?.import, true, 'the tab offers the ZIP import');
-    assert.equal(probe.archive?.repoStatus, false, 'the repository cards are not rendered behind the archive tab');
-    for (const key of ['gpw', 'desktop']) {
-      assert.equal((probe.archive?.markers ?? []).includes(key), false, `the disabled ${key} row has no entry`);
-    }
-  });
-
   it('boots the profile’s own page in a browser, and the control arrives', async (t) => {
     if (skipReason !== null) return t.skip(skipReason);
     const page = report.clientPage;
@@ -847,13 +763,12 @@ describe('loader entry: the packed artifact, mounted by the real Loader', () => 
         `body: ${String(page.bodyText ?? '').slice(0, 300)})`,
     );
     if (process.env[DECISION_PROBE_ENV] === '1') {
-      // v3.5.7: this probe enables the GPW and backup rows in the installed copy (the shipped patch has them
-      // disabled), so the probe contract itself is asserted first: every row it drives answered, and the
-      // answer was authoritative rather than the legacy "nothing answered" fallback.
+      // v3.5.7: this probe enables the GPW row in the installed copy (the shipped patch has it disabled), so
+      // the probe contract itself is asserted first: every row it drives answered, and the answer was
+      // authoritative rather than the legacy "nothing answered" fallback.
       const diag = page.surfaces?.diag ?? {};
       assert.equal(diag.fallback, false, `the probes answered authoritatively: ${JSON.stringify(diag)}`);
       assert.equal(diag.available?.gpw, true, `the GPW row is enabled for this probe: ${JSON.stringify(diag.reasons)}`);
-      assert.equal(diag.available?.backup, true, `the backup row is enabled for this probe: ${JSON.stringify(diag.reasons)}`);
       assert.equal(diag.available?.decisions, true, `the decision-center row is enabled: ${JSON.stringify(diag.reasons)}`);
       const probe = page.decisionProbe ?? {};
       assert.equal(probe.badge?.found, true, `the floating decision inbox badge is not in the page: ${JSON.stringify(probe)}`);
@@ -980,32 +895,6 @@ describe('loader entry: the packed artifact, mounted by the real Loader', () => 
       if (ops.opsFleetVersion?.state === 'ready') {
         assert.equal(ops.opsFleetVersion?.copyButton, true, 'the fleet card offers copying the upgrade guidance');
       }
-      const backup = page.backupProbe ?? {};
-      assert.equal(backup.backupOpened?.found, true, 'the left sidebar carries the backup entry (v3.4.9)');
-      assert.equal(backup.backupSeatText?.found, true, 'the backup seat is readable');
-      assert.equal(
-        backup.backupSeatText?.count,
-        1,
-        `the backup seat shows its label exactly once (text: ${backup.backupSeatText?.text})`,
-      );
-      assert.equal(backup.backupPanel?.open, true, 'clicking the backup entry opens its main page');
-      for (const action of ['run', 'restore', 'archive', 'verify']) {
-        assert.ok(
-          Array.isArray(backup.backupPanel?.actions) && backup.backupPanel.actions.includes(action),
-          `the backup panel renders the ${action} one-click operation (actions: ${JSON.stringify(backup.backupPanel?.actions)})`,
-        );
-      }
-      assert.deepEqual(
-        (backup.backupClicks ?? []).map((row) => row.clicked),
-        [true, true, true, true, true],
-        'the four one-click operations plus backup-active are clickable in the real page',
-      );
-      assert.equal(backup.backupPanel?.actions?.includes('backup-selected'), true, 'the backup-selected entry exists');
-      assert.equal(backup.backupPanel?.actions?.includes('backup-active'), true, 'the backup-active entry exists');
-      assert.equal(backup.scopeActions?.active?.disabled, false, 'backup-active is usable even when the scan route is missing');
-      assert.equal(backup.scopeActions?.selected?.disabled, true, 'backup-selected stays disabled while there is nothing to pick');
-      assert.equal(backup.backupLog?.rows >= 4, true, `each click records a log row (rows: ${backup.backupLog?.rows}, text: ${backup.backupLog?.text})`);
-      assert.equal(backup.backupLog?.panelStillOpen, true, 'the panel stays mounted after route refusals');
       if (parity.rightTab?.marker === '1') {
         assert.equal(parity.rightTab.marker, '1');
       } else {
@@ -1056,45 +945,6 @@ describe('loader entry: the packed artifact, mounted by the real Loader', () => 
       assert.equal(probe.afterRestore?.contains, true, `restore wrote the draft back through the slot: ${JSON.stringify(probe.afterRestore)}`);
       assert.equal(probe.closed?.closed, true, 'the drawer close action is present');
       assert.equal(probe.closeState?.closed, true, 'the drawer is removed after closing');
-    }
-
-    // v3.5.x: the unlock dialog in the real page. Independent of the decision probe for the same reason that
-    // probe gates the backup panel probe: the backup seat lives on the session-less left sidebar, so the dialog
-    // is reachable on the landing page without a conversation.
-    if (process.env[BACKUP_PROBE_ENV] === '1') {
-      // v3.5.7: the probe enables the backup row in the installed copy; the archive row stays disabled, which
-      // is the state its "no tab bar" assertions below describe. Assert the probe contract first.
-      const diag = page.surfaces?.diag ?? {};
-      assert.equal(diag.fallback, false, `the probes answered authoritatively: ${JSON.stringify(diag)}`);
-      assert.equal(diag.available?.backup, true, `the backup row is enabled for this probe: ${JSON.stringify(diag.reasons)}`);
-      assert.equal(diag.available?.archive, false, `the archive row stays disabled for this probe: ${JSON.stringify(diag.reasons)}`);
-      const unlock = page.backupProbe ?? {};
-      assert.equal(unlock.backupOpened?.found, true, 'the left sidebar carries the backup entry');
-      assert.equal(unlock.backupPanel?.open, true, 'clicking it opens the backup panel page');
-      assert.match(String(unlock.backupPanel?.title ?? ''), /备份&还原/u, 'the enabled repository row keeps its own label');
-      assert.doesNotMatch(String(unlock.backupPanel?.title ?? ''), /归档备份/u, 'the archive-only label needs the archive row, not this one');
-      // v3.5.6/A1: this profile has the archive row disabled, so its probe answers 404 and the tab must be
-      // absent -- the other direction of "the tab appears only for an enabled archive row".
-      assert.equal(unlock.backupPanel?.tabs, false, 'a disabled archive row renders no tab bar');
-      assert.equal(unlock.backupPanel?.archiveTab, false, 'a disabled archive row renders no 归档 tab');
-      assert.equal(unlock.backupPanel?.trigger, true, 'the unlock card carries the dialog trigger');
-      assert.equal(unlock.unlockOpened?.found, true, 'clicking the trigger opens the unlock dialog');
-      const dialog = unlock.unlockDialog ?? {};
-      assert.equal(dialog.found, true, `the unlock dialog is in the page: ${JSON.stringify(dialog)}`);
-      assert.equal(dialog.role, 'dialog', 'the unlock surface has role="dialog"');
-      assert.equal(dialog.ariaModal, 'true', 'the unlock dialog is modal');
-      assert.equal(dialog.overlay, true, 'the unlock dialog renders on its own overlay');
-      assert.ok(typeof dialog.labelledBy === 'string' && dialog.labelledBy !== '',
-        'the unlock dialog is labelled by its title');
-      assert.equal(dialog.optionA, true, 'the local/account option is rendered');
-      assert.equal(dialog.command, 'w2m-backup unlock --check --password-stdin',
-        'the terminal password command is shown as copyable text');
-      assert.equal(dialog.copy, true, 'the command has a copy button');
-      assert.equal(dialog.refresh, true, 'the command has the refresh-state button');
-      assert.equal(dialog.passwordFields, 0,
-        'the unlock dialog has no text/password field: a password never enters the browser');
-      assert.equal(unlock.unlockClosed?.closed, true, 'Escape closes the unlock dialog');
-      assert.equal(unlock.unlockClosed?.overlayGone, true, 'Escape removes the unlock overlay too');
     }
 
     if (process.env.W2M_CAPABILITY_PROBE === '1') {

@@ -143,6 +143,8 @@ const IS_WINDOWS = process.platform === 'win32';
 const NODE = process.execPath;
 /** The real CLI, spawned as a separate process in the task-16 integration test. */
 const CLI_PATH = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'w2m-localside.mjs');
+/** The checkout root, used as a git discovery ceiling when the scratch dir lives under tmp/ inside it. */
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** @type {string} */
 let root;
@@ -927,9 +929,19 @@ describe('git anchors and the worktree fingerprint', { skip: HAS_GIT ? false : '
 
   it('returns NOT_A_REPO outside a repository', async () => {
     const dir = scratch('fp-notarepo');
-    const fp = await treeFingerprint({ cwd: dir });
-    assert.equal(fp.fingerprint, null);
-    assert.equal(fp.error, FINGERPRINT_ERRORS.NOT_A_REPO);
+    // TMP may sit inside the checkout (the release red line keeps scratch under tmp/<date>).
+    // Stop git's upward discovery at the checkout root so this directory is genuinely outside
+    // any repository, rather than inheriting the W2M worktree from an ancestor.
+    const previousCeiling = process.env.GIT_CEILING_DIRECTORIES;
+    process.env.GIT_CEILING_DIRECTORIES = REPO_ROOT;
+    try {
+      const fp = await treeFingerprint({ cwd: dir });
+      assert.equal(fp.fingerprint, null);
+      assert.equal(fp.error, FINGERPRINT_ERRORS.NOT_A_REPO);
+    } finally {
+      if (previousCeiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES;
+      else process.env.GIT_CEILING_DIRECTORIES = previousCeiling;
+    }
   });
 
   it('computes identical fingerprints in temp and project object modes', async () => {

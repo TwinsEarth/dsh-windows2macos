@@ -30,7 +30,7 @@ import {
   planSessionReframe,
 } from '../src/fix/session-reframe.mjs';
 import { compressFrame, scanFrames } from '../src/fix/zstd.mjs';
-import { futureAppendVerdict } from '../src/backup/future-append.mjs';
+import { futureAppendVerdict } from '../src/fix/future-append.mjs';
 import { diagnoseSessionBuffer } from '../src/util/session-validate.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));

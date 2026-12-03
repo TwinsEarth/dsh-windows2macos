@@ -10,8 +10,8 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { inspectWorkspaceRegistry } from '../src/backup/workspace-registry-guard.mjs';
-import { tempDir } from './helpers/backup-fixture.mjs';
+import { inspectWorkspaceRegistry } from '../src/util/workspace-registry-guard.mjs';
+import { tempDir } from './helpers/session-fixture.mjs';
 
 const REPO = dirname(dirname(fileURLToPath(import.meta.url)));
 const CLI = join(REPO, 'bin', 'w2m-fix.mjs');

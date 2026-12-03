@@ -37,11 +37,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { compressFrame, decompressFrame, scanFrames } from '../fix/zstd.mjs';
+import { compressFrame, decompressFrame, scanFrames } from './zstd.mjs';
 import { diagnoseSessionBuffer } from '../util/session-validate.mjs';
-import { writeFileAtomic } from './atomic.mjs';
+import { writeFileAtomic } from '../util/atomic.mjs';
 import { futureAppendVerdict } from './future-append.mjs';
-import { sha256Hex } from './manifest.mjs';
+import { sha256Hex } from '../util/hash.mjs';
 import { validateCandidate } from './runtime-validate.mjs';
 
 /** Named refusals. Greppable on purpose: a report cites a code, not a sentence. */

@@ -67,12 +67,10 @@ describe('config-center: the catalogue is the page contract', () => {
     assert.equal(status.mounted, true);
     const body = await (await entry.fetch(new Request('http://host/api/w2m/config-center'))).json();
     assert.equal(body.ok, true);
-    assert.equal(body.summary.groups, 10);
-    assert.equal(body.summary.fields, 118);
-    assert.equal(body.summary.writable, 117);
+    assert.equal(body.summary.groups, 8);
+    assert.equal(body.summary.fields, 91);
+    assert.equal(body.summary.writable, 90);
     assert.equal(body.groups.some((group) => group.id === 'dsh-p2p-webrtc'), true);
-    assert.equal(body.groups.some((group) => group.id === 'dsh-backup'), true);
-    assert.equal(body.groups.some((group) => group.id === 'dsh-backup-plugin'), true);
     const showMe = body.groups.find((group) => group.id === 'w2m').fields.find((field) => field.key === 'showMe');
     assert.equal(showMe.type, 'json');
     assert.equal(showMe.value.enabled, true);
@@ -98,14 +96,6 @@ describe('config-center: the catalogue is the page contract', () => {
     const stateDir = p2pV2.fields.find((field) => field.key === 'stateDir');
     assert.equal(stateDir.writable, true, 'a bundle row can still be overridden by a new profile row');
     assert.equal(stateDir.row_present, false);
-
-    const backup = body.groups.find((group) => group.id === 'dsh-backup');
-    assert.equal(backup.present, false);
-    assert.equal(backup.disabled, true, 'the bundle ships this row disabled; an absent override must not read as enabled');
-    const reminder = backup.fields.find((field) => field.key === 'backupOldUsageReminderGb');
-    assert.equal(reminder.type, 'number');
-    assert.equal(reminder.writable, true);
-    assert.equal(backup.fields.find((field) => field.key === 'backupScopes').values.length, 6);
   });
 });
 
@@ -166,26 +156,6 @@ describe('config-center: line-preserving writes', () => {
     const unknown = await post(entry, { action: 'save', changes: [{ row: 'w2m', key: 'noSuchKey', value: 1 }] });
     assert.equal(unknown.status, 400);
     assert.match((await unknown.json()).error, /not a field/);
-  });
-
-  it('accepts a fractional backup number and refuses an unknown backup scope', async () => {
-    const dir = fixture('backup-number');
-    const file = join(dir, 'cordis.patch.yml');
-    const { entry } = mount(dir);
-    const accepted = await post(entry, {
-      action: 'save',
-      changes: [{ row: 'dsh-backup', key: 'backupOldUsageReminderGb', value: 0.5 }],
-    });
-    assert.equal(accepted.status, 200, await accepted.clone().text());
-    assert.match(readFileSync(file, 'utf8'), /backupOldUsageReminderGb: 0.5/);
-
-    const beforeText = readFileSync(file, 'utf8');
-    const refused = await post(entry, {
-      action: 'save',
-      changes: [{ row: 'dsh-backup', key: 'backupScopes', value: ['sessions', 'bogus'] }],
-    });
-    assert.equal(refused.status, 400);
-    assert.equal(readFileSync(file, 'utf8'), beforeText);
   });
 
   it('writes a replacement secret without echoing it', async () => {

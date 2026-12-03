@@ -37,7 +37,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { decompressFrame, scanFrames } from '../fix/zstd.mjs';
+import { decompressFrame, scanFrames } from './zstd.mjs';
 import { diagnoseSessionBuffer } from '../util/session-validate.mjs';
 import { appendLegalEvent as generateAppend } from './future-append.mjs';
 
@@ -484,13 +484,6 @@ export function validateCandidates(input) {
     if (staticResult.ok !== true) {
       results[index].reason_code = 'BACKUP_CANDIDATE_INVALID';
       results[index].detail = `the static validator refused the log: ${staticResult.codes.join(', ')}`;
-      continue;
-    }
-    if (requireRuntime !== true) {
-      // Static-only plans never build the runtime artifact. For a 198-session restore the decoded artifacts
-      // are multiple GB of JS objects and hit the V8 heap even though the tar itself is under 200 MB.
-      results[index].ok = true;
-      results[index].detail = 'static validation passed; runtime validation was not requested';
       continue;
     }
     try {

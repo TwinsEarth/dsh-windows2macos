@@ -2,6 +2,53 @@
 
 All notable changes to this project are documented here.
 
+## [3.9.2] — 2026-12-03
+
+> 3.9.2 下线备份与还原能力：删除 `dsh-backup`、`dsh-backup-plugin`、`restore` 三个
+> 子插件及其服务端、客户端 UI、配置组、清单行与测试面。仍被 `fix`、workspace
+> registry 使用的共享模块迁出 `src/backup`，避免删除时打断 `w2m-fix renumber`、
+> `session-reframe` 与 registry guard。3.9.1 的完整备份/还原实现已归档到
+> GitHub `archive/backup-restore-v3.9.1`（tag）与 `archive/backup-restore-3.9.1`
+> （branch），需要时可从归档恢复。
+
+### 移除备份与还原
+
+- **发布物**：删除 `./dsh-backup`、`./dsh-backup-plugin`、`./restore` 三个导出与
+  `w2m-backup` bin；`cordis.patch.yml` 删除对应三行，插件不再随包安装。
+- **服务端**：删除 `src/backup/`、`src/restore/`、`src/plugin/backup*.mjs`、
+  `lib/backup*.js`、`lib/restore.js` 与 `/api/w2m/backup/*` 路由注册。
+- **客户端**：删除侧边栏备份入口、主面板、归档标签页、解锁对话框及对应中英文文案
+  与 `.w2mBackup_*` 样式；surface 面收敛为 `gpw`、`desktop`、`journal`、`decisions`。
+- **配置中心**：删除 `dsh-backup`、`dsh-backup-plugin` 两个配置组，现为 8 组 /
+  91 字段 / 91 可写。
+- **测试**：删除 33 个备份/还原测试文件及备份专用 fixture、页面探针；受影响的
+  client-bundle、budget、config-center、loader-entry、registry、claims 套件按新
+  表面与模块路径更新。
+
+### 共享模块迁移
+
+- `src/backup/atomic.mjs` → `src/util/atomic.mjs`
+- `src/backup/workspace-registry-guard.mjs` → `src/util/workspace-registry-guard.mjs`
+- `src/backup/future-append.mjs`、`runtime-validate.mjs`、`renumber.mjs` →
+  `src/fix/` 下同名模块
+- 新增 `src/util/hash.mjs`，保留 `sha256Hex()`；`fix/renumber`、
+  `fix/session-reframe`、`fix/cli` 与 `scripts/workspace-registry-guard` 的 import
+  与注释路径同步更新。
+
+### 验证
+
+- 受影响套件定向回归：`agent-plugins`、`agent`、`config-center`、`fleet-target`
+  共 **250 tests / 248 pass / 2 skipped / 0 fail**（Windows，Node v24.21.0）。
+- `client-bundle` + `client-budget`：**99 tests / 99 pass / 0 fail**。
+- `loader-entry`：**12 tests / 12 pass / 0 fail**，含真实 Loader 装载、浏览器启动、
+  四表面与 decision/queue 探针。
+- `claims`、`moved-module-paths`、`heavy-suite-wiring`、`accepted-orphans`、
+  `tools-surface`：**68 pass / 4 skipped / 0 fail**（skipped 为无 Release 资产与
+  无网络的既有跳过）。
+- 发布门禁：lint **0 error**、mojibake clean、入口 **8/8**、打包 **702 files**；
+  完整 `scripts/preflight.mjs`（367 个测试文件）由 `.github/workflows/release.yml`
+  在 Linux 上对 tag 执行通过后才发布。
+
 ## [3.9.1] — 2026-12-03
 
 > 3.9.1 把「一键还原点」子插件并入 W2M 发布包：新增独立的 `restore` 插件行、

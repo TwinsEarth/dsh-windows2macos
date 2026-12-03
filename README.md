@@ -16,19 +16,13 @@ English | [中文说明](#中文说明)
 > **请勿下载、安装或使用**，npm 上已对 `@twinsearth/w2m-dsh-plugin@>=3.0.0 <3.4.4` 设置 deprecate 警告。
 > 请安装 **3.5.0 或更高版本**。
 
-> ### 🚀 3.9.1：一键还原点进入 W2M 发布包
+> ### 🧹 3.9.2：备份与还原子插件正式下线
 >
-> 左侧边栏新增 **一键还原点** 面板：手动/自动/导入三类还原点、创建与导入、还原计划、
-> 确认后事务式写盘，并在 **DSH 通用设置 → 设置** 中提供「一键还原点」标签栏，可直接
-> **立即备份**、**一键还原** 或 **打开完整面板**。详见 [CHANGELOG](./CHANGELOG.md#391--2026-12-03)。
-
-> ### 🚀 3.5.0 大版本更新：新增第 8 项功能「备份&还原」
->
-> 左侧边栏多出一个 **备份&还原** 面板（与 GPW 同构的 `sidebar.panellist` + `main` 页），把它当作
-> "会话级灾难恢复"产品而不是脚本：内容寻址仓库（`objects/` 去重 + `current/` 指针 + `index.jsonl`）、
-> 每天 **22:00**（Asia/Shanghai，可改）自动全会话备份、`old/` 按会话保留旧版本与整文件密封副本、
-> 还原前过 session-doctor + 注册表协议 + 安装 Harness 的运行时终审、`.tar.zst` 归档与 `restore --archive`、
-> 四类一键操作 + 按会话计划 + 加密/账户/4-6 位 PIN 三种保护状态。详见下方「功能 8」与 [BACKUP-DESIGN](./docs/BACKUP-DESIGN.md)。
+> `dsh-backup`、`dsh-backup-plugin`、`restore` 三个子插件及其服务端、客户端面板、
+> 配置组与 CLI 已从发布包移除，3.9.1 的完整实现归档在 GitHub
+> `archive/backup-restore-v3.9.1`（tag）与 `archive/backup-restore-3.9.1`（branch）。
+> 仍被 fix 与 workspace registry 使用的共享模块已迁至 `src/fix`、`src/util`。
+> 详见 [CHANGELOG](./CHANGELOG.md#392--2026-12-03)。
 
 
 ## W2M是一个开源（MIT）的 AI 智能体舰队编排工具
@@ -38,9 +32,9 @@ English | [中文说明](#中文说明)
 
 2.Agent（每台机器上跑、执行白名单命令）
 
-3.Plugin（给 Agent 用的 39 个工具）
+3.Plugin（给 Agent 用的 41 个工具：21 个核心工具 + 4 个 P2P WebRTC + 9 个 Teams + 7 个 P2P V2 文件面）
 
-## 九大核心功能
+## 八大核心功能
 
 ### 功能 1 · 同一账号的 PC，登录自动编队入队
 同一 DeepSeek 账号下的每台机器，登录即自动编队入队，无需手动配对、无需维护主机列表。从 v1.1.15 起 `autoStartAgent` 默认开启：新装的机器自行派生账号身份、加入该账号的编队，直接出现在 `w2m_devices` 中。身份以账号为键，而非手维护的 host 列表；每台机器用 Ed25519 密钥证明同一账号归属。
@@ -77,30 +71,7 @@ DSH 默认的权限模型是“限制 or 全开”，一旦放开就难以精细
 ### 功能 7 · 远程桌面（仅查看，1 帧/秒）
 在设置里打开「远程桌面」后，可在远程桌面页选择在线目标并连接。目标机也必须打开同一开关，表示同意被编队内其他机器查看；只传输画面，不发送鼠标/键盘输入。目标以 1 帧/秒采集并加密：优先 P2P 直连，P2P 不通时走 relay 的加密帧通道（relay 只看到密文，看不到 JPEG）。查看端每秒拉取最新一帧，因此最低可用帧率是 1 帧/秒；网络和采集耗时会决定实际帧率。目标关闭开关后，下一次采集立即停止。
 
-### 功能 8 · 备份&还原：全会话的自动备份、按会话还原、归档打包与全量校验（v3.5.0）
-
-左侧边栏「备份&还原」面板 + 每天 22:00（Asia/Shanghai，可改时间/时区）的全会话自动备份。仓库是
-**内容寻址**的：块按 sha256 去重，会话涨 10% 只写变化的那部分；`current/` 存指针，`old/` 按会话保留旧版本
-（默认每会话 10 份，可按份数/天数裁剪），并可选 `oldFormat: full` 为每个被取代版本再写一份**密封整文件副本**
-（单份默认 300 MB 上限，超限需「特批」；`old/` 总量不设上限，但每增长 10 GB 提醒一次，由你决定是否手动清理）。
-
-- **一键操作**：立即备份（全部会话 / 选中会话 / 当前活动会话）、还原选中会话（先出计划，逐会话勾选，二次危险确认后才写）、
-  归档打包所有已归档会话（`.tar.zst`，含 manifest 与 README，可直接 `restore --archive`）、全量校验（块/清单/索引双向核对 + `old/` 副本逐份解密）。
-- **还原门禁**：session-doctor（静态预筛）→ G2 注册表协议（单文档原子写 + 回读校验 + 保存后复查；宿主内走
-  `workspaceRegistry` 服务，不写 `workspace.json`）→ G5 运行时终审（用安装的 Harness 自己的解码器校验"原日志与追加一帧后仍可加载"）。
-  写前留 pre-restore 副本，写后复读校验；目标在计划之后被改动会拒绝覆盖。
-- **保护状态**：默认**不加密**（便捷优先）；可绑定**账户唯一标识**做比对——同账户免密解锁、不同账户自动切密码；
-  也可设置 **4-6 位数字 PIN**（附公开备注提示词，可在终端用旧凭据轮换）。密码只从终端 stdin 读取，浏览器从不接触。
-- **诚实边界**：默认不加密时，任何能访问仓库目录的人都能还原；账户 ID 只是标识不是秘密；PIN 是便捷门槛不是保密强度。
-  需要真正保密时用 sealed + ≥8 位非纯数字长密码 + 目录 ACL/加密卷。详见 [BACKUP-DESIGN §25](./docs/BACKUP-DESIGN.md)。
-
-备份范围（v3.5.0 P0）：默认同时覆盖 **注册表/配置/状态**（`storages/workspace.json`、根与 profile 配置、`xclient` 状态等），
-`verify` 会报告"备份对 home 的覆盖率"与缺口；凭据默认**不**备份，可用 `--include-secrets` 显式开启（仓库即身份，慎用）。
-
-离线 CLI（`w2m-backup`）：`status` / `scan` / `list` / `run` / `restore` / `archive` / `verify` / `unlock` /
-`register` / `gc` / `old-backfill` / `old-restore` / `selftest`，与面板同一套协议与门禁。
-
-### 功能 9 · ShowMe：结果返回后自动选可视化（v3.8.x Skill 子插件）
+### 功能 8 · ShowMe：结果返回后自动选可视化（v3.8.x Skill 子插件）
 
 W2M 的 `w2m_wait` / `w2m_report` / `w2m_reduce` / `w2m_joint_status` / `w2m_team_status` 返回后，输出层的
 `presentationMeta` 自动附加视图选择；需要落盘 HTML 或强制指定视图时调用 `w2m_show_me`。纯函数
@@ -270,10 +241,9 @@ Known gaps：
 5. **正文上下文搜索**：主工作区搜索，命中文字绿字黄底高亮，当前项自动滚入视野。
 6. **全局文件夹读写黑白名单**：保护系统盘和个人/工作文件夹，把“限制 or 全开”变成可配置的精细边界。
 7. **远程桌面（仅查看，1 帧/秒）**：设置里打开「远程桌面」后可在远程桌面页选择在线目标并连接；只传画面，不发送鼠标/键盘。
-8. **备份&还原（v3.5.0）**：左侧边栏面板 + 每天 22:00 全会话自动备份；内容寻址仓库、`old/` 旧版本与密封整文件副本、按会话还原（doctor + 注册表协议 + 安装 Harness 的运行时终审）、`.tar.zst` 归档与全量校验；三种保护状态（默认不加密 / 账户 ID 比对 / 4-6 位 PIN）。
-9. **ShowMe（v3.8.x Skill 子插件）**：`w2m_wait` / `w2m_report` / `w2m_reduce` / `w2m_joint_status` / `w2m_team_status` 返回后，输出层按 `w2m_reduce` 六态裁决优先、话题形状其次，自动展示伪代码、调用树、组件树、浅层文件树、Mermaid 时序图、语义 diff、完整代码块；`failed` / `unverifiable` 不画，`partial` 只标覆盖率损失。需要落盘 HTML 时调用 `w2m_show_me`；选择器是纯函数，可关闭，不输出凭据。
-10. **Skill 子插件注册表（v3.8.2）**：`skills/<name>/SKILL.md` 即一个技能；`w2m_skills` 只读列出/读取已校验技能，新增技能无需改代码。同一注册表通过 `ctx.inject(['skills'])` + `registerProvider` 挂进 DSH 原生 SkillRegistry（provider `w2m-plugin`，rank 500），原生技能目录与 `w2m_status.skills` 都能看到真实挂载结果。随包提供 `show-me`、`visual-pr`、`fleet-retro` 及四个既有技能；`node scripts/skill-check.mjs skills`、`test:skills` 与 `test/skill-provider.test.mjs` 守住目录与挂载契约。
-11. **Teams 协作技能层（v3.8.3）**：`w2m_team_skills` 只读暴露 `teams` 总入口加 `team-dispatch` / `team-review` / `team-reconcile` / `team-retro` / `team-status` 六个 SKILL.md，事件驱动技能由 `w2m_reduce.divergent`、`task.reassigned` 等事件路由；`team-dispatch` 的 `confirmed` 门禁和 `team-review` 的“有效评分者 ≥ 2”门禁是硬约束。同一版本补齐 PlanB final plan 二次 TTY 审批（`--stage final`，`APPROVE-FINAL` 短语）、原生 langgraph StateGraph adapter（无 Python 依赖，缺 handler 具名拒绝），以及 pool 模式 P2P peer 常驻（`p2p-residency.json`，mount 后台恢复，默认 pin/unpin）。
+8. **ShowMe（v3.8.x Skill 子插件）**：`w2m_wait` / `w2m_report` / `w2m_reduce` / `w2m_joint_status` / `w2m_team_status` 返回后，输出层按 `w2m_reduce` 六态裁决优先、话题形状其次，自动展示伪代码、调用树、组件树、浅层文件树、Mermaid 时序图、语义 diff、完整代码块；`failed` / `unverifiable` 不画，`partial` 只标覆盖率损失。需要落盘 HTML 时调用 `w2m_show_me`；选择器是纯函数，可关闭，不输出凭据。
+9. **Skill 子插件注册表（v3.8.2）**：`skills/<name>/SKILL.md` 即一个技能；`w2m_skills` 只读列出/读取已校验技能，新增技能无需改代码。同一注册表通过 `ctx.inject(['skills'])` + `registerProvider` 挂进 DSH 原生 SkillRegistry（provider `w2m-plugin`，rank 500），原生技能目录与 `w2m_status.skills` 都能看到真实挂载结果。随包提供 `show-me`、`visual-pr`、`fleet-retro` 及四个既有技能；`node scripts/skill-check.mjs skills`、`test:skills` 与 `test/skill-provider.test.mjs` 守住目录与挂载契约。
+10. **Teams 协作技能层（v3.8.3）**：`w2m_team_skills` 只读暴露 `teams` 总入口加 `team-dispatch` / `team-review` / `team-reconcile` / `team-retro` / `team-status` 六个 SKILL.md，事件驱动技能由 `w2m_reduce.divergent`、`task.reassigned` 等事件路由；`team-dispatch` 的 `confirmed` 门禁和 `team-review` 的“有效评分者 ≥ 2”门禁是硬约束。同一版本补齐 PlanB final plan 二次 TTY 审批（`--stage final`，`APPROVE-FINAL` 短语）、原生 langgraph StateGraph adapter（无 Python 依赖，缺 handler 具名拒绝），以及 pool 模式 P2P peer 常驻（`p2p-residency.json`，mount 后台恢复，默认 pin/unpin）。
 
 ### 安装（DSH 插件）
 
