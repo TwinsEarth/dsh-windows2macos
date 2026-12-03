@@ -306,9 +306,11 @@
     # encryption / rotation / GC panel with self-contained `.tar.zst` restore points: one-click manual,
     # scheduled automatic (off by default), and import from another machine. Manual and automatic points
     # live in separate folders and keep two each. The legacy rows above stay available but disabled.
+    # It ships `disabled: true`: the settings tab is always visible for discovery, while the sidebar
+    # entry appears only after the operator enables this row (the surface book follows its health route).
     - id: restore
       name: '@twinsearth/w2m-dsh-plugin/restore'
-      disabled: false
+      disabled: true
       config:
         # Windows: D:\ToFuture. macOS/Linux: empty until the user picks a folder in the UI.
         root: ''

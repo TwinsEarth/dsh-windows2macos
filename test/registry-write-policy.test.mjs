@@ -29,6 +29,10 @@ const ALLOWED = new Set([
   'src/backup/registry.mjs',
   'src/backup/register.mjs',
   'src/backup/restore.mjs',
+  // The restore subplugin ships its own copy of the backup modules. This is the same
+  // pre-restore snapshot path as src/backup/restore.mjs: it copies the live document
+  // into the pre-restore directory, never writes the live registry itself.
+  'src/restore/src/backup/restore.mjs',
   'src/backup/workspace-registry-guard.mjs',
   'scripts/workspace-registry-guard.mjs',
 ]);

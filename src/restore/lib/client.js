@@ -7,7 +7,7 @@ window.__ModuleLoader__.load({
 
     const React = require('react');
     const h = React.createElement;
-    const { useCallback, useEffect, useMemo, useRef, useState } = React;
+    const { useCallback, useEffect, useRef, useState } = React;
 
     const PREFIX = '/api/w2m/restore-point';
     const STYLE_ID = 'restore-dsh-style';

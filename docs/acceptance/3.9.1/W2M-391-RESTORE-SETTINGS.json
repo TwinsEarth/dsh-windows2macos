@@ -1,5 +1,5 @@
 {
-  "requirement": "3.9.1 ships the restore sub-plugin in the W2M package: the published ./restore subpath mounts every restore-point route, creates and restores a point, the client exposes the full restore panel, and DSH settings has a one-click restore tab with create/restore/open-full actions; client bundle stays inside its reviewed budget and every surface probe still covers the restore row",
+  "requirement": "3.9.1 ships the restore sub-plugin in the W2M package: the published ./restore subpath mounts every restore-point route, creates and restores a point, the client exposes the full restore panel, and DSH settings has a one-click restore tab with create/restore/open-full actions; the restore row ships disabled so its sidebar entry is opt-in, client bundle stays inside its reviewed budget and every surface probe still covers the restore row",
   "commands": [
     [
       "node",
@@ -30,8 +30,8 @@
     "outcome": "ok",
     "assertions": {
       "targeted_suites": 17,
-      "targeted_tests": 149,
-      "targeted_pass": 149,
+      "targeted_tests": 150,
+      "targeted_pass": 150,
       "targeted_fail": 0,
       "restore_route_count": 11,
       "restore_health_path": "/api/w2m/restore-point/health",

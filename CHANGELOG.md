@@ -11,7 +11,8 @@ All notable changes to this project are documented here.
 ### 一键还原点
 
 - **发布物**：`package.json` 新增 `./restore` 导出；`cordis.patch.yml` 新增 `restore`
-  行，默认启用，保存到用户选择的文件夹，手动/自动各保留 2 份。
+  行，**默认关闭**，保存到用户选择的文件夹，手动/自动各保留 2 份。在插件管理中
+  启用后，左侧栏「一键还原点」入口才出现；设置页标签栏始终可见，便于发现和启用。
 - **服务端**：`/api/w2m/restore-point` 下的 `health/status/estimate/create/plan/restore/
   import/pick-root/pick-file/settings/auto/run` 路由，创建前确认 `create`，还原前确认
   `restore`；还原前先生成计划并写 pre-restore 副本，失败可回滚。
@@ -24,7 +25,7 @@ All notable changes to this project are documented here.
 ### 验证
 
 - `client-bundle`、`client-budget`、`restore-subplugin`、`loader-entry`、
-  `moved-module-paths`：**164 tests / 151 pass / 13 skipped / 0 fail**（Windows，
+  `moved-module-paths`：**165 tests / 152 pass / 13 skipped / 0 fail**（Windows，
   Node v24.21.0；skipped 为无 Harness 的宿主测试）。
 - `restore-subplugin` 覆盖发布子路径的完整路由、创建还原点、读取归档、生成计划与还原。
 

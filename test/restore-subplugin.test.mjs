@@ -100,6 +100,14 @@ test('the client uses the picker keys and create options the server actually acc
   assert.match(source, /data-w2m-restore-settings/u, 'the settings tab has a stable test/mount marker');
 });
 
+test('the restore subplugin ships disabled so its sidebar entry is opt-in', () => {
+  const lines = fs.readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8').split(/\r?\n/);
+  const index = lines.findIndex((line) => line.trim() === '- id: restore');
+  assert.notEqual(index, -1, 'the restore row must exist in the shipped config');
+  const row = lines.slice(index, index + 6).join('\n');
+  assert.match(row, /^\s+disabled: true$/mu, 'restore must not arrive enabled');
+});
+
 test('the published restore subpath mounts every route and creates a point', async () => {
   const fixture = makeHome();
   try {

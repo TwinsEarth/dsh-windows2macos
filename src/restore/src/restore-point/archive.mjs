@@ -27,7 +27,7 @@ import { ARCHIVE_FORMAT, ARCHIVE_VERSION, readArchive } from '../backup/archive.
 import { scanHome } from '../backup/scan.mjs';
 import { collectScopeFiles, sanitizeScopeBuffer } from '../backup/scopes.mjs';
 import { writeTar } from '../backup/tar.mjs';
-import { readProfilePlugins, packPluginTarballs, packageFileStem } from './plugins.mjs';
+import { readProfilePlugins, packPluginTarballs } from './plugins.mjs';
 
 export const RESTORE_POINT_SCHEMA = 'twinsearth-restore-point/1';
 export const RESTORE_GUIDE_SCHEMA = 'twinsearth-restore-guide/1';
