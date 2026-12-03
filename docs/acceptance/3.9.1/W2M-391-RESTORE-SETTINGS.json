@@ -1,0 +1,43 @@
+{
+  "requirement": "3.9.1 ships the restore sub-plugin in the W2M package: the published ./restore subpath mounts every restore-point route, creates and restores a point, the client exposes the full restore panel, and DSH settings has a one-click restore tab with create/restore/open-full actions; client bundle stays inside its reviewed budget and every surface probe still covers the restore row",
+  "commands": [
+    [
+      "node",
+      "--test",
+      "--test-force-exit",
+      "--test-concurrency=1",
+      "test/restore-subplugin.test.mjs",
+      "test/client-budget.test.mjs",
+      "test/client-bundle.test.mjs"
+    ],
+    [
+      "node",
+      "bin/w2m.mjs",
+      "--version"
+    ]
+  ],
+  "version": "3.9.1",
+  "case": "W2M-391-RESTORE-SETTINGS",
+  "task_id": "W2M-391-RESTORE-SETTINGS-2026-12-03",
+  "executor": "agent",
+  "kind": "positive",
+  "executed_at": "2026-12-03T12:40:00+08:00",
+  "reproduce": "node --test --test-force-exit --test-concurrency=1 test/restore-subplugin.test.mjs test/client-budget.test.mjs test/client-bundle.test.mjs",
+  "machines": [
+    "TOFUTURE"
+  ],
+  "result": {
+    "outcome": "ok",
+    "assertions": {
+      "targeted_suites": 17,
+      "targeted_tests": 149,
+      "targeted_pass": 149,
+      "targeted_fail": 0,
+      "restore_route_count": 11,
+      "restore_health_path": "/api/w2m/restore-point/health",
+      "client_bytes": 686782,
+      "client_budget_bytes": 690000,
+      "package_version": "3.9.1"
+    }
+  }
+}

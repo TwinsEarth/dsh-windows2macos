@@ -57,8 +57,11 @@ const BUDGET = Object.freeze({
   // v3.8.0 adds the fleet-mode default-preset handoff (`DEFAULT_PRESET_ROUTE`, the one helper and
   // the toggle's two calls): measured 657,528 bytes / 10,882 lines, so this raises the ceilings to
   // 659,000 bytes / 10,910 lines, leaving 1,472 bytes / 28 lines of reviewed headroom.
-  bytes: 659_000,
-  lines: 10_910,
+  // v3.9.1 lands the restore sub-plugin UI (sidebar entry, full manual/auto/import panel) plus the
+  // DSH settings 「一键还原点」 tab: measured 686,782 bytes / 11,284 lines. This raises the ceilings to
+  // 690,000 bytes / 11,330 lines, leaving 3,218 bytes / 46 lines of reviewed headroom.
+  bytes: 690_000,
+  lines: 11_330,
   largestFunctionLines: 1_200, // current largest is 832 (BackupPanelView); rule: max(largest + 100, 1_200)
 });
 

@@ -302,6 +302,26 @@
         # Import ZIP ceiling (256 MiB), checked before the file is read; the panel applies the same cap to uploads.
         maxImportBytes: 268435456
 
+    # 一键还原点 (restore): the redesigned user-facing backup surface. It replaces the old repository /
+    # encryption / rotation / GC panel with self-contained `.tar.zst` restore points: one-click manual,
+    # scheduled automatic (off by default), and import from another machine. Manual and automatic points
+    # live in separate folders and keep two each. The legacy rows above stay available but disabled.
+    - id: restore
+      name: '@twinsearth/w2m-dsh-plugin/restore'
+      disabled: false
+      config:
+        # Windows: D:\ToFuture. macOS/Linux: empty until the user picks a folder in the UI.
+        root: ''
+        autoEnabled: false
+        autoTime: '22:00'
+        keepManual: 2
+        keepAuto: 2
+        sessionScope: active
+        includeConfig: true
+        includePlugins: true
+        includeSessions: true
+        includePluginPackages: false
+
     # P2P 优先传输层 · WebRTC (dsh-p2p-webrtc): an opt-in second transport stack. It is **not** a
     # replacement for the UDP punch or the relay: `deliver.mjs` still owns dispatch, and the row
     # ships disabled. Enabling it requires an external WebRTC engine process (`providerCommand`)

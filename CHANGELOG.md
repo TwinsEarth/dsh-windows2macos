@@ -2,6 +2,32 @@
 
 All notable changes to this project are documented here.
 
+## [3.9.1] — 2026-12-03
+
+> 3.9.1 把「一键还原点」子插件并入 W2M 发布包：新增独立的 `restore` 插件行、
+> 手动/自动/导入三类还原点、还原计划与事务式写盘，并在 DSH 通用设置中增加
+> **一键还原点** 标签栏。3.9.0 的联合舰队 P0 能力与协议保持不变。
+
+### 一键还原点
+
+- **发布物**：`package.json` 新增 `./restore` 导出；`cordis.patch.yml` 新增 `restore`
+  行，默认启用，保存到用户选择的文件夹，手动/自动各保留 2 份。
+- **服务端**：`/api/w2m/restore-point` 下的 `health/status/estimate/create/plan/restore/
+  import/pick-root/pick-file/settings/auto/run` 路由，创建前确认 `create`，还原前确认
+  `restore`；还原前先生成计划并写 pre-restore 副本，失败可回滚。
+- **完整面板**：侧边栏「一键还原点」入口与主面板，支持立即创建、导入、按手动/自动/
+  导入分类查看、生成还原计划、确认还原和修改保存设置。
+- **DSH 通用设置**：设置页新增 **一键还原点** 标签栏，提供「立即备份」「一键还原」
+  「打开完整面板」三个快捷动作；一键还原先展示计划，再二次确认后才写盘。
+- **保留策略**：同一分类按文件名降序清理，避免同一时间戳下误删最新还原点。
+
+### 验证
+
+- `client-bundle`、`client-budget`、`restore-subplugin`、`loader-entry`、
+  `moved-module-paths`：**164 tests / 151 pass / 13 skipped / 0 fail**（Windows，
+  Node v24.21.0；skipped 为无 Harness 的宿主测试）。
+- `restore-subplugin` 覆盖发布子路径的完整路由、创建还原点、读取归档、生成计划与还原。
+
 ## [3.9.0] — 2026-12-03
 
 > 3.9.0 把 3.9.0 P0 联合舰队协议切片收口为 minor：任务树、裁判独立性、六态门、

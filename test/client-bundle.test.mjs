@@ -391,8 +391,8 @@ describe('client bundle: the activation contract', () => {
     );
     // v3.5.6/B1 + v3.5.7: the GPW, backup, desktop and queue-journal entries come from the surface book
     // (probe-driven), in one block right after the target control; the settings and composer entries follow.
-    assert.deepEqual(registry.announced, [SEAT, SEAT, 'main', 'sidebar.panellist', 'main', 'sidebar.panellist', 'main', SEAT, 'shell.overlay', 'settings.section', 'settings.section', 'settings.section', 'plugins.bundle.config', SEAT, SEAT, 'conversation.session.header.actions', 'conversation.view', 'shell.bottom', SEAT, 'settings.section', SEAT], 'the entry still has to take its seat');
-    assert.equal(registry.registered.length, 21);
+    assert.deepEqual(registry.announced, [SEAT, SEAT, 'main', 'sidebar.panellist', 'main', 'sidebar.panellist', 'main', SEAT, 'shell.overlay', 'settings.section', 'settings.section', 'settings.section', 'settings.section', 'plugins.bundle.config', SEAT, SEAT, 'conversation.session.header.actions', 'conversation.view', 'shell.bottom', SEAT, 'settings.section', SEAT], 'the entry still has to take its seat');
+    assert.equal(registry.registered.length, 22);
     assert.equal(locale.registered.has('w2m.target'), true, 'the dictionaries go to the locale service when there is one');
   });
 
@@ -525,8 +525,8 @@ describe('client bundle: the seat it registers into', () => {
     const { announced, registered } = applyTo();
     // The order is the mount order: the target control first, then the surface book (gpw, backup, desktop,
     // journal), then the settings/update sections, and finally the composer's own controls.
-    assert.deepEqual(announced, [SEAT, SEAT, 'main', 'sidebar.panellist', 'main', 'sidebar.panellist', 'main', SEAT, 'shell.overlay', 'settings.section', 'settings.section', 'settings.section', 'plugins.bundle.config', SEAT, SEAT, 'conversation.session.header.actions', 'conversation.view', 'shell.bottom', SEAT, 'settings.section', SEAT]);
-    assert.equal(registered.length, 21);
+    assert.deepEqual(announced, [SEAT, SEAT, 'main', 'sidebar.panellist', 'main', 'sidebar.panellist', 'main', SEAT, 'shell.overlay', 'settings.section', 'settings.section', 'settings.section', 'settings.section', 'plugins.bundle.config', SEAT, SEAT, 'conversation.session.header.actions', 'conversation.view', 'shell.bottom', SEAT, 'settings.section', SEAT]);
+    assert.equal(registered.length, 22);
     assert.equal(registered[0].options.name, SEAT);
   });
 
@@ -574,7 +574,7 @@ describe('client bundle: the seat it registers into', () => {
     };
     const { exports } = loadBundle();
     assert.doesNotThrow(() => exports.apply(ctx));
-    assert.equal(registered.length, 21);
+    assert.equal(registered.length, 22);
   });
 });
 
@@ -4280,6 +4280,7 @@ describe('client bundle: the decision inbox names sessions and humanizes option 
 const HEALTH = {
   gpw: '/api/w2m/gpw/health',
   backup: '/api/w2m/backup/health',
+  restore: '/api/w2m/restore-point/health',
   desktop: '/api/w2m/desktop/health',
   archive: '/api/w2m/backup/archive/health',
   journal: '/api/w2m/composer/journal/health',
@@ -4287,7 +4288,7 @@ const HEALTH = {
 };
 
 /** Every surface key, in the order the book declares them. */
-const SURFACES = ['gpw', 'backup', 'desktop', 'archive', 'journal', 'decisions'];
+const SURFACES = ['gpw', 'backup', 'restore', 'desktop', 'archive', 'journal', 'decisions'];
 
 /** A minimal fetch answer: the bundle only reads `ok`, `status` and `json()`. */
 const answer = (status, body = {}) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
@@ -4304,12 +4305,13 @@ describe('v3.5.7: the surface probe contract', () => {
     const probe = await exports.probeW2mSurfaces(async (url) => {
       if (url === HEALTH.gpw) return answer(200, { ok: true });
       if (url === HEALTH.backup) return answer(204);
+      if (url === HEALTH.restore) return answer(200, { ok: true });
       if (url === HEALTH.desktop) return answer(401);
       if (url === HEALTH.archive) return answer(403);
       if (url === HEALTH.journal) return answer(404);
       throw new Error('connection reset');
     });
-    assert.deepEqual(plain(probe.available), { gpw: true, backup: true, desktop: false, archive: false, journal: false, decisions: false });
+    assert.deepEqual(plain(probe.available), { gpw: true, backup: true, restore: true, desktop: false, archive: false, journal: false, decisions: false });
     assert.equal(probe.reasons.gpw, 'ok');
     assert.equal(probe.reasons.backup, 'ok', '204 is a 2xx answer: mounted and nothing to say');
     assert.equal(probe.reasons.desktop, 'unauthorized', '401 is a definitive no: the fence answered before routing');
@@ -4341,7 +4343,7 @@ describe('v3.5.7: the surface probe contract', () => {
     assert.equal(blocked.fallback, false, 'an all-401 host answered every probe');
     assert.equal(blocked.definite, true);
     assert.equal(blocked.probeBlocked, true);
-    assert.deepEqual(plain(Object.values(blocked.reasons)), Array(6).fill('unauthorized'));
+    assert.deepEqual(plain(Object.values(blocked.reasons)), Array(7).fill('unauthorized'));
     const legacy = await exports.probeW2mSurfaces(async () => { throw stalled(); });
     assert.equal(legacy.fallback, true, 'nothing answered: keep the pre-v3.5.6 always-register behaviour');
     assert.equal(legacy.definite, false);
