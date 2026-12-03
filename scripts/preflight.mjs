@@ -1030,12 +1030,13 @@ export const ACCEPTED_SKIPS = [
     key: 'harness-assertions-need-an-installation',
     suite: /.*/,
     match: /^no DeepSeek Harness installation on this machine$/,
-    maxCount: 1,
+    maxCount: 3,
     platforms: ['linux', 'darwin'],
     why:
-      'one assertion in fix-renumber asks an installed DeepSeek Harness about a log; a host without one ' +
-      'cannot answer, so it skips by this exact reason. The static half of the same file runs everywhere; ' +
-      'the release workflow runs it against the pinned compatibility host',
+      'three assertions in fix-renumber (the renumbered log, the refused log, and the dense plan result) ' +
+      'ask an installed DeepSeek Harness about a log; a host without one cannot answer, so each skips by ' +
+      'this exact reason. The static half of the same file runs everywhere; the release workflow runs it ' +
+      'against the pinned compatibility host',
   },
   {
     key: 'windows-only-sharing-violation',

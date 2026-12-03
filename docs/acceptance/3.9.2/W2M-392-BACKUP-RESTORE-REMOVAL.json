@@ -1,0 +1,85 @@
+{
+  "requirement": "3.9.2 removes the dsh-backup, dsh-backup-plugin and restore sub-plugins from the published package: the three export subpaths, the w2m-backup bin, the server routes, the client backup/restore panels, the two config-center groups and the 33 backup/restore test files are gone; shared fix and registry modules still load from src/fix and src/util; the client exposes exactly four surfaces (gpw, desktop, journal, decisions); package and platform manifests all report 3.9.2",
+  "commands": [
+    [
+      "node",
+      "--test",
+      "--test-force-exit",
+      "--test-concurrency=1",
+      "test/agent-plugins.test.mjs",
+      "test/agent.test.mjs",
+      "test/config-center.test.mjs",
+      "test/fleet-target.test.mjs"
+    ],
+    [
+      "node",
+      "--test",
+      "--test-force-exit",
+      "--test-concurrency=1",
+      "test/client-bundle.test.mjs",
+      "test/client-budget.test.mjs"
+    ],
+    [
+      "node",
+      "--test",
+      "--test-force-exit",
+      "--test-concurrency=1",
+      "test/loader-entry.test.mjs"
+    ],
+    [
+      "node",
+      "--test",
+      "--test-force-exit",
+      "--test-concurrency=1",
+      "test/portable-plugins.test.mjs",
+      "test/claims.test.mjs"
+    ],
+    [
+      "node",
+      "bin/w2m.mjs",
+      "--version"
+    ]
+  ],
+  "version": "3.9.2",
+  "case": "W2M-392-BACKUP-RESTORE-REMOVAL",
+  "task_id": "W2M-392-BACKUP-RESTORE-REMOVAL-2026-12-03",
+  "executor": "agent",
+  "kind": "positive",
+  "executed_at": "2026-12-03T21:45:42+08:00",
+  "reproduce": "node --test --test-force-exit --test-concurrency=1 test/portable-plugins.test.mjs test/claims.test.mjs && node bin/w2m.mjs --version",
+  "machines": [
+    "HSD",
+    "TOFUTURE"
+  ],
+  "result": {
+    "outcome": "ok",
+    "assertions": {
+      "targeted_suites": 4,
+      "targeted_tests": 250,
+      "targeted_pass": 248,
+      "targeted_skip": 2,
+      "targeted_fail": 0,
+      "client_bundle_tests": 99,
+      "client_bundle_pass": 99,
+      "loader_entry_tests": 12,
+      "loader_entry_pass": 12,
+      "platform_manifest_tests": 59,
+      "platform_manifest_pass": 58,
+      "platform_manifest_skip": 1,
+      "package_version": "3.9.2",
+      "exports": 20,
+      "bins": 17,
+      "scripts": 169,
+      "test_files": 367,
+      "client_surfaces": [
+        "gpw",
+        "desktop",
+        "journal",
+        "decisions"
+      ],
+      "config_center_groups": 8,
+      "config_center_fields": 91,
+      "config_center_writable": 90
+    }
+  }
+}
