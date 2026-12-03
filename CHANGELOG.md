@@ -47,9 +47,13 @@ All notable changes to this project are documented here.
   无网络的既有跳过）。
 - 发布门禁：lint **0 error**、mojibake clean、入口 **8/8**、打包 **702 files**；
   `portable-plugins` **10/10 pass**。
-- 首次 tag 发布时 Linux pre-flight 暴露 3 个失败，均为平台清单仍钉在 3.9.1：
-  `.claude-plugin/plugin.json`、`.claude-plugin/marketplace.json`、
-  `codex/mcp-servers.toml`。三处版本已同步为 3.9.2 并重跑该套件。
+- 第一次 tag 发布暴露平台清单版本漂移：`.claude-plugin/plugin.json`、
+  `.claude-plugin/marketplace.json`、`codex/mcp-servers.toml` 仍钉在 3.9.1；
+  三处已同步为 3.9.2，`portable-plugins` **10/10 pass**。
+- 第二次 pre-flight 暴露两项发布门禁：`fix-renumber` 的三处 Harness 断言在无
+  Harness 的 Linux 主机按同一理由跳过，preflight 接受上限由 1 调整为 3；新增
+  `docs/acceptance/3.9.2/W2M-392-BACKUP-RESTORE-REMOVAL.json` 作为 3.9.2
+  发布线的验收证据。
 - 完整 `scripts/preflight.mjs`（367 个测试文件）由 `.github/workflows/release.yml`
   在 Linux 上对 tag 执行通过后才发布。
 
