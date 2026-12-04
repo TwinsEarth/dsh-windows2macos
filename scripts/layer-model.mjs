@@ -46,6 +46,9 @@ export const LAYERS = Object.freeze([
   { name: 'p2p', rank: 3, kind: 'capability', note: 'P2P operator tooling: config sources, setup migration, fleet doctor' },
   { name: 'relay', rank: 3, kind: 'service', note: 'the relay server; depends on chatops' },
   { name: 'plugin', rank: 4, kind: 'surface', note: 'the DSH-facing tool surface; the only entry point' },
+  // v3.9.3: collaboration HTTP server (app/routes/handlers). It reaches down to the relay shared-object
+  // modules and the plugin skill registry; ranked beside `plugin` so all measured edges stay downward/equal.
+  { name: 'collab', rank: 4, kind: 'surface', note: 'collaboration HTTP server; relay shared objects + plugin skill registry' },
   // v3.0.0: the Fang decision center, ported as a subplugin; it reaches down to util only.
   { name: 'decision-center', rank: 1, kind: 'capability', note: 'ported Fang decision center (store, routes, kernel shim)' },
   // v3.1.0: the Fang composer queue journal, ported as a subplugin; it reaches down to util only.
@@ -102,6 +105,11 @@ export const ALLOWED_EDGES = Object.freeze([
   // v3.5.x: the plugin reads the host's account identifier through the ONE account-identity module
   // (`chatops/account.mjs`). Downward (plugin 4 -> chatops 1).
   ['plugin', 'chatops'],
+  // v3.9.3: collab server reuses relay shared-object stores (locks/refs/reviews/room, signed auth) and
+  // the plugin teams skill registry; downward/equal edges (collab 4 -> relay 3 / plugin 4 / util 0).
+  ['collab', 'relay'],
+  ['collab', 'plugin'],
+  ['collab', 'util'],
   // v3.5.x `session-reframe`: the frame-shape repair's static pre-filter is the SAME doctor the fix gate uses
   // (`src/util/session-validate.mjs`), so the fix layer reaches down to util instead of growing a second
   // validator. Downward (fix 1 -> util 0).

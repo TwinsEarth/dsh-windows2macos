@@ -24,6 +24,7 @@ export const PATH_KIND = Object.freeze({
 });
 
 import { classifyCandidatePair } from './path-class.mjs';
+import { formatAuthority } from './ipv6-authority.mjs';
 
 /** Product-level path verdicts. */
 export const PATH_VERDICT = Object.freeze({
@@ -116,6 +117,18 @@ export function normalizeCandidate(value) {
 /** @param {{type: string}} candidate */
 export function isRelayCandidate(candidate) {
   return normalizeCandidate(candidate).type === PATH_KIND.RELAY;
+}
+
+/**
+ * A correctly bracketed `host:port` for diagnostics display. An IPv6 literal is wrapped so its
+ * colons are not mistaken for the host/port separator; IPv4 is left plain. Returns null when the
+ * candidate carries no address.
+ */
+export function candidateAuthority(candidate) {
+  if (candidate === null || typeof candidate !== 'object') return null;
+  if (typeof candidate.address !== 'string' || candidate.address === '') return null;
+  const port = Number.isInteger(candidate.port) ? candidate.port : null;
+  return formatAuthority(candidate.address, port);
 }
 
 /**
@@ -321,13 +334,15 @@ export class PathSelector {
       }));
     }
     const classification = classifyCandidatePair(this.selected);
+    const local = this.local === null ? null : { ...this.local, authority: candidateAuthority(this.local) };
+    const remote = this.remote === null ? null : { ...this.remote, authority: candidateAuthority(this.remote) };
     return [
       {
         kind: 'ice-pair',
         transport: 'webrtc-v1',
         selected: true,
-        local: { ...this.local },
-        remote: { ...this.remote },
+        local,
+        remote,
         relay: this.isRelay(),
         class: classification.path,
         class_reason: classification.reason,

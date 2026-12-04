@@ -26,7 +26,7 @@ import {
   normalizeRelPath,
   pipelineCommandHash,
 } from '../git.mjs';
-import { MEMORY_FILE, appendMemory, memoryRecord } from '../memory.mjs';
+import { appendMemory, memoryRecord } from '../memory.mjs';
 import { redactEnvelope } from '../../util/redact.mjs';
 import { canonicalSignedPayload } from '../../util/envelope-signature.mjs';
 import { CRYPTO_REASON, deriveSigningKey } from '../crypto.mjs';
@@ -1154,7 +1154,6 @@ export function createDeliverPhase(deps) {
       anchorsBefore,
       anchorsAfter,
       execution,
-      blobSha256 = null,
       stdoutRef = null,
       status,
       refusalReason,
@@ -1214,7 +1213,9 @@ export function createDeliverPhase(deps) {
       fingerprint_error: anchorsBefore?.fingerprint_error ?? null,
       head_commit: anchorsAfter?.head_commit ?? anchorsBefore?.head_commit ?? null,
       dirty_before: anchorsBefore?.dirty_before === true,
-      command_argv: commandArgv,
+      // v3.9.3 red-line: the result envelope carries the command hash, not the argv itself. The
+      // relay stores control metadata only; the argv is task-offer metadata and is echoed by the
+      // ledger task row, not by the result envelope.
       // A pipeline's hash covers the whole chain, matching the relay's `computePipelineCommandHash`.
       // Hashing only stage 0 would make every pipeline `unverifiable` at the anchor -- the machine ran
       // exactly what it was asked and the relay still could not confirm it.
@@ -1239,21 +1240,12 @@ export function createDeliverPhase(deps) {
       // v3.8.0 execution chain: metadata only; the body lives in the user's sink and is resolved
       // by the ArtifactRef reader, never inlined into the envelope.
       ...(stdoutRef === null ? {} : { stdout_ref: stdoutRef }),
-      ...(blobSha256 === null ? {} : { blob_sha256: blobSha256, output_mode: 'blob' }),
       stderr_sha256: execution ? execution.stderr_sha256 : EMPTY_SHA256,
       stderr_bytes: execution ? execution.stderr_bytes : 0,
       warnings,
       // Optional fields (§5.2): present on both machines for the same task, so
       // they stay comparable; head/tail are informational only.
       stdout_normalized_sha256: sha256Hex(normalized),
-      // v1.2.4: when the stage's output became a blob, the envelope names it and does NOT also inline the first/last 4 KiB --
-      // carrying both would make two readers disagree about which one is authoritative.
-      stdout_head: blobSha256 === null ? (execution?.stdout_head ?? '') : '',
-      stdout_tail: blobSha256 === null ? (execution?.stdout_tail ?? '') : '',
-      stderr_head: execution?.stderr_head ?? '',
-      stderr_tail: execution?.stderr_tail ?? '',
-      untracked: anchorsAfter?.untracked ?? anchorsBefore?.untracked ?? [],
-      diff_numstat: anchorsAfter?.diff_numstat ?? [],
       toolchain: toolchain ?? null,
     };
     if (execution?.signal) envelope.signal = execution.signal;
@@ -1333,9 +1325,12 @@ export function createDeliverPhase(deps) {
         ms: Date.parse(endedAt) - Date.parse(startedAt) || 0,
       }),
     );
+    // v3.9.3 red-line: the envelope reports only the memory write outcome. The local memory file
+    // name/path is a local sink fact, not a control-plane field (the guard rejects the `file` key);
+    // it stays on this machine and never travels to the relay.
     envelope.memory =
       memoryWrite.ok === true
-        ? { written: true, file: MEMORY_FILE, rotated: memoryWrite.rotated === true }
+        ? { written: true, rotated: memoryWrite.rotated === true }
         : { written: false, reason_code: memoryWrite.error };
 
     /**
@@ -1688,12 +1683,28 @@ export function createDeliverPhase(deps) {
         : null;
 
     /**
+     * A machine can be both the dispatcher and the executor (replicate over the local machine). The
+     * result then has exactly one honest path back: the relay. Dials to `origin_machine_id === self`
+     * are not a slow direct path, they are an invalid peer, and the pool refuses them as
+     * `WEBRTC_POOL_SELF_PEER`. That refusal used to be retried like any other transport failure and
+     * polluted the per-machine result diagnostics with a fault that could never succeed. Skip the
+     * direct attempts entirely and let the relay carry the result.
+     */
+    const selfDispatch = dispatcherId !== null && dispatcherId === identity.machine_id;
+
+    /**
      * WebRTC first (v3.5.8). It is the preferred *data plane*, not the ledger: the relay copy is
      * still posted unconditionally by `deliver()`, so a WebRTC failure changes latency and the
      * `result_path` fact, never whether the result exists.
      */
     let webrtcAttempt = null;
-    if (taskId !== null && status !== 'refused' && ensureWebRtcPool() !== null && dispatcherId !== null) {
+    if (
+      selfDispatch !== true &&
+      taskId !== null &&
+      status !== 'refused' &&
+      ensureWebRtcPool() !== null &&
+      dispatcherId !== null
+    ) {
       webrtcAttempt = await sendResultWebRtc(taskId, dispatcherId);
       if (webrtcAttempt.delivered === true) {
         log('info', `result acknowledged over WebRTC for ${taskId}`, {
@@ -1712,6 +1723,11 @@ export function createDeliverPhase(deps) {
         attempts: webrtcAttempt.attempts,
         error: webrtcAttempt.error,
       });
+    }
+
+    if (selfDispatch === true) {
+      // Nothing direct can carry a result to this machine; the relay ledger is the only path.
+      return p2pDeliveryMark({ asked: false, error: null, attempts: 0 });
     }
 
     if (taskId !== null && channelFor(taskId) === null) {

@@ -73,6 +73,39 @@ export const DEFAULT_CHAT_RETENTION_DAYS = RETENTION_DAYS;
 export const DEFAULT_CHAT_HARD_CAP_BYTES = HARD_CAP_BYTES;
 export const DEFAULT_CHAT_QUOTA_24H_BYTES = QUOTA_24H_BYTES;
 
+/**
+ * The three chat persistence modes (design §3.1). `exempt` requires a written waiver covering purpose, scope and
+ * duration; it is never the default. `off` keeps zero ciphertext on disk; `memory-only` forwards online messages only.
+ */
+export const CHAT_STORE_MODES = Object.freeze(['off', 'memory-only', 'exempt']);
+
+/** Usage error raised for an unrecognized `--chat-store` value; mirrors the relay's ProtocolError shape. */
+export class ChatStoreModeError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = 'ChatStoreModeError';
+    this.code = code;
+  }
+}
+
+/**
+ * Normalize the `--chat-store` flag. Missing/empty input resolves **uniquely** to `'off'`: the default path never lands on
+ * `memory-only` or `exempt`. An unrecognized value throws with `code: 'BAD_CHAT_STORE_MODE'`. Pure normalization, no disk
+ * or network side effects.
+ *
+ * @param {unknown} raw
+ * @returns {'off'|'memory-only'|'exempt'}
+ */
+export function resolveChatStoreMode(raw) {
+  if (raw === undefined || raw === null || raw === '') return 'off';
+  const value = typeof raw === 'string' ? raw.trim() : raw;
+  if (CHAT_STORE_MODES.includes(value)) return value;
+  throw new ChatStoreModeError(
+    'BAD_CHAT_STORE_MODE',
+    `--chat-store must be one of off|memory-only|exempt, got ${String(raw)}`,
+  );
+}
+
 const KIND_MESSAGE = 'chat.message';
 const KIND_READ = 'chat.read';
 const KIND_DELETED = 'chat.session.deleted';
@@ -173,11 +206,58 @@ function cloneJson(value) {
 }
 
 /**
+ * `off` / `memory-only` facade: online in-memory chat still lives in `fleet-messages`, but this store touches no disk and
+ * exposes no replication domain. Legacy files already on disk are detected with `existsSync` only and reported through
+ * `legacyIgnored`; they are not parsed, backfilled, rewritten, or deleted.
+ *
+ * @returns {object} the same method surface as the durable store, all no-ops against an empty view
+ */
+function createNonDurableChatStore(mode, options = {}) {
+  const inputDir = options?.dir;
+  const retentionDays = positiveIntOr(options?.retentionDays, DEFAULT_CHAT_RETENTION_DAYS);
+  const hardCapBytes = positiveBytesOr(options?.hardCapBytes, DEFAULT_CHAT_HARD_CAP_BYTES);
+  const quota24hBytes = positiveBytesOr(options?.quota24hBytes, DEFAULT_CHAT_QUOTA_24H_BYTES);
+  const chatDir = typeof inputDir === 'string' && inputDir.trim() !== ''
+    ? path.join(path.resolve(inputDir), CHAT_DIR)
+    : null;
+
+  let legacyIgnored = null;
+  if (chatDir !== null) {
+    const files = [CHAT_REPLICATION_FILE, CHAT_STATE_FILE, CHAT_APPLIED_FILE]
+      .filter((name) => {
+        try { return fs.existsSync(path.join(chatDir, name)); } catch { return false; }
+      });
+    if (files.length > 0) legacyIgnored = { ignored: true, mode, files };
+  }
+
+  const emptyStats = () => ({ generation: 0, records: 0, bytes: 0, messages: 0, next_local_offset: 0 });
+  const ignoredRecord = () => ({ ignored: true, mode });
+
+  return {
+    mode,
+    legacyIgnored,
+    load: () => ({ messages: [], readMarks: [], deletedSessions: [], stats: emptyStats() }),
+    appendMessage: ignoredRecord,
+    appendRead: ignoredRecord,
+    appendSessionDeleted: ignoredRecord,
+    exportSlice: () => ({ generation: 0, records: [], next_offset: 0, eof: true, bytes: 0 }),
+    importRecord: () => ({ applied: false, generation: 0 }),
+    prune: () => ({ generation: 0, removed_messages: 0, removed_records: 0, kept_records: 0, bytes: 0 }),
+    stats: emptyStats,
+    dir: chatDir,
+    retentionDays,
+    hardCapBytes,
+    quota24hBytes,
+  };
+}
+
+/**
  * @param {{dir?: string, now?: () => number, retentionDays?: number, hardCapBytes?: number,
- *          quota24hBytes?: number}} [options]
+ *          quota24hBytes?: number, chatStoreMode?: 'off'|'memory-only'|'exempt'}} [options]
  *   `dir` is the relay state directory (the store creates `<dir>/chat/`); `quota24hBytes` is accepted so the caller can
  *   hand over the same chat limits it uses for `fleet-messages`, and is reported back on the store for diagnostics --
- *   retention/cap enforcement in this file deliberately uses only `retentionDays` and `hardCapBytes`.
+ *   retention/cap enforcement in this file deliberately uses only `retentionDays` and `hardCapBytes`. `chatStoreMode`
+ *   defaults to `'off'`: no directory is created and nothing is persisted unless `'exempt'` is explicitly supplied.
  * @returns {{
  *   load: () => {messages: object[], readMarks: object[], deletedSessions: string[], stats: object},
  *   appendMessage: (input: {origin: string, message: object}) => object,
@@ -194,6 +274,9 @@ function cloneJson(value) {
  * }}
  */
 export function createChatStore(options = {}) {
+  const mode = resolveChatStoreMode(options?.chatStoreMode);
+  if (mode !== 'exempt') return createNonDurableChatStore(mode, options);
+
   const inputDir = options?.dir;
   if (typeof inputDir !== 'string' || inputDir.trim() === '') {
     throw new TypeError('createChatStore: `dir` must be a non-empty string');
@@ -852,6 +935,7 @@ export function createChatStore(options = {}) {
   }
 
   return {
+    mode,
     load,
     appendMessage,
     appendRead,

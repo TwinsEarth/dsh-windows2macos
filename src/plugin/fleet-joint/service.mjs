@@ -2137,8 +2137,6 @@ export class FleetJointService {
       if (saved.ok !== true) return saved;
       this.audit('refine.open', next, { candidates: next.refine_candidates.length });
     }
-    if (this.bus === null || typeof this.bus.broadcast !== 'function')
-      return { ok: false, code: 'JOINT_P2P_UNAVAILABLE', round: publicRound(next) };
     const built = buildFrame({
       round_id: next.round_id,
       from: this.machineId,
@@ -2147,6 +2145,8 @@ export class FleetJointService {
       now: this.now(),
     });
     if (built.ok !== true) return built;
+    if (this.bus === null || typeof this.bus.broadcast !== 'function')
+      return { ok: false, code: 'JOINT_P2P_UNAVAILABLE', round: publicRound(next) };
     const peers = next.participants.map((machine) => machine.machine_id);
     const sent = await this.bus.broadcast({ peers, frame: built.frame });
     if (sent.ok !== true)

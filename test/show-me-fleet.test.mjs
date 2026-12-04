@@ -141,6 +141,19 @@ describe('ShowMe verdict-first selection', () => {
     const fleetOnly = selectShowMe({ verdict: 'consistent', machines: [{ machine_id: 'hsd' }] });
     assert.equal(fleetOnly.type, 'fleet_status');
 
+    const directMembers = selectShowMe({
+      verdict: 'consistent',
+      members: [
+        { machine_id: 'hsd', machine_name: 'HSD', online: true },
+        { machine_id: 'macmini', machine_name: 'macmini', online: false },
+      ],
+    });
+    assert.equal(directMembers.type, 'fleet_status');
+    assert.match(directMembers.markdown, /HSD/);
+    assert.match(directMembers.markdown, /macmini/);
+    assert.equal(directMembers.body, directMembers.markdown, 'the body is the text to print');
+    assert.equal(directMembers.render_mode, 'markdown');
+
     const nothing = selectShowMe({ verdict: 'consistent', report: 'x'.repeat(300) });
     assert.equal(nothing.type, 'text_summary');
     assert.equal(nothing.reason, 'verdict_consistent');

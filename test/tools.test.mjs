@@ -213,7 +213,10 @@ const PAIRED_DEVICE = {
 
 /** Valid `w2m_run` arguments, minus the fields a test wants to vary. */
 function runArgs(overrides = {}) {
-  return { command_argv: ['node', '--test'], ...overrides };
+  // v3.9.3: these legacy harness cases assert the protocol body / leases rather than the target-set
+  // policy, so they take the explicit, audited fleet-default opt-in. Production dispatches default
+  // to refusing a target-less fan-out; this flag is the documented escape hatch.
+  return { command_argv: ['node', '--test'], allow_fleet_default: true, ...overrides };
 }
 
 /** Read the parameter map out of a registered definition. */
@@ -2042,7 +2045,7 @@ describe('happy paths', () => {
 
     const good = await run(envelopeWith(signed));
     assert.equal(good.machines[0].signature_status, 'signed');
-    assert.deepEqual(good.signatures, { signed: 1 });
+    assert.deepEqual(good.signatures, { signed: 1, verified: 1, unverifiable: 0 });
     assert.equal('signature_warning' in good, false);
 
     const tamperedEnvelope = envelopeWith(signed);
@@ -2084,16 +2087,38 @@ describe('happy paths', () => {
     }
   });
 
-  it('w2m_wait truncates a huge stdout_head rather than flooding the session', async () => {
+  it('w2m_wait strips relay-carried body and flags the machine as requiring a data plane', async () => {
     const big = finalTask();
     big.machines[0].envelope.stdout_head = 'x'.repeat(50_000);
+    big.machines[0].envelope.stderr_tail = 'secret-err';
     const fetchStub = installFetch([{ path: '/v1/tasks/01JBIG', body: taskResponse(big) }]);
     try {
       const { tools } = await register({ rabbitUrl: RABBIT, stateDir: await makeStateDir(PAIRED_DEVICE), operatorToken: OPERATOR_TOKEN });
       const value = JSON.parse(await tools.get('w2m_wait').execute({ task_id: '01JBIG', wait_ms: 1000 }, {}));
-      const head = value.machines[0].envelope.stdout_head;
-      assert.ok(head.length < 50_000);
-      assert.match(head, /truncated at 4096 bytes/);
+      const projected = value.machines[0].envelope;
+      for (const bodyKey of ['stdout_head', 'stdout_tail', 'stderr_head', 'stderr_tail', 'untracked', 'diff_numstat']) {
+        assert.equal(bodyKey in projected, false, `${bodyKey} must not cross the plugin boundary; keys=${Object.keys(projected).join(',')}`);
+      }
+      // Body arrived over the relay with no p2p/ssh/git reference: it is not shown and not
+      // silently emptied -- the caller gets an explicit code instead of an empty success.
+      assert.equal(value.machines[0].body.available, false);
+      assert.equal(value.machines[0].body.code, 'RESULT_BODY_REQUIRES_DATA_PLANE');
+    } finally {
+      fetchStub.restore();
+    }
+  });
+
+  it('w2m_wait keeps the data-plane reference and hash, without inlining the body', async () => {
+    const withRef = finalTask();
+    withRef.machines[0].envelope.stdout_ref = { object_id: 'a'.repeat(32), cipher: { sha256: 'b'.repeat(64) }, sink: { kind: 'dir' } };
+    const fetchStub = installFetch([{ path: '/v1/tasks/01JREF', body: taskResponse(withRef) }]);
+    try {
+      const { tools } = await register({ rabbitUrl: RABBIT, stateDir: await makeStateDir(PAIRED_DEVICE), operatorToken: OPERATOR_TOKEN });
+      const value = JSON.parse(await tools.get('w2m_wait').execute({ task_id: '01JREF', wait_ms: 1000 }, {}));
+      assert.equal(value.machines[0].body.available, true);
+      assert.equal(value.machines[0].body.sha256, 'a'.repeat(64));
+      assert.deepEqual(value.machines[0].body.refs, [withRef.machines[0].envelope.stdout_ref]);
+      assert.equal('stdout_head' in value.machines[0].envelope, false);
     } finally {
       fetchStub.restore();
     }

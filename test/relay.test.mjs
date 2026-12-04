@@ -409,7 +409,6 @@ function makeEnvelope(over = {}) {
     fingerprint_error: null,
     head_commit: BASE_COMMIT,
     dirty_before: false,
-    command_argv: ARGV,
     command_hash: CMD_HASH,
     shell_id: 'direct-exec',
     started_at: '2026-10-07T12:00:00Z',
@@ -1489,13 +1488,26 @@ describe('frame limit', () => {
     });
   });
 
-  it('accepts a body just under the limit', async () => {
+  it('rejects a control envelope just over the 16 KiB control-plane limit with CONTROL_TOO_LARGE', async () => {
     await withRelay({}, async (relay) => {
       const a = await pairDevice(relay, 'm1');
       const created = await request(`${relay.url}/v1/task`, { method: 'POST', token: OP, body: taskBody() });
-      const env = envelopeForTask(created.json.task_id, 'm1', { stdout_head: 'z'.repeat(60 * 1024) });
+      // `warnings` is a metadata list; padding it pushes the serialized envelope past the 16 KiB control budget.
+      const env = envelopeForTask(created.json.task_id, 'm1', { warnings: ['w'.repeat(16_000)] });
       const res = await request(`${relay.url}/v1/result`, { method: 'POST', token: a.token, body: env });
-      assert.equal(res.status, 200, res.text.slice(0, 200));
+      assert.equal(res.status, 413, res.text.slice(0, 200));
+      assert.equal(res.json.error.code, 'CONTROL_TOO_LARGE');
+    });
+  });
+
+  it('refuses an envelope that carries a stdout head as data-plane content', async () => {
+    await withRelay({}, async (relay) => {
+      const a = await pairDevice(relay, 'm1');
+      const created = await request(`${relay.url}/v1/task`, { method: 'POST', token: OP, body: taskBody() });
+      const env = envelopeForTask(created.json.task_id, 'm1', { stdout_head: 'x' });
+      const res = await request(`${relay.url}/v1/result`, { method: 'POST', token: a.token, body: env });
+      assert.equal(res.status, 422, res.text.slice(0, 200));
+      assert.equal(res.json.error.code, 'DATA_PLANE_FORBIDDEN');
     });
   });
 });
@@ -4701,20 +4713,22 @@ describe('dependency graph survives a restart (v1.2.7)', () => {
   });
 });
 describe('aggregate publishes dataflow facts (v1.2.7)', () => {
-  it('exposes blob hash, output mode, head and byte count per machine', async () => {
+  it('refuses a result envelope carrying a blob pointer, output mode or stdout head', async () => {
     await withRelay({}, async (relay) => {
       const a = await pairDevice(relay, 'm1');
       const created = await postTask(relay, taskBody());
       const env = envelopeForTask(created.json.task_id, 'm1', {
-        blob_sha256: 'b'.repeat(64), output_mode: 'blob', stdout_bytes: 70_000, stdout_head: '',
+        blob_sha256: 'b'.repeat(64), output_mode: 'blob', stdout_head: 'x',
       });
       const posted = await request(`${relay.url}/v1/result`, { method: 'POST', token: a.token, body: env });
-      assert.equal(posted.status, 200, posted.text);
+      assert.equal(posted.status, 422, posted.text);
+      assert.equal(posted.json.error.code, 'DATA_PLANE_FORBIDDEN');
       const view = await request(`${relay.url}/v1/tasks/${created.json.task_id}`, { token: a.token });
       const machine = view.json.aggregate.machines.find((m) => m.machine_id === 'm1');
-      assert.equal(machine.blob_sha256, null, 'the blob hash is projected to null on the aggregate');
-      assert.equal(machine.output_mode, null, 'output_mode is retired from the metadata contract (projected to null)');
-      assert.equal(machine.stdout_bytes, 70_000);
+      // The lease record still lists the machine; what must NOT survive is any data-plane pointer or head.
+      assert.ok(machine, 'the existing lease record remains listed');
+      assert.equal(machine.blob_sha256, null, 'the refused blob hash must not project to the aggregate');
+      assert.equal(machine.output_mode, null, 'the refused output mode must not project to the aggregate');
     });
   });
 });

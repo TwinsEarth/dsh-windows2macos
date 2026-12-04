@@ -16,13 +16,13 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { DeviceKey } from '../agent/crypto.mjs';
 import { loadIdentity } from '../agent/identity.mjs';
 import { buildSignalingUrl, redactSignalingUrl, SignalingClient, randomPeerId } from '../agent/webrtc/signaling.mjs';
-import { isNodeExecutable, selectProviderNode } from '../agent/webrtc/provider-node.mjs';
+import { classifyProviderCommand, runProviderSelfCheck } from '../agent/webrtc/provider-node.mjs';
 import {
   findLatestBackupConfig,
   loadPoolConfig,
@@ -262,6 +262,7 @@ export async function runP2pDoctor(argv, io = {}) {
   const dshHome = resolveDshHome(options.dshHome, env);
   const loaded = loadPoolConfig({ dshHome, env, profile: options.profile || 'desktop' });
   const config = loaded.config;
+  const warnings = [...(loaded.warnings ?? [])];
   const identityFile = join(dshHome, 'xclient', 'device.json');
   const identityLoaded = loadIdentity({ dir: join(dshHome, 'xclient') });
   const identity = identityLoaded.identity;
@@ -284,15 +285,33 @@ export async function runP2pDoctor(argv, io = {}) {
         : null;
 
   const providerCwd = findProviderDir(config, dshHome, env);
-  let provider = { ok: false, candidates: [] };
+  const providerClass = classifyProviderCommand(
+    typeof config.providerCommand === 'string' ? config.providerCommand : '',
+    { cwd: providerCwd },
+  );
+  let providerPath = null;
+  if (providerClass.kind === 'foreign') {
+    providerPath = {
+      code: 'W2M_PROVIDER_PATH_FOREIGN',
+      detail:
+        'providerCommand pins an absolute path that does not exist on this machine; it belongs to ' +
+        'another machine and must be re-resolved locally',
+      original_basename: providerClass.command !== '' ? basename(providerClass.command) : null,
+    };
+    warnings.push(`${providerPath.code}: ${providerPath.detail}`);
+  }
+  let provider = { ok: false, candidates: [], checks: [] };
   if (providerCwd !== '') {
-    provider = await selectProviderNode({
+    provider = await runProviderSelfCheck({
+      command:
+        providerClass.kind === 'foreign'
+          ? ''
+          : typeof config.providerCommand === 'string'
+            ? config.providerCommand
+            : '',
+      args: Array.isArray(config.providerArgs) ? config.providerArgs : [],
       providerCwd,
       env,
-      explicitCommand:
-        typeof config.providerCommand === 'string' && isNodeExecutable(config.providerCommand)
-          ? config.providerCommand
-          : '',
       timeoutMs: Math.min(options.timeoutMs, 5_000),
     });
   }
@@ -337,6 +356,8 @@ export async function runP2pDoctor(argv, io = {}) {
     provider_node_version: provider.ok === true ? provider.version : null,
     provider_candidates: provider.candidates ?? [],
     provider_detail: provider.ok === true ? null : provider.detail ?? 'provider addon could not be loaded',
+    provider_selfcheck: provider,
+    provider_path: providerPath,
     provider_cwd: providerCwd || null,
     machine_id: machineId,
     device_key: fingerprint(deviceKey),
@@ -353,7 +374,7 @@ export async function runP2pDoctor(argv, io = {}) {
     backup_found: backup.ok === true,
     backup_file: backup.ok === true ? backup.file : null,
     backup_candidates: backup.candidates,
-    warnings: loaded.warnings,
+    warnings,
     identity_file: identityFile,
   };
 

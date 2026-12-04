@@ -263,6 +263,11 @@
         deviceKeyFile: ''
         allowCreateDeviceKey: false
         # An executable that speaks the JSON-line provider protocol in docs/P2P-WEBRTC.md.
+        # Resolution is machine-local: an explicit local absolute path is kept, a bare name
+        # resolves via PATH, and the launcher probes the DSH install layout / Doubao runtime /
+        # PATH as fallbacks. An absolute path copied from another machine's profile is stripped
+        # at setup/write time (never persisted); the row then carries an internal `providerHint`
+        # ({source, resolved_by:'machine_local', reason, original_basename}) with no foreign path.
         providerCommand: ''
         providerArgs: []
         providerCwd: ''

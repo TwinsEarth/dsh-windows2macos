@@ -47,7 +47,7 @@ describe('quality tiers', () => {
   });
 
   it('enforces 100 KiB exactly at the broker, overhead included', () => {
-    const broker = createRemoteMediaBroker();
+    const broker = createRemoteMediaBroker({ allowRemoteFrame: true });
     assert.equal(DEFAULT_REMOTE_MEDIA_MAX_BYTES, 100 * 1024);
     broker.open('s', 'm');
     assert.equal(broker.put('s', 'm', Buffer.alloc(100 * 1024, 1)).ok, true);

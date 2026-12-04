@@ -46,7 +46,9 @@
 import { createHash } from 'node:crypto';
 
 import { createWebRtcTransport } from './transport.mjs';
+import { assertTurnMetadata, describeTurnPolicy } from './turn-content-guard.mjs';
 import { redactSignalingUrl } from './signaling.mjs';
+import { RENDEZVOUS_CODE } from './pair-rendezvous.mjs';
 import {
   SEND_POLICY_CODE,
   createPeerSendPolicy,
@@ -65,6 +67,9 @@ export const WEBRTC_POOL_CODE = Object.freeze({
   SEND_FAILED: 'WEBRTC_POOL_SEND_FAILED',
   CLOSED: 'WEBRTC_POOL_CLOSED',
   PLAN_UNAVAILABLE: 'WEBRTC_POOL_PLAN_UNAVAILABLE',
+  INVITE_DECLINED: 'WEBRTC_POOL_INVITE_DECLINED',
+  INVITE_EXPIRED: 'WEBRTC_POOL_INVITE_EXPIRED',
+  INVITE_UNAVAILABLE: 'WEBRTC_POOL_INVITE_UNAVAILABLE',
 });
 
 /** Default cooldown before a send may probe a previously retired plan again. */
@@ -254,6 +259,13 @@ export class WebRtcTransportPool {
     this.signalUrl = signalUrl;
     this.signalToken = typeof options.signalToken === 'string' ? options.signalToken : '';
     this.resolvePeerKey = options.resolvePeerKey;
+    this.inviteClient = options.inviteClient ?? null;
+    this.inviteListenerStarted = false;
+    this.inviteAckTimeoutMs =
+      Number.isFinite(Number(options.inviteAckTimeoutMs)) && Number(options.inviteAckTimeoutMs) > 0
+        ? Number(options.inviteAckTimeoutMs)
+        : 5_000;
+    this.signalSocketFactory = options.signalSocketFactory ?? null;
     this.transportFactory =
       typeof options.transportFactory === 'function' ? options.transportFactory : createWebRtcTransport;
     this.maxPeers =
@@ -281,6 +293,7 @@ export class WebRtcTransportPool {
         ? { deviceKeyDir: options.deviceKeyDir }
         : {}),
       ...(options.allowCreateDeviceKey === true ? { allowCreateDeviceKey: true } : {}),
+      ...(this.signalSocketFactory === null ? {} : { signalSocketFactory: this.signalSocketFactory }),
       ...(Array.isArray(options.iceServers) ? { iceServers: options.iceServers } : {}),
       ...(Number.isFinite(Number(options.maxRttMs)) ? { maxRttMs: Number(options.maxRttMs) } : {}),
       ...(options.preferP2p === false ? { preferP2p: false } : {}),
@@ -313,7 +326,16 @@ export class WebRtcTransportPool {
     this.handlers = new Set();
     this.closed = false;
     this.createdAt = new Date().toISOString();
-    this.stats = { sends: 0, send_failures: 0, send_attempts: 0, send_switches: 0, start_failures: 0, bytes_sent: 0 };
+    this.stats = {
+      sends: 0,
+      send_failures: 0,
+      send_attempts: 0,
+      send_switches: 0,
+      start_failures: 0,
+      bytes_sent: 0,
+      // D14: frames refused because the chosen path was TURN and the payload was not metadata.
+      turn_policy_refusals: 0,
+    };
     // Send routing: one policy per peer, plans shared. `turnAvailable` starts from static config and
     // is raised the first time a peer resolves a TURN server, so a fleet with dynamic short-lived
     // credentials does not have to declare TURN twice.
@@ -342,6 +364,24 @@ export class WebRtcTransportPool {
   /** The role this machine would take for a peer, without creating anything. */
   roleFor(peerMachineId) {
     return pairRole(this.machineId, peerMachineId);
+  }
+
+  /**
+   * Start the passive-side invite poll once. A verified accepted invite dials the sender through
+   * `ensure()`, which is how the side with no outgoing task learns to join the deterministic room.
+   * Idempotent; a pool without an invite client stays a pure active-side pool.
+   */
+  #ensureInviteListener() {
+    if (this.inviteClient === null || this.inviteListenerStarted) return;
+    this.inviteListenerStarted = true;
+    this.inviteClient.start((invite) => {
+      const from = invite?.from;
+      if (typeof from === 'string' && from !== '' && from !== this.machineId) {
+        void this.ensure(from).catch(() => {
+          /* the pair failure is recorded on the peer record; a listener blip never throws */
+        });
+      }
+    });
   }
 
   /** The per-peer send policy, created on first use and kept for the pool's lifetime. */
@@ -417,6 +457,7 @@ export class WebRtcTransportPool {
   async ensure(peerMachineId) {
     if (this.closed)
       return { ok: false, code: WEBRTC_POOL_CODE.CLOSED, detail: 'pool is stopped', peer: peerMachineId };
+    this.#ensureInviteListener();
     const role = pairRole(this.machineId, peerMachineId);
     if (role === null) {
       return {
@@ -471,6 +512,9 @@ export class WebRtcTransportPool {
       starts: 0,
       sends: 0,
       bytes_sent: 0,
+      invite_id: null,
+      invite_state: null,
+      invite_reason: null,
     };
     this.peers.set(peerMachineId, record);
     record.inflight = this.#startPairWithRetry(record);
@@ -573,6 +617,30 @@ export class WebRtcTransportPool {
         if (next.action !== 'switch') break;
         await this.closePeer(peerMachineId, 'switch', { keep: true });
         continue;
+      }
+
+      // D14: once ICE has settled, the chosen path decides what may travel. TURN carries control
+      // metadata only, so a bulk frame is refused here — before sealing, before the wire, before
+      // any byte is billed to the relay.
+      const livePathKind = ready.transport?.diagnostics?.()?.path?.path_class ?? null;
+      if (livePathKind === 'turn') {
+        const verdict = assertTurnMetadata(payload);
+        if (verdict.ok !== true) {
+          this.stats.turn_policy_refusals += 1;
+          return {
+            ok: false,
+            peer: peerMachineId,
+            code: verdict.code,
+            detail: verdict.detail ?? null,
+            bytes,
+            via: plan.id,
+            path_kind: livePathKind,
+            plan: plan.id,
+            switched: switchedPlan,
+            attempts: sendAttempts,
+            tried,
+          };
+        }
       }
 
       sendAttempts += 1;
@@ -694,6 +762,11 @@ export class WebRtcTransportPool {
   async stop() {
     if (this.closed) return { ok: true, peers: 0 };
     this.closed = true;
+    try {
+      this.inviteClient?.stop?.();
+    } catch {
+      /* listener teardown must not block pair teardown */
+    }
     const peers = [...this.peers.keys()];
     await Promise.all(peers.map((peer) => this.closePeer(peer, 'pool-stop')));
     return { ok: true, peers: peers.length };
@@ -720,6 +793,9 @@ export class WebRtcTransportPool {
       secure: diagnostics?.secure?.state ?? null,
       provider_ready: diagnostics?.provider?.ready ?? null,
       signal_peer: diagnostics?.signal_peer ?? null,
+      invite_state: record.invite_state,
+      invite_reason: record.invite_reason,
+      invite_id: record.invite_id,
       connect_ms: diagnostics?.signal?.timings?.connect_ms ?? null,
       join_ms: diagnostics?.signal?.timings?.join_ms ?? null,
       handshake_ms:
@@ -765,6 +841,8 @@ export class WebRtcTransportPool {
         switches: policies.reduce((total, policy) => total + (policy.snapshot().switches ?? 0), 0),
       },
       signal_url: this.signalUrl === '' ? '' : redactSignalingUrl(this.signalUrl),
+      // D14: what the relay is allowed to carry, so a status reader never has to guess.
+      turn_policy: describeTurnPolicy(),
       signal_token: this.signalToken === '' ? null : '<redacted>',
       closed: this.closed,
       created_at: this.createdAt,
@@ -854,6 +932,28 @@ export class WebRtcTransportPool {
     }
 
     const peerKeys = new Map([[record.peer, key]]);
+    let offerResult = null;
+    if (this.inviteClient !== null) {
+      offerResult = await this.inviteClient.offer(record.peer);
+      if (offerResult?.ok !== true) {
+        record.ok = false;
+        record.invite_state = 'offered';
+        record.invite_reason = offerResult?.detail ?? 'invite offer failed';
+        record.last_error = {
+          code: WEBRTC_POOL_CODE.INVITE_UNAVAILABLE,
+          detail: record.invite_reason,
+        };
+        this.stats.start_failures += 1;
+        return {
+          ok: false,
+          code: WEBRTC_POOL_CODE.INVITE_UNAVAILABLE,
+          detail: record.invite_reason,
+          peer: record.peer,
+        };
+      }
+      record.invite_id = offerResult.invite?.id ?? null;
+      record.invite_state = 'pending';
+    }
     let perPeerIce = null;
     if (this.iceServersForPeer !== null) {
       try {
@@ -961,9 +1061,59 @@ export class WebRtcTransportPool {
       }
     });
 
+    const startPromise = transport.start();
+    const invitePromise =
+      this.inviteClient !== null && offerResult !== null
+        ? this.inviteClient.waitAccepted(offerResult.invite.id, { timeoutMs: this.inviteAckTimeoutMs })
+        : null;
+
+    if (invitePromise !== null) {
+      let inviteOutcome;
+      try {
+        inviteOutcome = await invitePromise;
+      } catch (error) {
+        inviteOutcome = { ok: false, code: RENDEZVOUS_CODE.RELAY_UNAVAILABLE, detail: error instanceof Error ? error.message : String(error) };
+      }
+      if (inviteOutcome?.ok !== true) {
+        const declined = inviteOutcome?.code === RENDEZVOUS_CODE.DECLINED;
+        const expired = inviteOutcome?.code === RENDEZVOUS_CODE.EXPIRED;
+        if (declined || expired) {
+          // Fast named refusal: do not wait out the 20 s peer timeout. Drain the concurrent start
+          // so a provider process is not left running, then record the invite reason.
+          record.invite_state = declined ? 'declined' : 'expired';
+          record.invite_reason = inviteOutcome.reason ?? inviteOutcome.detail ?? null;
+          record.ok = false;
+          record.last_error = {
+            code: declined ? WEBRTC_POOL_CODE.INVITE_DECLINED : WEBRTC_POOL_CODE.INVITE_EXPIRED,
+            detail: record.invite_reason,
+          };
+          this.stats.start_failures += 1;
+          await startPromise.catch(() => {});
+          try {
+            await transport.stop?.();
+          } catch {
+            /* the failure is already recorded */
+          }
+          record.transport = null;
+          return {
+            ok: false,
+            code: record.last_error.code,
+            detail: record.invite_reason,
+            peer: record.peer,
+          };
+        }
+        // WAIT_TIMEOUT / RELAY_UNAVAILABLE are not a peer refusal: keep the transport outcome as
+        // the slow backstop instead of failing the pair on the probe alone.
+        record.invite_state = 'pending';
+        record.invite_reason = inviteOutcome?.detail ?? null;
+      } else {
+        record.invite_state = 'accepted';
+      }
+    }
+
     let started;
     try {
-      started = await transport.start();
+      started = await startPromise;
     } catch (error) {
       started = {
         ok: false,

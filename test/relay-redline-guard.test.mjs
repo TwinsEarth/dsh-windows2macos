@@ -7,6 +7,19 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import { guardBlobRoute, guardResultEnvelope, guardTaskBody } from '../src/relay/redline-guard.mjs';
+import { createArtifactRef } from '../src/util/artifact-ref.mjs';
+
+function sampleRef() {
+  return createArtifactRef({
+    taskId: 't1',
+    machineId: 'm1',
+    kind: 'stdout',
+    relPath: 'objects/' + 'a'.repeat(32) + '.json',
+    cipherSha256: 'c'.repeat(64),
+    cipherBytes: 128,
+    plainBytes: 64,
+  }).ref;
+}
 
 describe('DP-06..DP-14 relay 守卫', () => {
   it('DP-06 task 含 file 字段 → 422 DATA_PLANE_FORBIDDEN', () => {
@@ -49,5 +62,38 @@ describe('DP-06..DP-14 relay 守卫', () => {
   it('补充：NULL body / 非对象 → 400', () => {
     assert.equal(guardTaskBody(null).status, 400);
     assert.equal(guardResultEnvelope(null).status, 400);
+  });
+
+  it('DP-15 带填充计数的 ArtifactRef 结果信封通过真实守卫', () => {
+    const result = guardResultEnvelope({
+      task_id: 't1',
+      machine_id: 'm1',
+      stdout_sha256: 'c'.repeat(64),
+      stdout_bytes: 12,
+      stdout_ref: sampleRef(),
+    });
+    assert.deepEqual(result, { ok: true });
+  });
+
+  it('DP-16 同一信封夹带 stdout_head 仍被 422 拒绝', () => {
+    const result = guardResultEnvelope({
+      task_id: 't1',
+      machine_id: 'm1',
+      stdout_ref: sampleRef(),
+      stdout_head: 'SECRET-STDOUT',
+    });
+    assert.equal(result.status, 422);
+    assert.equal(result.body.code, 'DATA_PLANE_FORBIDDEN');
+    assert.ok(result.body.detail.fields.includes('stdout_head'));
+  });
+
+  it('DP-17 计数键 cipher_bytes/plain_bytes 放行；裸内容键 bytes 仍被拒', () => {
+    // 新计数键是数字元数据，守卫不得把它们当成内容禁掉。
+    const clean = guardResultEnvelope({ task_id: 't1', cipher_bytes: 10, plain_bytes: 20 });
+    assert.deepEqual(clean, { ok: true });
+    // 裸 `bytes` 仍是数据面内容键：嵌套在任何对象里都必须被拒。
+    const withContent = guardResultEnvelope({ task_id: 't1', plain: { bytes: 5 } });
+    assert.equal(withContent.status, 422);
+    assert.equal(withContent.body.code, 'DATA_PLANE_FORBIDDEN');
   });
 });

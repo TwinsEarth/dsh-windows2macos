@@ -104,6 +104,28 @@ function explainExecutionFailure(m, status) {
 }
 
 /**
+ * Signature projection shared by the three external faces (dispatch answer, team status, report).
+ *
+ * The relay stores the raw validation verdict. `unbound` means the envelope carried a signature but
+ * the machine has no key registered at pairing, so the relay could not bind it. Such a result
+ * arrived, but its signature cannot be verified: it must NOT be booked into `ok`/`verified`. On
+ * every external face it projects as `unverifiable`, the raw verdict stays visible in
+ * `signature_raw`, and `verified: false` records the downgrade instead of silently relabelling it.
+ *
+ * `signed` / `bad_signature` / `unsigned` keep their existing meaning; only `signed` is verified.
+ *
+ * @param {string|null|undefined} rawStatus raw `validation.signature_status`
+ * @returns {{signature_status: string, signature_raw: string|null, verified: boolean}|null}
+ */
+export function projectSignatureStatus(rawStatus) {
+  if (rawStatus === null || rawStatus === undefined) return null;
+  if (rawStatus === 'unbound') {
+    return { signature_status: 'unverifiable', signature_raw: 'unbound', verified: false };
+  }
+  return { signature_status: rawStatus, signature_raw: null, verified: rawStatus === 'signed' };
+}
+
+/**
  * §6.3 six-state aggregation.
  *
  * @param {object} task            Rabbit task record (state.mjs `createTask` result)
@@ -132,6 +154,7 @@ export function aggregate(task, resultRecords = [], opts = {}) {
   const machines = [];
   for (const lease of task.leases.values()) {
     const rec = byMachine.get(lease.machine_id) ?? null;
+    const signature = projectSignatureStatus(rec?.validation?.signature_status ?? null);
     machines.push({
       machine_id: lease.machine_id,
       machine_name: lease.machine_name ?? null,
@@ -156,7 +179,9 @@ export function aggregate(task, resultRecords = [], opts = {}) {
       result: rec,
       envelope: rec?.envelope ?? null,
       // v1.2.6: the relay's own signature verdict (bound to the key registered at pairing), not a client claim.
-      signature_status: rec?.validation?.signature_status ?? null,
+      ...(signature ?? { signature_status: null, signature_raw: null, verified: null }),
+      // v3.9.3: whether a registered public key exists for this machine, independent of its token.
+      public_key_present: rec?.validation?.public_key_present === true,
       outcome: null,
       reasons: [],
     });
@@ -164,6 +189,7 @@ export function aggregate(task, resultRecords = [], opts = {}) {
   // results from machines with no lease (e.g. takeover / manual upload)
   for (const [machineId, rec] of byMachine) {
     if (machines.some((m) => m.machine_id === machineId)) continue;
+    const signature = projectSignatureStatus(rec?.validation?.signature_status ?? null);
     machines.push({
       machine_id: machineId,
       machine_name: rec.envelope.machine_name ?? null,
@@ -177,7 +203,8 @@ export function aggregate(task, resultRecords = [], opts = {}) {
       gate_refused: false,
       result: rec,
       envelope: rec.envelope,
-      signature_status: rec?.validation?.signature_status ?? null,
+      ...(signature ?? { signature_status: null, signature_raw: null, verified: null }),
+      public_key_present: rec?.validation?.public_key_present === true,
       outcome: null,
       reasons: [],
     });
@@ -213,13 +240,24 @@ export function aggregate(task, resultRecords = [], opts = {}) {
   const participants = machines.filter((m) => m.outcome !== 'refused' && m.outcome !== 'observing');
 
   /* -------- Step 1: anchors — any violation refuses aggregation entirely -------- */
-  const step1 = { step: 1, name: 'anchors', violations: [], passed: [], pending: [] };
+  const step1 = { step: 1, name: 'anchors', violations: [], passed: [], pending: [], signature_unverifiable: [] };
   for (const m of participants) {
     const env = m.envelope;
     if (!env) {
       const expired = m.lease_expired;
       m.outcome = expired ? 'expired' : 'pending';
       step1.pending.push(m.machine_id);
+      continue;
+    }
+    if (m.signature_status === 'unverifiable') {
+      // The result arrived, but the relay holds no registered key for this machine, so its signature
+      // cannot be bound. This is not an execution success: the machine must not reach Step 2's `ok`
+      // bucket, and the result keeps its own signature count instead of being hidden under a plain
+      // anchor violation. "Received but not verifiable" lives in this reason, never in `ok`.
+      m.reasons.push('signature key not registered on the relay: result received but not verifiable');
+      m.outcome = 'unverifiable';
+      step1.signature_unverifiable.push({ machine_id: m.machine_id, reasons: [...m.reasons] });
+      step1.violations.push({ machine_id: m.machine_id, reasons: [...m.reasons] });
       continue;
     }
     const validation = m.result?.validation ?? { missing: [], problems: [] };
@@ -540,6 +578,12 @@ export function aggregate(task, resultRecords = [], opts = {}) {
       anchor_drift: m.anchor_drift ?? null,
       // v1.2.6: the relay's verdict, bound to the key registered at pairing.
       signature_status: m.signature_status ?? null,
+      // v3.9.3: raw relay verdict preserved when `unbound` was projected to `unverifiable`; null otherwise.
+      signature_raw: m.signature_raw ?? null,
+      // v3.9.3: only `signed` counts as verified; `unverifiable`/`bad_signature`/`unsigned` are all false.
+      verified: m.verified === true,
+      // v3.9.3: registered public key present, independent of device_token.
+      public_key_present: m.public_key_present === true,
       /**
        * v1.2.7: the dataflow facts a reader needs to build a reduce plan.
        *
@@ -574,6 +618,12 @@ export function aggregate(task, resultRecords = [], opts = {}) {
     counts: {
       refused: step0.refused.length,
       unverifiable: step1.violations.length,
+      // v3.9.3: signatures that passed the relay's key-bound verification. `unverifiable` (the old
+      // `unbound`), `bad_signature` and `unsigned` are excluded from this count by construction.
+      verified: machines.filter((m) => m.signature_status === 'signed').length,
+      // v3.9.3: results that arrived but could not be bound to a registered key. Booked separately
+      // from anchor violations so the two kinds of "not ok" stay readable.
+      signature_unverifiable: step1.signature_unverifiable.length,
       ok: step2.ok?.length ?? 0,
       failed: step2.failed?.length ?? 0,
       expired: step2.expired?.length ?? 0,

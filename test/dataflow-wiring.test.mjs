@@ -32,15 +32,17 @@ describe('a stage decides inline versus blob', () => {
     assert.ok(agent.includes("refusal_reason: 'BLOB_UPLOAD_FAILED'"));
   });
 
-  it('carries blob_sha256 in the stage record', () => {
-    assert.ok(agent.includes('blob_sha256: blobSha256'));
-    assert.ok(agent.includes("output_mode: 'blob'"));
+  it('keeps per-stage hashes in the stage record, never the inline output', () => {
+    assert.ok(agent.includes('stdout_sha256: ran.stdout_sha256'));
+    assert.ok(agent.includes('stderr_sha256: ran.stderr_sha256'));
   });
 
-  it('names the blob in the envelope and does not also inline the heads', () => {
-    assert.ok(agent.includes("blob_sha256: blobSha256, output_mode: 'blob'"));
-    assert.ok(agent.includes('stdout_head: blobSha256 === null'));
-    assert.ok(agent.includes('stdout_tail: blobSha256 === null'));
+  it('names the data-plane reference in the envelope and never inlines heads or a blob pointer', () => {
+    const deliver = readFileSync(new URL('../src/agent/lifecycle/deliver.mjs', import.meta.url), 'utf8');
+    assert.ok(deliver.includes('stdout_ref: stdoutRef'), 'the envelope carries the ArtifactRef pointer');
+    for (const removed of ['blob_sha256:', 'output_mode:', 'stdout_head:', 'stdout_tail:', 'stderr_head:', 'stderr_tail:']) {
+      assert.ok(!deliver.includes(removed), `deliver.mjs must not write the relay-forbidden field ${removed}`);
+    }
   });
 });
 

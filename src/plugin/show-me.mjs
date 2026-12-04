@@ -453,9 +453,8 @@ function looksLikeInfographic(value) {
 
 /** @param {object} value */
 function fleetRows(value) {
-  const roster = isArray(value.roster?.members) ? value.roster.members : null;
-  if (roster !== null) {
-    return roster.map((member, index) => {
+  const memberRows = (members) =>
+    members.map((member, index) => {
       const row = isPlainObject(member) ? member : {};
       return {
         label: machineLabel(member, index),
@@ -468,6 +467,15 @@ function fleetRows(value) {
         refusal: '',
       };
     });
+  const roster = isArray(value.roster?.members) ? value.roster.members : null;
+  if (roster !== null) {
+    return memberRows(roster);
+  }
+  // A caller may pass the fleet snapshot's `members[]` directly. `looksLikeFleet` already accepted
+  // that shape, so rendering it as an empty table was the renderer disagreeing with its own
+  // selector. Keep the same precedence: roster, then top-level members, then proposals.
+  if (isArray(value.members)) {
+    return memberRows(value.members);
   }
   if (isArray(value.proposals) || isArray(value.round?.proposals)) {
     return (isArray(value.proposals) ? value.proposals : value.round.proposals).map((proposal, index) => {
@@ -1190,6 +1198,19 @@ function makeSelection(type, reason, value, patch = {}) {
           : type.startsWith('html_')
             ? 'html'
             : 'markdown',
+    // The two names below are aliases, not a replacement: `render` is the historical mode string
+    // (and several callers read it), while `body` is the thing to print. A renderer that treated
+    // `render` as the document wrote an empty file; exposing the body explicitly makes that mistake
+    // harder to repeat without breaking the published shape.
+    render_mode:
+      type === 'text_summary'
+        ? 'text'
+        : type.startsWith('mermaid_')
+          ? 'mermaid'
+          : type.startsWith('html_')
+            ? 'html'
+            : 'markdown',
+    body: rendered.markdown,
     shouldRender: type !== 'text_summary',
     htmlEligible: type !== 'text_summary',
     secondary,

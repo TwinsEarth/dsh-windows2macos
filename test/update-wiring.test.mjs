@@ -517,7 +517,15 @@ describe('shared config reaches the wire (v0.3.3)', () => {
     globalThis.fetch = async (url, init = {}) => {
       const path = String(url).replace(/^https?:\/\/[^/]+/, '');
       calls.push({ path, body: init.body === undefined ? null : JSON.parse(String(init.body)) });
-      const text = JSON.stringify(body);
+      let text;
+      if (path === '/v1/devices') {
+        text = JSON.stringify({
+          protocol_version: 1,
+          devices: [{ machine_id: 'w2m-target', machine_name: 'target', state: 'online', online: true }],
+        });
+      } else {
+        text = JSON.stringify(body);
+      }
       return {
         ok: true,
         status: 200,
@@ -543,7 +551,7 @@ describe('shared config reaches the wire (v0.3.3)', () => {
     const { tools } = await register({ rabbitUrl: 'http://relay.test', projectDir, operatorToken: 'op', allowedCommands: [] }, { withEffect: false });
     const stub = withRelay();
     try {
-      await tools.get('w2m_run').execute({ command_argv: ['node', '--test'] }, {});
+      await tools.get('w2m_run').execute({ command_argv: ['node', '--test'], target_machines: ['w2m-target'] }, {});
       const sent = stub.calls.find((c) => c.path === '/v1/task');
       assert.ok(sent, 'the run must reach POST /v1/task');
       // The assertion that matters: the body, not the config object. A loader that parses but is never
@@ -559,7 +567,7 @@ describe('shared config reaches the wire (v0.3.3)', () => {
     const { tools } = await register({ rabbitUrl: 'http://relay.test', projectDir, operatorToken: 'op', allowedCommands: [] }, { withEffect: false });
     const stub = withRelay();
     try {
-      await tools.get('w2m_run').execute({ command_argv: ['node', '--test'], timeout_ms: 999 }, {});
+      await tools.get('w2m_run').execute({ command_argv: ['node', '--test'], timeout_ms: 999, target_machines: ['w2m-target'] }, {});
       assert.equal(stub.calls.find((c) => c.path === '/v1/task').body.timeout_ms, 999);
     } finally {
       stub.restore();

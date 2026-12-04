@@ -114,7 +114,9 @@ export function createMergeQueue({ policy = 'strict', slotTtlMs = 10 * 60 * 1000
             const diff = await git(['diff'], worktree);
             const text = diff.stdout;
             if (typeof text === 'string' && text.trim() !== '') {
-              conflictArtifact = { sha256: patchSha(text), bytes: Buffer.byteLength(text, 'utf8'), text: text.slice(0, 64 * 1024) };
+              // Red line: the relay keeps the digest and size only; the conflict diff fragment itself
+              // is data-plane content and is neither relayed nor persisted.
+              conflictArtifact = { sha256: patchSha(text), bytes: Buffer.byteLength(text, 'utf8') };
             }
           } catch { /* the diff is evidence, not a precondition for reporting the conflict */ }
           return { ok: false, code: 'MERGE_CONFLICT', files: changedFiles(target.patch), detail: String(error?.message ?? error).split('\n').slice(0, 6), conflictArtifact, baseCommit: target.baseCommit, headCommit };

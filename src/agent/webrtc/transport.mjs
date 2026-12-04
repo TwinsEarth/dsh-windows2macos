@@ -207,6 +207,7 @@ export function createWebRtcTransport({
   sctp = undefined,
   capabilities = null,
   WebSocketImpl = globalThis.WebSocket,
+  signalSocketFactory = null,
 } = {}) {
   if (role !== 'host' && role !== 'client') {
     return {
@@ -586,6 +587,7 @@ export function createWebRtcTransport({
             peerId,
             WebSocketImpl,
             capabilities: capabilitiesConfig,
+            socketFactory: signalSocketFactory,
           });
     attachSignal();
     const connected = await signal.connect();

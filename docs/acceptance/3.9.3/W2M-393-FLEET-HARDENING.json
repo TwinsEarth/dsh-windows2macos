@@ -1,0 +1,247 @@
+{
+  "requirement": "3.9.3 fleet hardening gate, final verification round on the integrated working tree (branch release/v3.9.2, version face 3.9.3): the declared 367-file suite runs via the spawn helper, 19 targeted suites (4 new3, 6 prior-new, 4 fixed, 5 relit after the fixture/lint fixes) run standalone, entry points import, lint and mojibake are checked. Numbers measured on TOFUTURE; code and tests were not modified by the gate runner, no skip or assertion was relaxed. This record reports the measured result honestly: declared 0 fail and lint 0 errors.",
+  "commands": [
+    [
+      "node",
+      "tmp/2026-12-03/run-declared-suite.mjs"
+    ],
+    [
+      "node",
+      "tmp/2026-12-04/G-gates/run-targeted-v3.mjs"
+    ],
+    [
+      "node",
+      "scripts/check-entrypoints.mjs"
+    ],
+    [
+      "node",
+      "node_modules/eslint/bin/eslint.js",
+      "."
+    ],
+    [
+      "node",
+      "scripts/scan-mojibake.mjs"
+    ]
+  ],
+  "version": "3.9.3",
+  "case": "W2M-393-FLEET-HARDENING",
+  "task_id": "W2M-393-FLEET-HARDENING-2026-12-04",
+  "executor": "agent",
+  "kind": "positive",
+  "executed_at": "2026-12-04T19:36:27+08:00",
+  "reproduce": "node tmp/2026-12-03/run-declared-suite.mjs && node tmp/2026-12-04/G-gates/run-targeted-v3.mjs && node scripts/check-entrypoints.mjs && node node_modules/eslint/bin/eslint.js . && node scripts/scan-mojibake.mjs",
+  "machines": [
+    "TOFUTURE"
+  ],
+  "result": {
+    "outcome": "pass",
+    "assertions": {
+      "package_version": "3.9.3",
+      "exports": 20,
+      "bins": 17,
+      "scripts": 169,
+      "test_files": 395,
+      "declared_suite_files": 367,
+      "declared_suite_argv": 370,
+      "declared_suite_tests": 4622,
+      "declared_suite_pass": 4608,
+      "declared_suite_fail": 0,
+      "declared_suite_skip": 14,
+      "declared_suite_exit": 0,
+      "new3_suites": {
+        "test/ipv6-capability.test.mjs": {
+          "tests": 10,
+          "pass": 10,
+          "fail": 0,
+          "skip": 0
+        },
+        "test/ipv6-authority.test.mjs": {
+          "tests": 14,
+          "pass": 14,
+          "fail": 0,
+          "skip": 0
+        },
+        "test/result-envelope-control-plane.test.mjs": {
+          "tests": 7,
+          "pass": 7,
+          "fail": 0,
+          "skip": 0
+        },
+        "test/lifecycle-result-envelope.test.mjs": {
+          "tests": 13,
+          "pass": 13,
+          "fail": 0,
+          "skip": 0
+        }
+      },
+      "prior_new_suites": {
+        "test/p2p-pair-rendezvous.test.mjs": {
+          "tests": 6,
+          "pass": 6,
+          "fail": 0,
+          "skip": 0
+        },
+        "test/p2p-signal-proxy.test.mjs": {
+          "tests": 7,
+          "pass": 7,
+          "fail": 0,
+          "skip": 0
+        },
+        "test/fleet-joint-p2p-only.test.mjs": {
+          "tests": 6,
+          "pass": 6,
+          "fail": 0,
+          "skip": 0
+        },
+        "test/fleet-lease-target-set.test.mjs": {
+          "tests": 10,
+          "pass": 10,
+          "fail": 0,
+          "skip": 0
+        },
+        "test/signature-unverifiable.test.mjs": {
+          "tests": 5,
+          "pass": 5,
+          "fail": 0,
+          "skip": 0
+        },
+        "test/p2p-provider-selfcheck.test.mjs": {
+          "tests": 13,
+          "pass": 13,
+          "fail": 0,
+          "skip": 0
+        }
+      },
+      "fixed_suites": {
+        "test/p2p-provider-node.test.mjs": {
+          "tests": 6,
+          "pass": 6,
+          "fail": 0,
+          "skip": 0
+        },
+        "test/p2p-webrtc-deliver.test.mjs": {
+          "tests": 10,
+          "pass": 10,
+          "fail": 0,
+          "skip": 0
+        },
+        "test/show-me-fleet.test.mjs": {
+          "tests": 20,
+          "pass": 20,
+          "fail": 0,
+          "skip": 0
+        },
+        "test/fleet-target.test.mjs": {
+          "tests": 60,
+          "pass": 60,
+          "fail": 0,
+          "skip": 0
+        }
+      },
+      "relit_suites": {
+        "test/p2p-transport-fields.test.mjs": {
+          "tests": 28,
+          "pass": 28,
+          "fail": 0,
+          "skip": 0
+        },
+        "test/stress.test.mjs": {
+          "tests": 9,
+          "pass": 9,
+          "fail": 0,
+          "skip": 0
+        },
+        "test/collab-merge-agent.test.mjs": {
+          "tests": 17,
+          "pass": 17,
+          "fail": 0,
+          "skip": 0
+        },
+        "test/collab-pair-probe.test.mjs": {
+          "tests": 20,
+          "pass": 20,
+          "fail": 0,
+          "skip": 0
+        },
+        "test/collab-server-contract.test.mjs": {
+          "tests": 7,
+          "pass": 7,
+          "fail": 0,
+          "skip": 0
+        }
+      },
+      "entrypoints_pass": 8,
+      "entrypoints_total": 8,
+      "entrypoints_exit": 0,
+      "lint_errors": 0,
+      "lint_warnings": 328,
+      "lint_exit": 0,
+      "mojibake_clean": true,
+      "mojibake_exit": 0,
+      "mojibake_positive_control": "out-of-tree inline control: the same PATTERNS detect a deliberate U+FFFD / e2 80 xx corrupt sample (control_detects_corrupt=true) and leave clean ASCII + CJK untouched (clean_passes=true); control exit 0. See tmp/2026-12-04/G-gates/mojibake-control.log",
+      "full_preflight": "NOT run on this host: scripts/preflight.mjs sets SUITE_TIMEOUT_MS=30min and does not finish locally; the complete preflight (packed tarball, claims, changelog, evidence workflow gates) is deferred to the Linux release workflow. Only the lint and mojibake sub-checks were triggered locally.",
+      "residual_failures": [],
+      "lint_errors_detail": [],
+      "gate_note": "Declared suite 0 fail, lint 0 errors, entrypoints 8/8, mojibake clean, and all 19 targeted suites green. The two prior-round fixtures that echoed command_argv in the result envelope were fixed (result envelope now carries command_hash; task/offer argv kept); the 11 lint errors were cleared with minimal unused-variable / executor-brace fixes. No business assertion was rewritten, removed, skipped, or relaxed by this gate; code and tests were not modified by the gate runner.",
+      "redline_audit": {
+        "q1_relay_persisted_user_data": {
+          "stdout_head": "read-side aggregate still projects envelope.stdout_head: src/relay/report.mjs:596; the result envelope no longer carries stdout_head (deliver strips it), and p0-projection.mjs:191,200 deletes stdout_head from machine/out views. Whether that aggregate is re-persisted to disk was NOT verified this round.",
+          "stdout_stderr_tail": "src/relay/merge-worker.mjs:89-90 assembles evidence.worker.tests.stdout_tail/stderr_tail; :255-256 produces stdout_tail/stderr_tail from runTests. Whether the returned evidence object is persisted through the injected complete() handler was NOT verified this round.",
+          "untracked_diff_numstat": "no relay assignment/write located; they appear only in the guard forbidden list src/relay/redline-guard.mjs:43, the sweep list src/relay/p0-projection.mjs:123, and the whitelist src/relay/state/shared.mjs:108.",
+          "command_argv_instruction": "argv is an instruction, allowed on the control plane; task/lease/state copies: src/relay/state/tasks.mjs:219,226,466, src/relay/state/leases.mjs:90, src/relay/state/shared.mjs:297, src/relay/state.mjs:722; allowed keys listed src/util/redline-core.mjs:26,30. Result-envelope argv is rejected by the guard and stripped by projection.",
+          "fleet_memory_digest_only": "src/relay/fleet-memory.mjs:13-16,44,67,93-94 stores digest + source_bytes; plaintext keys text/content/body are refused before entering the in-memory map."
+        },
+        "q2_guard_default_enforce": {
+          "verdict": "default is enforce; window is explicit opt-in and logged",
+          "anchors": [
+            "src/relay/server.mjs:1930 W2M_DATA_PLANE_GUARD ?? 'enforce'",
+            "src/relay/server.mjs:1931 guardResultEnvelope(body)",
+            "src/relay/server.mjs:1936 waiver written to the log when mode === 'window'",
+            "src/relay/redline-guard.mjs:80-91 guardResultEnvelope unconditional",
+            "src/relay/redline-guard.mjs:82 explicit forbidden-field filter",
+            "src/relay/redline-guard.mjs:86 refuse 422 DATA_PLANE_FORBIDDEN"
+          ]
+        },
+        "q3_deliver_envelope_stripped": {
+          "verdict": "result envelope carries hash/bytes/ref metadata, not inline output text",
+          "anchors": [
+            "src/agent/lifecycle/deliver.mjs:1190 envelope assembly",
+            "src/agent/lifecycle/deliver.mjs:1222 command_hash (no argv in envelope)",
+            "src/agent/lifecycle/deliver.mjs:1230 pipeline_hash_material only for a chain",
+            "src/agent/lifecycle/deliver.mjs:1238-1242 stdout_sha256/stdout_bytes/stdout_ref",
+            "src/agent/lifecycle/deliver.mjs:1243-1244 stderr_sha256/stderr_bytes",
+            "src/agent/lifecycle/deliver.mjs:1184 command_argv only nested in pipeline_hash_material stage descriptors",
+            "src/agent/lifecycle/deliver.mjs:1381-1382 untracked/diff_numstat remain only as empty-array fallback in the safePostState catch, not in the envelope top level"
+          ],
+          "absent_top_level": [
+            "stdout_head",
+            "stdout_tail",
+            "stderr_head",
+            "stderr_tail",
+            "output_mode",
+            "blob_sha256",
+            "blob_url"
+          ],
+          "absent_verified_by_grep": "grep over deliver.mjs for stdout_head|stdout_tail|stderr_head|stderr_tail|output_mode|blob_sha256|blob_url returned 0 matches"
+        },
+        "q4_assertPlane_callsites": {
+          "definition": "src/util/redline-core.mjs:171",
+          "production_callsites": [
+            "src/relay/redline-guard.mjs:61",
+            "src/plugin/tools/dispatch.mjs:1165"
+          ],
+          "reexport_not_call": "src/plugin/joint-dev/redline.mjs:14"
+        },
+        "ingress_guard_wiring": [
+          "POST /v1/task server.mjs:1220 -> guardTaskBody:1225 + assertControlEnvelope:1229",
+          "POST /v1/result server.mjs:1924 -> guardResultEnvelope:1931",
+          "PUT /v1/fleet/read/:session server.mjs:1871 -> assertControlEnvelope:1876",
+          "POST /v1/remote/request server.mjs:2199 -> assertControlEnvelope:2204",
+          "POST /v1/remote/ack server.mjs:2233 -> assertControlEnvelope:2244",
+          "POST /v1/fleet/messages server.mjs:2315 -> assertControlEnvelope:2336"
+        ]
+      },
+      "known_residual": "relay createTask can still fan out to the whole device table when an operator token is supplied and no target_machines are named; the plugin side now hard-refuses before POST. This is a protocol-contract change for the relay and is out of scope for this round; recorded, not fixed here."
+    }
+  }
+}

@@ -22,19 +22,26 @@ function tempDir() {
   return mkdtempSync(join(tmpdir(), 'w2m-chat-'));
 }
 
-/** A store plus control over its clock and its state directory. */
+/**
+ * A store plus control over its clock and its state directory.
+ *
+ * The durable round-trip engine under test here is the written-waiver `exempt` mode: every on-disk
+ * contract in this file (log, state, applied watermark, retention, compaction) belongs to that
+ * explicit waiver path. The relay default is `off` (no disk at all); its contract is pinned in the
+ * `default off mode` describe block below, not by reviving durable storage as the default.
+ */
 function harness(overrides = {}) {
   const dir = tempDir();
   let clock = T0;
   const now = () => clock;
-  const store = createChatStore({ dir, now, ...overrides });
+  const store = createChatStore({ dir, now, chatStoreMode: 'exempt', ...overrides });
   return {
     dir,
     store,
     now,
     advance(ms) { clock += ms; },
     setClock(ms) { clock = ms; },
-    reopen(extra = {}) { return createChatStore({ dir, now, ...overrides, ...extra }); },
+    reopen(extra = {}) { return createChatStore({ dir, now, chatStoreMode: 'exempt', ...overrides, ...extra }); },
     chatDir() { return join(dir, 'chat'); },
     logFile() { return join(dir, 'chat', 'replication.jsonl'); },
   };
@@ -68,10 +75,10 @@ const peerMessage = (origin, offset, id, overrides = {}) => ({
   data: message(id, overrides),
 });
 
-describe('an empty chat directory', () => {
+describe('an empty chat directory (exempt waiver engine)', () => {
   it('loads as empty state without creating the directory just by reading', () => {
     const dir = join(tempDir(), 'relay-state');
-    const store = createChatStore({ dir, now: () => T0 });
+    const store = createChatStore({ dir, now: () => T0, chatStoreMode: 'exempt' });
     const loaded = store.load();
     assert.deepEqual(loaded.messages, []);
     assert.deepEqual(loaded.readMarks, []);
@@ -81,9 +88,39 @@ describe('an empty chat directory', () => {
     assert.equal(existsSync(join(dir, 'chat')), false, 'load() is a read');
   });
 
-  it('refuses to be constructed without a state directory', () => {
-    assert.throws(() => createChatStore(), TypeError);
-    assert.throws(() => createChatStore({ dir: '' }), TypeError);
+  it('the exempt engine refuses to be constructed without a state directory', () => {
+    assert.throws(() => createChatStore({ chatStoreMode: 'exempt' }), TypeError);
+    assert.throws(() => createChatStore({ dir: '', chatStoreMode: 'exempt' }), TypeError);
+  });
+});
+
+describe('default off mode: no disk footprint', () => {
+  it('loads empty, creates no directory, and ignores every append', () => {
+    const dir = tempDir();
+    const store = createChatStore({ dir, now: () => T0 });
+    assert.equal(store.mode, 'off');
+    const loaded = store.load();
+    assert.deepEqual(loaded.messages, []);
+    assert.deepEqual(loaded.readMarks, []);
+    assert.deepEqual(loaded.deletedSessions, []);
+    assert.deepEqual(loaded.stats, { generation: 0, records: 0, bytes: 0, messages: 0, next_local_offset: 0 });
+    assert.equal(existsSync(join(dir, 'chat')), false, 'load() must not create the chat directory');
+
+    assert.deepEqual(store.appendMessage({ origin: 'node-a', message: message('msg-1') }), { ignored: true, mode: 'off' });
+    assert.deepEqual(store.appendRead({ origin: 'node-a', session_id: 's-1', machine_id: 'm-1' }), { ignored: true, mode: 'off' });
+    assert.deepEqual(store.appendSessionDeleted({ origin: 'node-a', session_id: 's-1' }), { ignored: true, mode: 'off' });
+    assert.equal(existsSync(join(dir, 'chat')), false, 'appends must not create the directory either');
+
+    assert.deepEqual(store.exportSlice(0), { generation: 0, records: [], next_offset: 0, eof: true, bytes: 0 });
+    assert.deepEqual(store.importRecord(peerMessage('node-b', 0, 'peer-1')), { applied: false, generation: 0 });
+    assert.deepEqual(store.prune(), { generation: 0, removed_messages: 0, removed_records: 0, kept_records: 0, bytes: 0 });
+  });
+
+  it('the off facade constructs without a state directory and keeps an empty view', () => {
+    const off = createChatStore();
+    assert.equal(off.mode, 'off');
+    assert.deepEqual(off.load().messages, []);
+    assert.deepEqual(off.stats().records, 0);
   });
 });
 
@@ -345,14 +382,14 @@ describe('prune: retention, hard cap and generations', () => {
   it('drops the oldest messages until the rewritten log fits the hard cap', () => {
     const dir = tempDir();
     const clock = () => T0;
-    const probe = createChatStore({ dir, now: clock });
+    const probe = createChatStore({ dir, now: clock, chatStoreMode: 'exempt' });
     probe.appendMessage({ origin: 'node-a', message: message('oldest', { at_ms: T0 + 1_000 }) });
     probe.appendMessage({ origin: 'node-a', message: message('middle', { at_ms: T0 + 2_000 }) });
     probe.appendMessage({ origin: 'node-a', message: message('newest', { at_ms: T0 + 3_000 }) });
     const lines = readFileSync(join(dir, 'chat', 'replication.jsonl'), 'utf8').trim().split('\n');
     const cap = Buffer.byteLength(lines[1], 'utf8') + 1 + Buffer.byteLength(lines[2], 'utf8') + 1;
 
-    const store = createChatStore({ dir, now: clock, hardCapBytes: cap });
+    const store = createChatStore({ dir, now: clock, hardCapBytes: cap, chatStoreMode: 'exempt' });
     const pruned = store.prune();
     assert.equal(pruned.removed_messages, 1);
     assert.equal(pruned.kept_records, 2);

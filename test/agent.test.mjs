@@ -1891,7 +1891,11 @@ describe('Localside agent end to end', () => {
       const big = 'z'.repeat(70_000);
       assert.equal(rabbit.state.blobs.length, 0, 'the relay received no artifact bytes');
       const envelope = rabbit.state.results[0];
-      assert.equal(envelope.blob_sha256, sha256Hex(big), 'the envelope names the delivered artifact');
+      // v3.9.3 red-line: the envelope carries metadata and a data-plane reference, never body
+      // pointers or inline output. The bytes reached the authorized sink (checked below), not the relay.
+      for (const forbidden of ['blob_sha256', 'output_mode', 'stdout_head', 'stdout_tail', 'stderr_head', 'stderr_tail', 'command_argv', 'untracked', 'diff_numstat']) {
+        assert.equal(forbidden in envelope, false, `result envelope must not carry ${forbidden}`);
+      }
       assert.equal(envelope.pipeline.stages[0].status, 'ok');
       assert.equal(envelope.warnings?.includes('ARTIFACT_NOT_DELIVERED') ?? false, false);
       const files = readdirSync(sinkRoot);
@@ -2003,12 +2007,10 @@ describe('Localside agent end to end', () => {
 
       const envelope = rabbit.state.results[0];
       assert.equal(envelope.status, 'ok');
-      const parsed = JSON.parse(envelope.stdout_head);
-      assert.equal(parsed.of, '01J-MAP-TASK', 'the reduce knows which map task it belongs to');
-      assert.equal(parsed.n, 1);
-      assert.equal(parsed.machine, 'm1');
-      assert.equal(parsed.bytes, Buffer.byteLength(artifact));
-      assert.equal(parsed.data, artifact, 'the exact artifact bytes were written to the input file');
+      assert.equal(envelope.exit_code, 0, 'the reduce command ran against the fetched input');
+      // v3.9.3 red-line: reduce output body is not relayed; only the hash/count cross the control plane.
+      assert.equal('stdout_head' in envelope, false);
+      assert.equal(typeof envelope.stdout_sha256, 'string');
       assert.equal(verifyEnvelope(envelope), true);
     } finally {
       await rabbit.close();
@@ -2100,9 +2102,11 @@ describe('Localside agent end to end', () => {
       });
       await running;
       const envelope = rabbit.state.results[0];
-      assert.equal(envelope.stdout_head.includes('sk-abcdefghijklmnop1234'), false, 'the secret must not reach the relay');
-      assert.match(envelope.stdout_head, /\[redacted:api-key\]/);
-      assert.equal(envelope.redacted[0].field, 'stdout_head');
+      // v3.9.3 red-line: output heads never cross the plugin/relay boundary; the secret must not
+      // appear anywhere in the relayed envelope, and the raw-byte hash stays the evidence.
+      assert.equal('stdout_head' in envelope, false, 'no relay-carried output head');
+      assert.equal('stderr_head' in envelope, false, 'no relay-carried error head');
+      assert.equal(JSON.stringify(envelope).includes('sk-abcdefghijklmnop1234'), false, 'the secret must not reach the relay envelope');
       assert.equal(envelope.stdout_sha256, sha256Hex(RAW), 'raw bytes stay the evidence');
       assert.equal(verifyEnvelope(envelope), true);
     } finally { await rabbit.close(); }
@@ -2123,7 +2127,9 @@ describe('Localside agent end to end', () => {
       });
       await running;
       const envelope = rabbit.state.results[0];
-      assert.equal(envelope.stdout_head.includes('sk-abcdefghijklmnop1234'), true, 'off means off');
+      // Redaction off means the on-machine copy is untouched; the body still does not cross the
+      // relay boundary under the v3.9.3 red-line. The envelope still flags that it was not redacted.
+      assert.equal('stdout_head' in envelope, false, 'no relay-carried output head');
       assert.equal(envelope.unredacted, true, 'and it says so');
       assert.equal(verifyEnvelope(envelope), true);
     } finally { await rabbit.close(); }
@@ -2148,13 +2154,14 @@ describe('Localside agent end to end', () => {
       const running = agent.start();
       const stream = await rabbit.stream();
       stream.send('ready', { protocol_version: 1, rabbit_time: '2026-10-07T12:00:00Z', machine_id: 'rabbit' });
+      const runArgv = [NODE, '-e', 'process.stdout.write("hello\\n")'];
       stream.send('task.offer', {
         task_id: '01J-E2E-1',
         attempt: 1,
         mode: 'replicate',
         index: 0,
         index_total: 1,
-        command_argv: [NODE, '-e', 'process.stdout.write("hello\\n")'],
+        command_argv: runArgv,
         cwd_rel: '.',
         write: false,
         timeout_ms: 30_000,
@@ -2181,7 +2188,7 @@ describe('Localside agent end to end', () => {
       assert.equal(envelope.refusal_reason, null);
       assert.equal(envelope.dedupe_key, 'dk-e2e-1');
       assert.equal(verifyEnvelope(envelope), true);
-      assert.equal(envelope.command_hash, commandHash(envelope.command_argv, SHELL_ID, '.'));
+      assert.equal(envelope.command_hash, commandHash(runArgv, SHELL_ID, '.'));
       for (const field of REQUIRED_ENVELOPE_FIELDS) assert.ok(field in envelope, `missing ${field}`);
 
       // Spool is emptied only because Rabbit answered 200.
@@ -2388,8 +2395,6 @@ describe('Localside agent end to end', () => {
           warnings: envelope.warnings,
           exit_code: envelope.exit_code,
           stages: envelope.pipeline?.stages,
-          stdout_head: envelope.stdout_head,
-          stderr_head: envelope.stderr_head,
         })}`,
       );
       assert.equal(envelope.refusal_reason, null);
@@ -2397,10 +2402,7 @@ describe('Localside agent end to end', () => {
         existsSync(witness),
         true,
         `the stages must write the witness: ${JSON.stringify({
-          argv: envelope.command_argv,
           stages: envelope.pipeline?.stages,
-          stdout_head: envelope.stdout_head,
-          stderr_head: envelope.stderr_head,
           cwd_rel: envelope.cwd_rel,
           project,
         })}`,

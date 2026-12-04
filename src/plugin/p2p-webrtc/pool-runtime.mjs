@@ -15,12 +15,16 @@
  */
 
 import { existsSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { DEVICE_KEY_FILE, DeviceKey } from '../../agent/crypto.mjs';
+import { DeviceKey, DEVICE_KEY_FILE } from '../../agent/crypto.mjs';
 import { loadOrCreateIdentity } from '../../agent/identity.mjs';
 import { createRelayPeerKeyResolver, createWebRtcTransportPool } from '../../agent/webrtc/pool.mjs';
+import { createInviteClient } from '../../agent/webrtc/pair-rendezvous.mjs';
+import { createSignalSocketFactory } from '../../agent/webrtc/signal-socket-factory.mjs';
 import { buildIceServersForPeer, normalizeTurnServers } from '../../agent/webrtc/turn-pool.mjs';
 import { redactSignalingUrl } from '../../agent/webrtc/signaling.mjs';
+import { analyzeNetworkInterfaces, buildAdvice } from '../../agent/webrtc/ipv6-capability.mjs';
 import {
   WEBRTC_POOL_REGISTRY_CODE,
   acquireSharedWebRtcPool,
@@ -133,10 +137,60 @@ export function normalizePoolRuntimeConfig(input = {}, deps = {}) {
     max_peers: asNumber(pick(source, 'maxPeers', 'max_peers'), 1),
     resolve_peer_key: asFunction(pick(source, 'resolvePeerKey', 'resolve_peer_key')) ?? null,
     get_json: asFunction(pick(source, 'getJson', 'get_json')) ?? null,
+    post_json: asFunction(pick(source, 'postJson', 'post_json')) ?? null,
+    known_peers: pick(source, 'knownPeers', 'known_peers') ?? null,
+    invite_ack_timeout_ms: asNumber(pick(source, 'inviteAckTimeoutMs', 'invite_ack_timeout_ms'), 1),
     pool_factory:
       asFunction(pick(source, 'poolFactory', 'pool_factory')) ?? asFunction(deps.poolFactory) ?? null,
     load_identity: asFunction(deps.loadIdentity) ?? null,
     load_device_key: asFunction(deps.loadDeviceKey) ?? null,
+  };
+}
+
+/**
+ * Normalize a known-peer source into a predicate. A Set/array/list is copied; a function is kept;
+ * anything else yields a predicate that denies every id (fail-closed).
+ * @param {unknown} known
+ */
+function toKnownPredicate(known) {
+  if (typeof known === 'function') return known;
+  if (known instanceof Set) return (id) => known.has(id);
+  if (Array.isArray(known)) {
+    const set = new Set(known.map(String));
+    return (id) => set.has(id);
+  }
+  return () => false;
+}
+
+/**
+ * Fleet-member predicate backed by `GET /v1/fleet/members`, with a short bounded cache. The refresh
+ * is async; a probe answers from the current cache synchronously. A fetch failure leaves the cache
+ * untouched, and an empty cache denies every invite — unknown machines cannot pull this pool in.
+ *
+ * @param {(path: string) => Promise<object>} getJson
+ * @param {{ttlMs?: number, now?: () => number}} [options]
+ */
+function createFleetMemberPredicate(getJson, { ttlMs = 30_000, now = Date.now } = {}) {
+  let cache = { at: 0, ids: new Set() };
+  let inflight = null;
+  const refresh = async () => {
+    try {
+      const answer = await getJson('/v1/fleet/members');
+      const json = answer?.json ?? answer;
+      const list = Array.isArray(json?.members) ? json.members : [];
+      const ids = new Set(list.map((member) => member?.machine_id).filter((id) => typeof id === 'string' && id !== ''));
+      cache = { at: now(), ids };
+    } catch {
+      /* fail-closed: keep the previous cache; do not open the room to an unreadable fleet list */
+    }
+  };
+  return (id) => {
+    if (now() - cache.at > ttlMs && inflight === null) {
+      inflight = refresh().finally(() => {
+        inflight = null;
+      });
+    }
+    return cache.ids.has(id);
   };
 }
 
@@ -161,7 +215,7 @@ function defaultRegistry() {
   };
 }
 
-function poolOptions(config, machineId, deviceKey, resolvePeerKey) {
+function poolOptions(config, machineId, deviceKey, resolvePeerKey, extras = {}) {
   return {
     machineId,
     signalUrl: config.signal_url,
@@ -218,6 +272,11 @@ function poolOptions(config, machineId, deviceKey, resolvePeerKey) {
     ...(config.stats_poll_ms === null ? {} : { statsPollMs: config.stats_poll_ms }),
     ...(config.max_fragment_bytes === null ? {} : { maxFragmentBytes: config.max_fragment_bytes }),
     ...(config.max_peers === null ? {} : { maxPeers: config.max_peers }),
+    ...(extras.inviteClient === null || extras.inviteClient === undefined ? {} : { inviteClient: extras.inviteClient }),
+    ...(extras.signalSocketFactory === null || extras.signalSocketFactory === undefined
+      ? {}
+      : { signalSocketFactory: extras.signalSocketFactory }),
+    ...(config.invite_ack_timeout_ms === null ? {} : { inviteAckTimeoutMs: config.invite_ack_timeout_ms }),
   };
 }
 
@@ -230,6 +289,9 @@ export class WebRtcPoolRuntime {
     this.config = normalizePoolRuntimeConfig(config, deps);
     this.deps = isRecord(deps) ? deps : {};
     this.registry = deps.registry ?? defaultRegistry();
+    this.interfacesReader = typeof this.deps.interfacesReader === 'function'
+      ? this.deps.interfacesReader
+      : () => os.networkInterfaces();
     this.pool = null;
     this.owner = null;
     this.machineId = this.config.machine_id;
@@ -353,10 +415,37 @@ export class WebRtcPoolRuntime {
       };
     }
 
+    // Passive-side auto-accept is fail-closed: an explicit peer list/predicate wins; otherwise the
+    // fleet member list is the source, and an unreadable/empty list denies every incoming invite.
+    // The active-side offer still works for a peer this machine dials itself.
+    const knownPredicate =
+      this.config.known_peers != null
+        ? toKnownPredicate(this.config.known_peers)
+        : this.config.get_json !== null
+          ? createFleetMemberPredicate(this.config.get_json)
+          : () => false;
+    let inviteClient = null;
+    if (this.config.get_json !== null && this.config.post_json !== null) {
+      try {
+        inviteClient = createInviteClient({
+          machineId,
+          getJson: this.config.get_json,
+          postJson: this.config.post_json,
+          knownPeers: knownPredicate,
+        });
+      } catch {
+        inviteClient = null;
+      }
+    }
+    const signalSocketFactory = createSignalSocketFactory();
+
     const factory = this.config.pool_factory ?? createWebRtcTransportPool;
     let built;
     try {
-      built = await factory(poolOptions(this.config, machineId, keyResult.key, resolvePeerKey));
+      built = await factory(poolOptions(this.config, machineId, keyResult.key, resolvePeerKey, {
+        inviteClient,
+        signalSocketFactory,
+      }));
     } catch (error) {
       return {
         ok: false,
@@ -435,6 +524,36 @@ export class WebRtcPoolRuntime {
     return promise;
   }
 
+  /**
+   * Local-only IPv6 capability summary. Reads the injected interface list (default `os.networkInterfaces()`);
+   * it never opens an outbound probe and the result stays in this process's diagnostic status — it is
+   * not added to the invite envelope or sent through the relay. A global address here is still not
+   * proof of inbound reachability; the advice text carries that caveat.
+   */
+  #ipv6Status() {
+    let summary;
+    try {
+      summary = analyzeNetworkInterfaces(this.interfacesReader());
+    } catch {
+      return null;
+    }
+    if (summary === null) return null;
+    const advice = buildAdvice(summary);
+    return {
+      verdict: summary.verdict,
+      has_global: summary.has_global === true,
+      clean_global: summary.clean_global,
+      kinds: summary.kinds,
+      advice: {
+        code: advice.code,
+        title: advice.title,
+        cause: advice.cause,
+        next_steps: advice.next_steps,
+      },
+      source: 'local-interfaces',
+    };
+  }
+
   status() {
     const current = registryState(this.registry);
     const pool = current.pool ?? this.pool;
@@ -464,6 +583,7 @@ export class WebRtcPoolRuntime {
       config_file: this.config.config_file === '' ? null : this.config.config_file,
       device_key_present: this.deviceKey !== null && this.deviceKey !== undefined,
       diagnostics,
+      ipv6: this.#ipv6Status(),
     };
   }
 

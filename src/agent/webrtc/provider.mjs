@@ -32,8 +32,10 @@ import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { resolve as resolvePath } from 'node:path';
 
+import { basename } from 'node:path';
+
 import { MAX_MESSAGE_BYTES } from './protocol.mjs';
-import { isNodeExecutable, selectProviderNode } from './provider-node.mjs';
+import { runProviderSelfCheck } from './provider-node.mjs';
 
 /** Named provider failures. */
 export const PROVIDER_CODE = Object.freeze({
@@ -104,6 +106,7 @@ export class ProviderBridge extends EventEmitter {
     this.stderr = '';
     this.inflight = 0;
     this.seq = 0;
+    this.selfcheck = null;
     /** @type {Map<number, {resolve: Function, timer: NodeJS.Timeout}>} */
     this.pending = new Map();
     this.stats = { requests: 0, events: 0, bytes_out: 0, bytes_in: 0, send_failures: 0, last_error: null };
@@ -144,29 +147,29 @@ export class ProviderBridge extends EventEmitter {
       };
     }
 
-    if (
-      typeof this.factory !== 'function' &&
-      (isNodeExecutable(this.command) || (this.command.trim() === '' && hasScriptArg))
-    ) {
+    if (typeof this.factory !== 'function') {
       const env = this.env ? { ...process.env, ...this.env } : process.env;
-      const selected = await selectProviderNode({
+      const selfcheck = await runProviderSelfCheck({
+        command: this.command,
+        args: this.args,
         providerCwd: this.cwd,
         env,
-        explicitCommand: this.command,
       });
-      if (selected.ok !== true) {
-        this.stats.last_error = { code: selected.code, detail: selected.detail };
+      this.selfcheck = selfcheck;
+      if (selfcheck.ok !== true) {
+        this.stats.last_error = { code: selfcheck.code, detail: selfcheck.detail };
         return {
           ok: false,
-          code: selected.code,
-          detail: selected.detail,
-          candidates: selected.candidates,
+          code: selfcheck.code,
+          detail: selfcheck.detail,
+          candidates: selfcheck.candidates,
+          selfcheck,
         };
       }
-      this.command = selected.command;
-      this.nodeSource = selected.source;
-      this.nodeVersion = selected.version;
-      this.nodeCandidates = selected.candidates;
+      this.command = selfcheck.command;
+      this.nodeSource = selfcheck.source;
+      this.nodeVersion = selfcheck.version;
+      this.nodeCandidates = selfcheck.candidates;
     }
 
     return new Promise((resolve) => {
@@ -342,15 +345,18 @@ export class ProviderBridge extends EventEmitter {
 
   /** @returns {object} */
   diagnostics() {
+    // The diagnostics face can travel to the fleet status view: report a basename, never the
+    // resolved local absolute path. `this.command` keeps the full path for the local child spawn.
     return {
-      command: this.command === '' ? null : this.command,
+      command: this.command === '' ? null : basename(this.command),
       node_source: this.nodeSource ?? null,
       node_version: this.nodeVersion ?? null,
       node_candidates: Array.isArray(this.nodeCandidates) ? this.nodeCandidates : null,
+      selfcheck: this.selfcheck ?? null,
       args: this.args.map((arg) =>
         typeof arg === 'string' && arg.length > 120 ? `${arg.slice(0, 117)}...` : arg,
       ),
-      cwd: this.cwd || null,
+      cwd: this.cwd === '' ? null : basename(this.cwd),
       pid: this.child?.pid ?? null,
       ready: this.ready,
       closed: this.closed,

@@ -20,8 +20,10 @@ describe('ArtifactRef v1', () => {
     assert.equal(built.ok, true, built.code);
     const ref = built.ref;
     assert.match(ref.object_id, /^[0-9a-f]{32}$/);
-    assert.equal(ref.plain.sha256, undefined, 'no plaintext hash in the control plane');
+    assert.equal(ref.plain, undefined, 'no plain object / plaintext hash in the control plane');
     assert.equal(ref.cipher.sha256, CIPHER_SHA);
+    assert.equal(ref.cipher_bytes, 128, 'cipher byte count is a numeric count key');
+    assert.equal(ref.plain_bytes, 64, 'plain byte count is a numeric count key');
     assert.deepEqual(ref.sink, { kind: 'dir' }, 'the control plane carries sink kind, not a path');
     assert.equal('rel_path' in ref.sink, false);
     assert.equal(typeof ref.hmac, 'string');
@@ -32,7 +34,7 @@ describe('ArtifactRef v1', () => {
 
   it('rejects a tampered ref through the HMAC', () => {
     const ref = createArtifactRef(base).ref;
-    const tampered = { ...ref, cipher: { ...ref.cipher, bytes: 999 } };
+    const tampered = { ...ref, cipher_bytes: 999 };
     const verified = verifyArtifactRef(tampered, { hmacKey: 'fleet-key-for-test' });
     assert.equal(verified.ok, false);
     assert.equal(verified.code, 'ARTIFACT_HMAC_INVALID');
@@ -40,13 +42,26 @@ describe('ArtifactRef v1', () => {
 
   it('refuses a plaintext hash in the control plane', () => {
     const ref = createArtifactRef(base).ref;
-    const withPlain = { ...ref, plain: { bytes: ref.plain.bytes, sha256: 'c'.repeat(64) } };
+    const withPlain = { ...ref, plain: { bytes: 64, sha256: 'c'.repeat(64) } };
     const verified = verifyArtifactRef(withPlain, { hmacKey: 'fleet-key-for-test' });
     assert.equal(verified.ok, false);
     assert.equal(verified.code, 'ARTIFACT_PLAINTEXT_HASH_FORBIDDEN');
     const built = createArtifactRef({ ...base, relPath: '..\\escape.json' });
     assert.equal(built.ok, false);
     assert.equal(built.code, 'ARTIFACT_PATH_INVALID');
+  });
+
+  it('reads a legacy ref persisted under nested cipher.bytes / plain.bytes', () => {
+    const built = createArtifactRef(base);
+    assert.equal(built.ok, true, built.code);
+    const { cipher_bytes, plain_bytes, ...rest } = built.ref;
+    const legacy = {
+      ...rest,
+      cipher: { sha256: built.ref.cipher.sha256, bytes: cipher_bytes },
+      plain: { bytes: plain_bytes },
+    };
+    const verified = verifyArtifactRef(legacy);
+    assert.equal(verified.ok, true, verified.code);
   });
 
   it('refuses a legacy ref that put the sink path back into the control plane', () => {

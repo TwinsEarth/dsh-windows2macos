@@ -93,7 +93,7 @@ export const REQUIRED_ENVELOPE_FIELDS = Object.freeze([
   'envelope_version', 'task_id', 'attempt', 'dedupe_key', 'machine_id', 'machine_name',
   'platform', 'caps', 'index', 'index_total', 'mode', 'cwd_rel', 'base_commit', 'base_tree',
   'pre_tree_fingerprint', 'post_tree_fingerprint', 'fingerprint_algo', 'fingerprint_error',
-  'head_commit', 'dirty_before', 'command_argv', 'command_hash', 'shell_id',
+  'head_commit', 'dirty_before', 'command_hash', 'shell_id',
   'started_at', 'ended_at', 'duration_ms', 'exit_code', 'status', 'refusal_reason',
   'stdout_sha256', 'stdout_bytes', 'stderr_sha256', 'stderr_bytes', 'warnings',
   'envelope_sha256',

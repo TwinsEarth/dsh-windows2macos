@@ -25,7 +25,7 @@ export function materializeStdoutRef(ref, { sinkRoot, maxBytes = 1_048_576 } = {
   if (typeof ref.object_id !== 'string' || !OBJECT_ID.test(ref.object_id))
     return { ok: false, code: 'ARTIFACT_OBJECT_ID_INVALID' };
   const expectedSha = ref.cipher?.sha256;
-  const expectedBytes = ref.cipher?.bytes;
+  const expectedBytes = ref.cipher_bytes ?? ref.cipher?.bytes;
   if (typeof expectedSha !== 'string' || !/^[a-f0-9]{64}$/i.test(expectedSha))
     return { ok: false, code: 'ARTIFACT_REF_SHA_INVALID' };
   if (!Number.isFinite(expectedBytes) || expectedBytes < 0)

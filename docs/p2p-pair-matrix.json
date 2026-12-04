@@ -1,0 +1,425 @@
+{
+  "schema": "w2m.p2p-pair-matrix/1",
+  "probe_version": "w2m-pair-matrix@release/v3.9.2+2026-12-04",
+  "generated_at": "2026-12-04T20:41:00+08:00",
+  "measured_by": "TOFUTURE",
+  "decision": {
+    "id": "D13",
+    "note": "IPv6 route abandoned: all five environments report zero global v6 addresses; changing the router is not an option. Connectivity is a property of the PAIR, not of the fleet."
+  },
+  "policy": {
+    "states": [
+      "direct",
+      "degraded",
+      "blocked"
+    ],
+    "degraded_requires_operator_ack": true,
+    "degraded_auto_retry": false,
+    "degraded_auto_turn_fallback": false,
+    "direct_paths": [
+      "lan",
+      "p2p"
+    ],
+    "degraded_paths": [
+      "turn",
+      "relay"
+    ],
+    "merge_rule": "conservative: any side fail => blocked; both direct => direct; otherwise degraded",
+    "retest": {
+      "on_external_ip_change": true,
+      "on_network_change": true,
+      "after_consecutive_failures": 3,
+      "periodic_days": 7
+    }
+  },
+  "machines": [
+    {
+      "code": "TOF",
+      "name": "TOFUTURE",
+      "os": "windows",
+      "machine_id": "14ba0e60-14f5-4ab8-a2fe-d7cd4f51d833",
+      "probe_ran": true
+    },
+    {
+      "code": "HSD",
+      "name": "HSD",
+      "os": "windows",
+      "machine_id": "f4ac44d1-ca9f-4ce9-b714-048842804740",
+      "probe_ran": true
+    },
+    {
+      "code": "IM2",
+      "name": "IM2A",
+      "os": "windows",
+      "machine_id": "1d1c0cd2-0268-456d-8ef1-be7116713e8b",
+      "probe_ran": true,
+      "public_key_base64": "PuOV7KolOVwc6CSNvKKeXugEfhqgaWjne/N1ZWimSGE=",
+      "runtime_path": "C:/Users/Administrator/W2M/fleet-probe/runtime",
+      "provider_cwd": "C:/Users/Administrator/.w2m/webrtc-provider"
+    },
+    {
+      "code": "MAC",
+      "name": "MacMini",
+      "os": "macos",
+      "machine_id": "b1b19d49-20f1-4cdc-986e-f5630a5cd6f2",
+      "probe_ran": true,
+      "public_key_base64": "cQshuntttuoc8QkjPgEbi4oULOB6icNpQU9h7We4tww=",
+      "runtime_path": "/Users/fang/W2M/fleet-probe/runtime",
+      "provider_cwd": "/Users/fang/.w2m/webrtc-provider",
+      "arch": "arm64",
+      "note": "LAN 192.168.3.26，出口 180.165.20.252（与 TOF/HSD/IM2 的 220.196.228.236 不同网络）"
+    },
+    {
+      "code": "CLD",
+      "name": "云主机",
+      "os": "linux",
+      "machine_id": "cb8423db-69b0-44b5-ac8a-a452b9edffd9",
+      "probe_ran": true,
+      "public_key_base64": "XDZau3JdyOC8+HygnQSrxnJMC7t5LyL3iuv7qx+2fU8=",
+      "runtime_path": "/home/user/W2M/fleet-probe/runtime",
+      "provider_cwd": "/home/user/.w2m/webrtc-provider",
+      "arch": "x86_64",
+      "note": "vefaas serverless sandbox（内网 9.101.205.52/32，出网走 http proxy；node 裸连不走 proxy）"
+    }
+  ],
+  "cells": [
+    {
+      "id": "P1",
+      "pair": [
+        "TOF",
+        "HSD"
+      ],
+      "a_to_b": {
+        "state": "direct",
+        "path_class": "lan",
+        "local_candidate_type": "host",
+        "remote_candidate_type": "host",
+        "rtt_ms": null,
+        "failure_code": null,
+        "candidates_seen": 4,
+        "started_at": "2026-12-04T19:45:01+08:00",
+        "elapsed_ms": 706,
+        "note": "HSD 侧 client：host 已在房内等候，join 后 706 ms 握手完成"
+      },
+      "b_to_a": {
+        "state": "direct",
+        "path_class": "lan",
+        "local_candidate_type": "host",
+        "remote_candidate_type": "host",
+        "rtt_ms": null,
+        "failure_code": null,
+        "candidates_seen": 4,
+        "started_at": "2026-12-04T19:44:42+08:00",
+        "elapsed_ms": 16911,
+        "note": "TOF 侧 host：19:44:42 进房等待，19:45:01 对端加入后 16.9 s 完成握手（含对端启动耗时）"
+      },
+      "merged": "direct",
+      "note": "LAN 直连：选中候选 host 192.168.0.37:63986 ↔ 192.168.0.53:59189（nominated）。证据 tdiag_tof11.json / tdiag_hsd11.json，信令帧证据 tap_pair2.log。"
+    },
+    {
+      "id": "P2",
+      "pair": [
+        "TOF",
+        "IM2"
+      ],
+      "a_to_b": {
+        "state": "blocked",
+        "path_class": "unknown",
+        "local_candidate_type": "host+srflx",
+        "remote_candidate_type": "host+srflx",
+        "rtt_ms": null,
+        "failure_code": "WEBRTC_ICE_FAILED",
+        "candidates_seen": 4,
+        "started_at": "2026-12-04T19:50:29+08:00",
+        "elapsed_ms": 40074,
+        "note": "IM2A 侧 client：0.8 s 见到对端，随后 40 s 无提名，对端失败后收到 peer-left"
+      },
+      "b_to_a": {
+        "state": "blocked",
+        "path_class": "unknown",
+        "local_candidate_type": "host+srflx",
+        "remote_candidate_type": "host+srflx",
+        "rtt_ms": null,
+        "failure_code": "WEBRTC_ICE_FAILED",
+        "candidates_seen": 5,
+        "started_at": "2026-12-04T19:50:04+08:00",
+        "elapsed_ms": 64832,
+        "note": "TOF 侧 host：25.5 s 见到对端，64.8 s 引擎报 ICE failed"
+      },
+      "merged": "blocked",
+      "note": "同出口不同网段：两端 srflx 同为 220.196.228.236，但映射端口不同（10534 / 10535），host 候选分属 192.168.199.211 与 192.168.0.37/192.168.56.1，互为不可达网段；ICE 40 s 内无提名（path.updates=0），引擎报 failed。属对称型 NAT 下同一公网出口的映射不可复用，非协议问题。证据 tdiag_tof_im2b.json / tdiag_im2_tof2.json / tap_im2.log。"
+    },
+    {
+      "id": "P3",
+      "pair": [
+        "TOF",
+        "MAC"
+      ],
+      "a_to_b": {
+        "state": "degraded",
+        "path_class": "turn",
+        "local_candidate_type": "relay",
+        "remote_candidate_type": "relay",
+        "rtt_ms": null,
+        "failure_code": null,
+        "candidates_seen": 4,
+        "started_at": "2026-12-04T21:34:40+08:00",
+        "elapsed_ms": 2479,
+        "evidence": "tmp/2026-12-04/sweep/turn_p3_tof.json"
+      },
+      "b_to_a": {
+        "state": "degraded",
+        "path_class": "turn",
+        "local_candidate_type": "relay",
+        "remote_candidate_type": "relay",
+        "rtt_ms": null,
+        "failure_code": null,
+        "candidates_seen": null,
+        "started_at": "2026-12-04T21:33:57+08:00",
+        "elapsed_ms": 14872,
+        "evidence": "/Users/fang/W2M/fleet-probe/sweep/turn_p3_mac.json"
+      },
+      "merged": "degraded",
+      "note": "TURN 中继：TOF host 2.48 s 选中 relay 对（path_class=turn），MAC client 14.87 s 就绪（含启动），两端均 path_verdict=relay、secure 已建立。服务端 coturn 43.166.20.228 在 21:31–21:32 抓到 49171 relay 口双向 UDP（含 DTLS 握手与应用数据）。",
+      "evidence": [
+        "tmp/2026-12-04/sweep/turn_p3_tof.json",
+        "/Users/fang/W2M/fleet-probe/sweep/turn_p3_mac.json"
+      ],
+      "measurement": "transport-diag 两真机 + coturn 服务端 tcpdump 双向包捕获（同一 pool/send 路径；非 matrix CLI 计分）"
+    },
+    {
+      "id": "P4",
+      "pair": [
+        "TOF",
+        "CLD"
+      ],
+      "a_to_b": {
+        "state": "blocked",
+        "path_class": "unknown",
+        "local_candidate_type": "host+srflx",
+        "remote_candidate_type": "host+srflx",
+        "rtt_ms": null,
+        "failure_code": "WEBRTC_PEER_LEFT",
+        "candidates_seen": null,
+        "started_at": "2026-12-04T20:00:14+08:00",
+        "elapsed_ms": 58200,
+        "note": "TOF 作 host：18.9 s 见到对端，58.2 s 收 WEBRTC_PEER_LEFT（对端 ICE 失败后退出），path_updates=0"
+      },
+      "b_to_a": {
+        "state": "blocked",
+        "path_class": "unknown",
+        "local_candidate_type": "host+srflx",
+        "remote_candidate_type": "host+srflx",
+        "rtt_ms": null,
+        "failure_code": "WEBRTC_ICE_FAILED",
+        "candidates_seen": null,
+        "started_at": "2026-12-04T20:00:28+08:00",
+        "elapsed_ms": null,
+        "note": "云主机作 client：ICE failed（约 40 s，由 TOF 侧 PEER_LEFT 时刻回推）"
+      },
+      "merged": "blocked",
+      "note": "云端沙箱无公网入向可达端口：node 裸 TCP 到 8790 可通（信令可用），但 WebRTC 打洞失败。证据 tdiag_tof_cld.json / tdiag_cld_tof.json。"
+    },
+    {
+      "id": "P5",
+      "pair": [
+        "HSD",
+        "IM2"
+      ],
+      "a_to_b": {
+        "state": "blocked",
+        "path_class": "unknown",
+        "local_candidate_type": "host+srflx",
+        "remote_candidate_type": "host+srflx",
+        "rtt_ms": null,
+        "failure_code": "WEBRTC_PEER_LEFT",
+        "failure_chain": [
+          "WEBRTC_ICE_FAILED"
+        ],
+        "candidates_seen": 4,
+        "started_at": "2026-12-04T19:52:35+08:00",
+        "elapsed_ms": 40200,
+        "note": "HSD 侧 client：0.8 s 见到对端，40.2 s 收到 peer-left（对端 ICE 失败后断开）"
+      },
+      "b_to_a": {
+        "state": "blocked",
+        "path_class": "unknown",
+        "local_candidate_type": "host+srflx",
+        "remote_candidate_type": "host+srflx",
+        "rtt_ms": null,
+        "failure_code": "WEBRTC_ICE_FAILED",
+        "candidates_seen": 4,
+        "started_at": "2026-12-04T19:52:15+08:00",
+        "elapsed_ms": 59633,
+        "note": "IM2A 侧 host：20.4 s 见到对端，59.6 s 引擎报 ICE failed，path.updates=0"
+      },
+      "merged": "blocked",
+      "note": "同出口对称 NAT：IM2A host 候选 192.168.199.211 与 HSD 192.168.0.53 / 192.168.0.37 分属不同网段，srflx 同公网 IP 不同端口；40–60 s 无提名。证据 tdiag_im2_hsd.json / tdiag_hsd_im2.json。"
+    },
+    {
+      "id": "P6",
+      "pair": [
+        "HSD",
+        "MAC"
+      ],
+      "a_to_b": {
+        "state": "blocked",
+        "path_class": "unknown",
+        "local_candidate_type": "host+srflx",
+        "remote_candidate_type": "host+srflx",
+        "rtt_ms": null,
+        "failure_code": "WEBRTC_ICE_FAILED",
+        "candidates_seen": null,
+        "started_at": "2026-12-04T19:58:00+08:00",
+        "elapsed_ms": 40100,
+        "note": "HSD 作 client：40.1 s ICE failed"
+      },
+      "b_to_a": {
+        "state": "blocked",
+        "path_class": "unknown",
+        "local_candidate_type": "host+srflx",
+        "remote_candidate_type": "host+srflx",
+        "rtt_ms": null,
+        "failure_code": "WEBRTC_ICE_FAILED",
+        "candidates_seen": null,
+        "started_at": "2026-12-04T19:58:00+08:00",
+        "elapsed_ms": 53200,
+        "note": "Mac 作 host：13.6 s 见到对端，53.2 s ICE failed"
+      },
+      "merged": "blocked",
+      "note": "Mac 出口 180.165.20.252 与 HSD 出口 220.196.228.236 分属不同网络，双方 NAT 均不支持可预测映射。证据 tdiag_hsd_mac.json / tdiag_mac_hsd.json。"
+    },
+    {
+      "id": "P7",
+      "pair": [
+        "HSD",
+        "CLD"
+      ],
+      "a_to_b": {
+        "state": "blocked",
+        "failure_code": "WEBRTC_PEER_LEFT",
+        "elapsed_ms": 40675,
+        "peer_seen_ms": 820,
+        "evidence": "C:/Users/AU/W2M/fleet-probe/sweep/p7_hsd2.json"
+      },
+      "b_to_a": {
+        "state": "blocked",
+        "failure_code": "WEBRTC_ICE_FAILED",
+        "elapsed_ms": 40658,
+        "peer_seen_ms": 802,
+        "evidence": "~/W2M/fleet-probe/sweep/p7_cld.json"
+      },
+      "merged": "blocked",
+      "note": "HSD client 40.68s PEER_LEFT（对端先退，peer_seen 820ms）；CLD host 40.66s ICE_FAILED (peer_seen 802ms)。云端沙箱无公网入向端口。",
+      "evidence": [
+        "C:/Users/AU/W2M/fleet-probe/sweep/p7_hsd2.json",
+        "~/W2M/fleet-probe/sweep/p7_cld.json"
+      ]
+    },
+    {
+      "id": "P8",
+      "pair": [
+        "IM2",
+        "MAC"
+      ],
+      "a_to_b": {
+        "state": "blocked",
+        "failure_code": "WEBRTC_PEER_LEFT",
+        "elapsed_ms": 40028,
+        "peer_seen_ms": 403,
+        "evidence": "C:/Users/Administrator/W2M/fleet-probe/sweep/p8_im2.json"
+      },
+      "b_to_a": {
+        "state": "blocked",
+        "failure_code": "WEBRTC_ICE_FAILED",
+        "elapsed_ms": 40119,
+        "peer_seen_ms": 805,
+        "evidence": "/Users/fang/W2M/fleet-probe/sweep/p8_mac.json"
+      },
+      "merged": "blocked",
+      "note": "IM2 host 40.03s PEER_LEFT (peer_seen 403ms)；MAC client 40.12s ICE_FAILED (peer_seen 805ms)。",
+      "evidence": [
+        "C:/Users/Administrator/W2M/fleet-probe/sweep/p8_im2.json",
+        "/Users/fang/W2M/fleet-probe/sweep/p8_mac.json"
+      ]
+    },
+    {
+      "id": "P9",
+      "pair": [
+        "IM2",
+        "CLD"
+      ],
+      "a_to_b": {
+        "state": "blocked",
+        "failure_code": "WEBRTC_ICE_FAILED",
+        "elapsed_ms": 40581,
+        "peer_seen_ms": 1217,
+        "evidence": "C:/Users/Administrator/W2M/fleet-probe/sweep/p9_im2c.json"
+      },
+      "b_to_a": {
+        "state": "blocked",
+        "failure_code": "WEBRTC_ICE_FAILED",
+        "elapsed_ms": 40426,
+        "peer_seen_ms": 801,
+        "evidence": "~/W2M/fleet-probe/sweep/p9_cld2.json"
+      },
+      "merged": "blocked",
+      "note": "IM2 host 40.58s ICE_FAILED (peer_seen 1217ms)；CLD client 40.43s ICE_FAILED (peer_seen 801ms)。首轮两端同时遇信令 WS 抖动（SEND_FAILED，无状态码），已隔离复测。",
+      "evidence": [
+        "C:/Users/Administrator/W2M/fleet-probe/sweep/p9_im2c.json",
+        "~/W2M/fleet-probe/sweep/p9_cld2.json"
+      ]
+    },
+    {
+      "id": "P10",
+      "pair": [
+        "MAC",
+        "CLD"
+      ],
+      "a_to_b": {
+        "state": "blocked",
+        "failure_code": "WEBRTC_PEER_LEFT",
+        "elapsed_ms": 40931,
+        "peer_seen_ms": 806,
+        "evidence": "/Users/fang/W2M/fleet-probe/sweep/p10_mac3.json"
+      },
+      "b_to_a": {
+        "state": "blocked",
+        "failure_code": "WEBRTC_ICE_FAILED",
+        "elapsed_ms": 40700,
+        "peer_seen_ms": 802,
+        "evidence": "~/W2M/fleet-probe/sweep/p10_cld2.json"
+      },
+      "merged": "blocked",
+      "note": "MAC host 40.93s PEER_LEFT (peer_seen 806ms)；CLD client 40.70s ICE_FAILED (peer_seen 802ms)。首轮两端同时 SEND_FAILED，已复测。",
+      "evidence": [
+        "/Users/fang/W2M/fleet-probe/sweep/p10_mac3.json",
+        "~/W2M/fleet-probe/sweep/p10_cld2.json"
+      ]
+    }
+  ],
+  "totals": {
+    "pairs": 10,
+    "directions": 20,
+    "measured_directions": 20,
+    "direct_pairs": 1,
+    "degraded_pairs": 1,
+    "blocked_pairs": 8
+  },
+  "attempt_schema": {
+    "comment": "one entry per probe invocation; state mirrors the probe's result field",
+    "fields": [
+      "peer",
+      "attempt",
+      "result",
+      "path_class",
+      "local_candidate_type",
+      "remote_candidate_type",
+      "rtt_ms",
+      "failure_code",
+      "candidates_seen",
+      "started_at",
+      "elapsed_ms"
+    ]
+  }
+}

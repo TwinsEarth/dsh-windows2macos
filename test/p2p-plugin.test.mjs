@@ -255,7 +255,6 @@ function envelopeForTask(taskId, machineId, over = {}) {
     fingerprint_error: null,
     head_commit: BASE_COMMIT,
     dirty_before: false,
-    command_argv: ARGV,
     command_hash: CMD_HASH,
     shell_id: SHELL_ID,
     started_at: '2026-10-07T12:00:00Z',
@@ -992,7 +991,7 @@ describe('v0.4.0 w2m_run routes the offer', () => {
         config: { rabbitUrl: relay.url, stateDir: dir, projectDir: dir, operatorToken: OP, machineName: 'origin' },
       });
       try {
-        const value = JSON.parse(await session.tools.get('w2m_run').execute({ command_argv: ARGV }, {}));
+        const value = JSON.parse(await session.tools.get('w2m_run').execute({ command_argv: ARGV, target_machines: ['machine-origin'] }, {}));
         assert.equal(value.ok, true);
 
         const call = session.calls.find((entry) => entry.path === '/v1/task');
@@ -1040,7 +1039,7 @@ describe('v0.4.0 w2m_run routes the offer', () => {
         config: { rabbitUrl: relay.url, stateDir: emptyDir, projectDir: emptyDir, operatorToken: OP },
       });
       try {
-        const value = JSON.parse(await session.tools.get('w2m_run').execute({ command_argv: ARGV }, {}));
+        const value = JSON.parse(await session.tools.get('w2m_run').execute({ command_argv: ARGV, target_machines: ['machine-target'] }, {}));
         const call = session.calls.find((entry) => entry.path === '/v1/task');
         assert.equal('origin_machine_id' in call.body, false, 'no identity means no field');
         assertP2PBlock(call.body.p2p, 'auto');
@@ -1059,7 +1058,7 @@ describe('v0.4.0 w2m_run routes the offer', () => {
         config: { rabbitUrl: relay.url, stateDir: dir, projectDir: dir, operatorToken: OP, p2pMode: 'relay' },
       });
       try {
-        const value = JSON.parse(await session.tools.get('w2m_run').execute({ command_argv: ARGV }, {}));
+        const value = JSON.parse(await session.tools.get('w2m_run').execute({ command_argv: ARGV, target_machines: ['machine-origin'] }, {}));
         const call = session.calls.find((entry) => entry.path === '/v1/task');
         assert.deepEqual(call.body.p2p, { mode: 'relay', transport_policy: 'auto' });
         assert.equal(relay.state.getTask(value.task_id).p2p.mode, 'relay');
@@ -1084,7 +1083,7 @@ describe('v0.4.0 w2m_run routes the offer', () => {
         config: { rabbitUrl: relay.url, stateDir: dir, projectDir: dir, operatorToken: OP },
       });
       try {
-        const value = JSON.parse(await session.tools.get('w2m_run').execute({ command_argv: ARGV }, {}));
+        const value = JSON.parse(await session.tools.get('w2m_run').execute({ command_argv: ARGV, target_machines: ['machine-origin', 'machine-unreachable'] }, {}));
 
         assert.equal(value.ok, true, 'a failed punch must not fail the dispatch');
         assert.equal(typeof value.task_id, 'string');
@@ -1154,7 +1153,7 @@ describe('v0.4.0 w2m_run routes the offer', () => {
         const received = [];
         targetNode.on('message', (event) => received.push(JSON.parse(String(event.payload))));
 
-        const value = JSON.parse(await session.tools.get('w2m_run').execute({ command_argv: ARGV }, {}));
+        const value = JSON.parse(await session.tools.get('w2m_run').execute({ command_argv: ARGV, target_machines: ['machine-origin', 'machine-target'] }, {}));
         try {
           // The direct path is the one environment-sensitive assertion in this suite: it needs a working UDP path
           // between the two loopback bindings and can time out on a loaded or firewalled runner. Give it 60 s, then
@@ -1519,7 +1518,7 @@ describe('v0.4.0 p2pMode=relay', () => {
         assert.equal(session.node(), null, 'and there is no node to bind with');
 
         // …and the dispatch still works, which is the point of keeping this mode.
-        const value = JSON.parse(await session.tools.get('w2m_run').execute({ command_argv: ARGV }, {}));
+        const value = JSON.parse(await session.tools.get('w2m_run').execute({ command_argv: ARGV, target_machines: ['machine-origin'] }, {}));
         assert.equal(value.ok, true);
         assert.equal(value.direct_pushes.attempted, 0);
         assert.equal(relay.state.getTask(value.task_id) !== null, true);
@@ -1564,7 +1563,7 @@ describe('v0.4.0 auto mode owns exactly one socket', () => {
 
         // A second call must not bind a second socket: `ensureStarted` is idempotent and so is the
         // node's own `start()`.
-        await session.tools.get('w2m_run').execute({ command_argv: ARGV }, {});
+        await session.tools.get('w2m_run').execute({ command_argv: ARGV, target_machines: ['machine-origin'] }, {});
         assert.equal(session.binder.bound.length, 1, 'the node is never rebound');
       } finally {
         await session.stop();
@@ -1591,7 +1590,7 @@ describe('v0.4.0 auto mode owns exactly one socket', () => {
           assert.equal(status.p2p.running, false);
           assert.match(status.p2p.last_error, /P2P_BIND_FAILED/);
           // The relay path is unaffected: a dispatch still succeeds.
-          const value = JSON.parse(await failing.tools.get('w2m_run').execute({ command_argv: ARGV }, {}));
+          const value = JSON.parse(await failing.tools.get('w2m_run').execute({ command_argv: ARGV, target_machines: ['machine-origin'] }, {}));
           assert.equal(value.ok, true);
           assert.equal(value.direct_pushes.attempted, 0);
           assert.match(value.direct_pushes.error, /P2P_BIND_FAILED/);

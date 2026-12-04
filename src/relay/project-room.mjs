@@ -60,9 +60,17 @@ export function createProjectRoom({ now = () => Date.now(), onEvent = null } = {
     return project;
   };
 
+  /**
+   * 机器身份的两种 kind 视为同一族：'machine'（运维/注册口径）与 'member'（请求主体口径）。
+   * 同一个 machine_id 只要 kind 落在这一族里就算同一成员——否则 operator 用 kind:'machine'
+   * 加的成员永远匹配不上以 actorKind:'member' 进来的签名请求，成员会被误判 403 NOT_A_MEMBER。
+   */
+  const MACHINE_KINDS = new Set(['machine', 'member']);
+  const sameKind = (a, b) => a === b || (MACHINE_KINDS.has(a) && MACHINE_KINDS.has(b));
+
   const findMember = (project, member) => {
     if (!member || typeof member !== 'object' || typeof member.kind !== 'string' || typeof member.id !== 'string') return null;
-    return project.members.find((entry) => entry.kind === member.kind && entry.id === member.id) ?? null;
+    return project.members.find((entry) => sameKind(entry.kind, member.kind) && entry.id === member.id) ?? null;
   };
 
   return {

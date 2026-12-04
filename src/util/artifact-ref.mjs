@@ -3,11 +3,18 @@
  *
  * Invariants:
  *   · `object_id` is random (32 hex), never derived from the content;
- *   · the control plane carries no plaintext hash — only `cipher.sha256` and `plain.bytes`;
+ *   · the control plane carries no plaintext hash — only `cipher.sha256` and the numeric
+ *     counts `cipher_bytes` / `plain_bytes`;
  *   · the control plane carries no sink path: the reader resolves `<object_id>` against its own
  *     local sink configuration. `sink.kind` is the only sink fact that travels;
  *   · a ref is metadata-only (≤ 4 KiB) and its fields are a closed set;
  *   · with a fleet key, `hmac` binds every field (HMAC-SHA-256 over canonical JSON).
+ *
+ * v3.9.3: the count keys are `cipher_bytes` / `plain_bytes`, not a nested `bytes` key. The bare
+ * key `bytes` is a relay forbidden data-plane key; a byte *count* is a number (allowed metadata),
+ * so it travels under an explicit count-key name instead of colliding with the forbidden set.
+ * Reads accept the legacy nested shape `cipher.bytes` / `plain.bytes` for old persisted refs;
+ * writes only emit the new count keys.
  */
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 
@@ -55,8 +62,9 @@ export function createArtifactRef(input) {
     machine_id: input.machineId,
     kind: input.kind,
     sink: { kind: input?.sinkKind ?? 'dir' },
-    cipher: { sha256: input.cipherSha256, bytes: input.cipherBytes },
-    plain: { bytes: input.plainBytes },
+    cipher: { sha256: input.cipherSha256 },
+    cipher_bytes: input.cipherBytes,
+    plain_bytes: input.plainBytes,
     enc: input?.enc ?? null,
     zip: input?.zip ?? null,
     created_at: new Date().toISOString(),
@@ -77,6 +85,13 @@ export function verifyArtifactRef(ref, options = {}) {
   if (typeof ref.sink.kind !== 'string' || !['dir', 'lan-git', 'ssh'].includes(ref.sink.kind)) {
     return { ok: false, code: 'ARTIFACT_SINK_KIND_INVALID' };
   }
+  // Counts are numbers (allowed metadata). New refs use `cipher_bytes` / `plain_bytes`; legacy
+  // persisted refs may still carry the nested `cipher.bytes` / `plain.bytes`, which we read but
+  // never re-emit.
+  const cipherBytes = ref?.cipher_bytes ?? ref?.cipher?.bytes;
+  const plainBytes = ref?.plain_bytes ?? ref?.plain?.bytes;
+  if (!Number.isInteger(cipherBytes) || cipherBytes < 0) return { ok: false, code: 'ARTIFACT_CIPHER_BYTES_INVALID' };
+  if (!Number.isInteger(plainBytes) || plainBytes < 0) return { ok: false, code: 'ARTIFACT_PLAIN_BYTES_INVALID' };
   // v3.8.3: the control plane never carries a path. A ref built by an older plugin is refused
   // rather than silently accepted, because accepting it is exactly how a path leaks back in.
   for (const key of ['rel_path', 'path', 'local_path', 'remote_path', 'root', 'dir', 'sink_path']) {

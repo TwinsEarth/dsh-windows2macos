@@ -373,3 +373,34 @@ describe('WebRTC pool runtime teardown', () => {
     assert.equal(registry.state().pool, borrowed);
   });
 });
+
+describe('WebRTC pool runtime local IPv6 diagnostics', () => {
+  it('reports the locally analysed verdict and advice, with no raw address list on the status face', () => {
+    const runtime = createWebRtcPoolRuntime(config(), {
+      registry: createWebRtcPoolRegistry(),
+      interfacesReader: () => ({
+        eth0: [{ address: '2600:1::1', family: 'IPv6' }],
+      }),
+    });
+
+    const status = runtime.status();
+    assert.equal(status.ipv6.verdict, 'IPV6_CLEAN_GLOBAL');
+    assert.equal(status.ipv6.has_global, true);
+    assert.equal(status.ipv6.clean_global, 1);
+    assert.equal(status.ipv6.source, 'local-interfaces');
+    assert.match(status.ipv6.advice.title, /全球单播/);
+    assert.ok(Array.isArray(status.ipv6.advice.next_steps));
+    assert.ok(!('addresses' in status.ipv6), 'raw local addresses stay out of the status snapshot');
+  });
+
+  it('falls back to the no-IPv6 advice when interfaces carry only IPv4', () => {
+    const runtime = createWebRtcPoolRuntime(config(), {
+      registry: createWebRtcPoolRegistry(),
+      interfacesReader: () => ({
+        eth0: [{ address: '192.168.1.5', family: 'IPv4' }],
+      }),
+    });
+    assert.equal(runtime.status().ipv6.verdict, 'IPV6_NO_IPV6');
+    assert.equal(runtime.status().ipv6.has_global, false);
+  });
+});

@@ -811,26 +811,25 @@ describe('fleet-target: the selection routes w2m_run', () => {
     }
   }
 
-  it('sends no target field at all when nothing is selected', async () => {
-    const { body, value } = await dispatch({}, execFor('sess-1'));
-    assert.equal('target_machines' in body, false);
-    assert.equal('executor_machine_id' in body, false);
-    // The shape is pinned whole, so a new key is a deliberate edit here rather than a silent
-    // addition: `applied: false` used to be *all* this said, and "nothing was selected" is a
-    // different fact from "your selection was ignored".
-    const { detail, ...selection } = value.selection;
-    assert.deepEqual(selection, {
-      applied: false,
-      field: null,
-      machine_id: null,
-      machine_name: null,
-      session: 'sess-1',
-      reason_code: 'SELECTION_NONE',
-    });
-    assert.match(detail, /not narrowed/, 'and the detail says what that reason means for this dispatch');
+  it('refuses a replicate that names no target machine before POSTing the task', async () => {
+    const fetchStub = installFetch([]);
+    try {
+      const { tools } = await register(await runConfig());
+      await assert.rejects(
+        () => tools.get('w2m_run').execute(runArgs(), execFor('sess-1')),
+        /W2M_TARGET_SET_REQUIRED/,
+      );
+      assert.equal(
+        fetchStub.calls.some((entry) => entry.path === '/v1/task'),
+        false,
+        'the refusal happens before POST /v1/task',
+      );
+    } finally {
+      fetchStub.restore();
+    }
   });
 
-  it('pins an unqualified replicate to the online set when the roster also holds expired devices', async () => {
+  it('pins an opted-in fleet-default replicate to the online set when the roster also holds expired devices', async () => {
     const fetchStub = installFetch([
       { path: '/v1/devices', body: DEVICES_BODY },
       { method: 'POST', path: '/v1/task', body: { task_id: 'T-AUTO', seq: 1, leases: [] } },
@@ -839,10 +838,14 @@ describe('fleet-target: the selection routes w2m_run', () => {
     process.env.W2M_PLUGIN_VERSION = '3.8.0';
     try {
       const { tools } = await register(await runConfig());
-      const value = JSON.parse(await tools.get('w2m_run').execute(runArgs({ allowOutdated: true }), execFor('sess-1')));
+      const value = JSON.parse(await tools.get('w2m_run').execute(
+        runArgs({ allowOutdated: true, allow_fleet_default: true }),
+        execFor('sess-1'),
+      ));
       const call = fetchStub.calls.find((entry) => entry.path === '/v1/task');
       assert.deepEqual(call.body.target_machines, [LOCAL_MACHINE_ID, REMOTE_MACHINE_ID]);
       assert.deepEqual(value.auto_targets, { sent: 2, total: 3, excluded: 1 });
+      assert.equal(value.target_set.fleet_default_used, true);
     } finally {
       fetchStub.restore();
       if (previousVersion === undefined) delete process.env.W2M_PLUGIN_VERSION;
@@ -863,12 +866,47 @@ describe('fleet-target: the selection routes w2m_run', () => {
     assert.equal(value.selection.session, 'sess-1');
   });
 
-  it('leaves another session alone', async () => {
+  it('does not leak another session selection, and refuses a session that named no machine', async () => {
     defaultSelectionStore.set('sess-1', { machine_id: REMOTE_MACHINE_ID }, {});
-    const { body } = await dispatch({}, execFor('sess-2'));
-    assert.equal('target_machines' in body, false, 'a target belongs to the session that chose it');
-    const noSession = await dispatch({}, {});
-    assert.equal('target_machines' in noSession.body, false);
+    const fetchStub = installFetch([]);
+    try {
+      const { tools } = await register(await runConfig());
+      // sess-2 held no selection: it must not inherit sess-1's target, and a target-less dispatch is
+      // refused rather than fanned out.
+      await assert.rejects(
+        () => tools.get('w2m_run').execute(runArgs(), execFor('sess-2')),
+        /W2M_TARGET_SET_REQUIRED/,
+      );
+      await assert.rejects(
+        () => tools.get('w2m_run').execute(runArgs(), {}),
+        /W2M_TARGET_SET_REQUIRED/,
+      );
+      assert.equal(
+        fetchStub.calls.some((entry) => entry.path === '/v1/task'),
+        false,
+        'neither target-less dispatch reached POST /v1/task',
+      );
+    } finally {
+      fetchStub.restore();
+    }
+  });
+
+  it('refuses a broadcast with no named machine instead of letting the relay observe the whole registry', async () => {
+    const fetchStub = installFetch([]);
+    try {
+      const { tools } = await register(await runConfig());
+      await assert.rejects(
+        () => tools.get('w2m_run').execute(runArgs({ mode: 'broadcast' }), execFor('sess-no-target')),
+        /W2M_BROADCAST_TARGET_REQUIRED/,
+      );
+      assert.equal(
+        fetchStub.calls.some((entry) => entry.path === '/v1/task'),
+        false,
+        'the refusal happens before POST /v1/task',
+      );
+    } finally {
+      fetchStub.restore();
+    }
   });
 
   it('elects the selected machine under broadcast and constrains the target set with it', async () => {

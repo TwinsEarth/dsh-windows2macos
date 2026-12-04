@@ -336,6 +336,8 @@ export function normalizePluginConfig(config = {}, deps = {}) {
     device_key: deps.deviceKey ?? null,
     identity: deps.identity ?? null,
     get_json: typeof deps.getJson === 'function' ? deps.getJson : null,
+    post_json: typeof deps.postJson === 'function' ? deps.postJson : null,
+    known_peers: deps.knownPeers ?? config.knownPeers ?? null,
     pool_runtime: deps.poolRuntime ?? null,
     registry: deps.registry ?? null,
     pool_factory: deps.poolFactory ?? null,
@@ -419,6 +421,39 @@ function createRelayGetJson(cfg) {
       token,
       method: 'GET',
       pathname,
+      timeoutMs: 5_000,
+      maxBytes: 64 * 1024,
+    });
+  };
+}
+
+/**
+ * POST variant of {@link createRelayGetJson}, used by the control-plane invite routes. The body is
+ * typed control metadata only; this client never carries application bulk over the relay.
+ *
+ * @param {object} cfg normalized plugin config
+ * @returns {(pathname: string, body: object) => Promise<object>}
+ */
+function createRelayPostJson(cfg) {
+  return async (pathname, body = {}) => {
+    const loaded = loadIdentity({ dir: join(cfg.dsh_home, 'xclient') });
+    const identity = loaded.identity ?? null;
+    const rabbitUrl =
+      cfg.rabbit_url !== ''
+        ? cfg.rabbit_url
+        : typeof identity?.rabbit_url === 'string' && identity.rabbit_url !== ''
+          ? identity.rabbit_url
+          : (process.env.W2M_RABBIT_URL ?? '');
+    const token =
+      typeof identity?.device_token === 'string' && identity.device_token !== ''
+        ? identity.device_token
+        : null;
+    return request({
+      rabbitUrl,
+      token,
+      method: 'POST',
+      pathname,
+      body,
       timeoutMs: 5_000,
       maxBytes: 64 * 1024,
     });
@@ -578,6 +613,8 @@ export class P2PWebRtcService {
         stats_poll_ms: source.stats_poll_ms,
         max_fragment_bytes: source.max_fragment_bytes,
         get_json: (this.deps.getJson ?? source.get_json) ?? createRelayGetJson(source),
+        post_json: (this.deps.postJson ?? source.post_json) ?? createRelayPostJson(source),
+        known_peers: this.deps.knownPeers ?? source.known_peers ?? null,
       },
       {
         registry: this.deps.registry ?? source.registry,
@@ -743,6 +780,7 @@ export class P2PWebRtcService {
       peers,
       peer_count: Number.isInteger(diagnostics?.peer_count) ? diagnostics.peer_count : peers.length,
       diagnostics,
+      ipv6: status.ipv6 ?? null,
       last_ensure: this.lastEnsure,
     };
   }

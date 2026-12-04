@@ -1,12 +1,16 @@
 /**
- * R1–R4 红线守卫（可独立测试；不接线、不影响现有功能）。
+ * R1–R4 红线守卫。本模块现在已接入生产调用方（见下方“生产调用方”），同时保持可独立单测；
+ * 不再是“无生产调用方”的私有草稿。
  *
  * R1 控制面只允许类型化元数据：字段白名单 + 禁止数据面字段 + 禁止大块 base64/二进制。
  * R2 数据面只允许直连通道：p2p / ssh / git，且 endpoint 不得指向 relay。
  * R3 单条控制消息 ≤ 16 KiB（原始 UTF-8 字节），拒绝而不拆包。
  * R4 审计只记元数据，并维护哈希链；记录中出现内容字段即拒绝。
  *
- * PRIVATE 设计模块：目前无生产调用方；接入 tools.mjs 时再打开 orphan/reachability 门。
+ * 生产调用方：relay 入站控制面入口（`/v1/task`、`/v1/result`、`/v1/fleet/messages`、
+ * `/v1/remote/request`、`/v1/remote/ack`、已读标记）经 `src/relay/redline-guard.mjs` 与
+ * `server.mjs` 复用本模块的常量、`inspectControlMessage`、`assertPlane` 与
+ * `assertControlEnvelope`；路由层不得另写字段表或字节上限。
  */
 import { createHash } from 'node:crypto';
 
@@ -56,6 +60,13 @@ function walkKeys(value, path, hits) {
     if (FORBIDDEN_KEY_SET.has(key.toLowerCase())) hits.push(keyPath);
     walkKeys(child, keyPath, hits);
   }
+}
+
+/** Collect the distinct forbidden data-plane key names present in a control message. */
+export function forbiddenControlKeys(envelope) {
+  const hits = [];
+  walkKeys(envelope, '', hits);
+  return [...new Set(hits.map((hit) => hit.split('.').pop()))];
 }
 
 function findLargeBlock(value, path, hits) {
@@ -115,6 +126,42 @@ export function inspectControlMessage(envelope) {
     return { ok: false, code: 'CONTROL_CONTENT_SUSPECT', detail: { paths: blocks.slice(0, 8) } };
   }
   return { ok: true };
+}
+
+/**
+ * 控制信封内容/体积断言（relay 入站入口共用）。与 `inspectControlMessage` 复用同一套禁止键、
+ * 大块检测与 `MAX_CONTROL_BYTES` 上限，但作用于 relay 收到的扁平 body（任务/结果/消息/信令），
+ * 不要求 joint 信封的 `{v,type,body}` 外壳。
+ *
+ * 稳定错误码：
+ *   - `CONTROL_ENVELOPE_INVALID`      400  body 不是 JSON 对象
+ *   - `CONTROL_PLANE_DATA_FORBIDDEN`   422  携带数据面字段或疑似大块内容
+ *   - `CONTROL_ENVELOPE_TOO_LARGE`    413  序列化体积超过 `MAX_CONTROL_BYTES`
+ *
+ * @param {unknown} envelope
+ * @param {{maxBytes?: number}} [options]
+ * @returns {{ok: true, bytes: number} | {ok: false, code: string, status: number, detail: object}}
+ */
+export function assertControlEnvelope(envelope, options = {}) {
+  const maxBytes = Number.isInteger(options.maxBytes) && options.maxBytes > 0 ? options.maxBytes : MAX_CONTROL_BYTES;
+  if (envelope === null || typeof envelope !== 'object' || Array.isArray(envelope)) {
+    return { ok: false, code: 'CONTROL_ENVELOPE_INVALID', status: 400, detail: { reason: 'envelope must be a JSON object' } };
+  }
+  const bytes = utf8Bytes(envelope);
+  if (bytes > maxBytes) {
+    return { ok: false, code: 'CONTROL_ENVELOPE_TOO_LARGE', status: 413, detail: { bytes, limit_bytes: maxBytes } };
+  }
+  const forbidden = [];
+  walkKeys(envelope, '', forbidden);
+  if (forbidden.length > 0) {
+    return { ok: false, code: 'CONTROL_PLANE_DATA_FORBIDDEN', status: 422, detail: { paths: forbidden.slice(0, 8) } };
+  }
+  const blocks = [];
+  findLargeBlock(envelope, '', blocks);
+  if (blocks.length > 0) {
+    return { ok: false, code: 'CONTROL_PLANE_DATA_FORBIDDEN', status: 422, detail: { paths: blocks.slice(0, 8), reason: 'content block suspected' } };
+  }
+  return { ok: true, bytes };
 }
 
 /**

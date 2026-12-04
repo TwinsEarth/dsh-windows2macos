@@ -81,7 +81,7 @@ export const CONFIG_GROUPS = Object.freeze([
       s('deviceKeyDir', '设备密钥目录', ''),
       s('deviceKeyFile', '设备密钥文件', ''),
       b('allowCreateDeviceKey', '允许创建设备密钥', false, { note: '默认不允许；无 key 时返回明确缺失码。' }),
-      s('providerCommand', 'Provider 命令', '', { danger: true, note: '会启动外部进程；只填写可信可执行文件。' }),
+      s('providerCommand', 'Provider 命令', '', { danger: true, note: '会启动外部进程；只填写本机存在的可信可执行文件。别机的绝对路径在写入时会被剥离并按本机重新解析，不会持久化。' }),
       a('providerArgs', 'Provider 参数', []),
       s('providerCwd', 'Provider 工作目录', ''),
       j('providerEnv', 'Provider 环境变量', {}, { note: 'JSON 对象。' }),

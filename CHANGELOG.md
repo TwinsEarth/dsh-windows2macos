@@ -2,6 +2,192 @@
 
 All notable changes to this project are documented here.
 
+## [3.9.3] — 2026-12-04
+
+> 3.9.3 针对 2026-12-04 第七轮真机回归暴露的问题做加固：P2P 信令会合与代理感知、PlanB
+> 严格 P2P-only、签名可验性判定、显式目标集门禁、Provider 本机路径解析与启动自检、ShowMe
+> 入参与渲染形状对齐；另新增 IPv6 本地能力探测与 authority 处理，并落地首轮绝对红线闭环
+> （入站断言、落盘/信封剥离、数据面投影）。本轮改动只落在工作树，**未发布**；四机 P2P 真机闭环与
+> IPv6 真机直连结果一律标注 `pending`，不记为通过（跨网络 P2P 媒体面已实测 9/9 对 blocked）。
+> 舰队联网协同改由协作服务器承担：自助入网、事件读回、五机实测闭环见本节末。
+
+### TURN 中继：`degraded` 档第一次有值
+
+- **服务端（`43.166.20.228`）**：coturn 4.6.1 由纯 STUN 改为带 UDP 中继，配置见 `docs/TURN-SERVER.md`。
+  `external-ip=43.166.20.228/10.8.0.5`、中继段 `49160–49200/udp`、`lt-cred-mech` + `realm=w2m.fleet`、
+  按机用户、`max-bps=16384`、`max-allocate-lifetime=300`、`user-quota=2`、`total-quota=12`，保留
+  `no-tcp/no-tls/no-dtls/no-cli/no-multicast-peers`。外部验证：STUN 反射成功、匿名 Allocate 返回 401、
+  认证 Allocate 拿到 `43.166.20.228:xxxxx typ relay`。
+- **控制面只准元数据**：新增 `src/agent/webrtc/turn-content-guard.mjs`，`pool.send()` 在
+  `path_class==='turn'` 时先过闸（单帧 ≤16 KiB、必须是 JSON 对象、禁数据面字段、禁长 base64/hex、
+  禁控制字符），拒绝时 `stats.turn_policy_refusals += 1` 且不关闭 peer、不切 plan；
+  `diagnostics().turn_policy` 暴露策略，不暴露载荷。
+- **配置通道不碰 DSH profile**：`src/p2p/config-source.mjs` 新增 `turnServersFromEnv()`，`W2M_TURN_URL`
+  （可逗号分隔）/`W2M_TURN_USER`/`W2M_TURN_PASS` 在 profile→file→env 分层**之后**覆盖 `turnServers`，
+  返回 `turn_source: 'env'`；`bin/w2m-pair-matrix.mjs` 的同名环境变量也进入测量用 `iceServers`。
+  profile 里的旧 `turn:43.142.74.71:3479` 不再挡路，且无需改写桌面端托管的 `cordis.patch.yml`。
+- **真机证据**：TOF ↔ MAC 经上述 coturn 打通，两端 `path_class: turn`、`path_verdict: relay`、
+  `secure` 建立（TOF 2.48 s 选中 relay，MAC 14.87 s 就绪）；服务端在 `49171` relay 口抓到双向 UDP
+  （DTLS 握手 + 应用数据）。矩阵 P3 由 `blocked` 改为 `degraded`，总数 `direct 1 / degraded 1 / blocked 8`。
+
+### P2P 直连：信令会合与代理感知
+
+- **控制面邀请会合（对端不入房）**：新增 `src/agent/webrtc/pair-rendezvous.mjs` 邀请客户端与
+  `src/relay/state/peer-invites.mjs` 有界邀请存储。发起侧经邀请 offer + 竞态 `waitAccepted`；
+  被动侧逐项校验 to/from/known-peer/协议/过期/room 逐字节/host 角色后才入房。被拒（declined）
+  在 1 s 内具名返回，不再空等 20 s `peerTimeoutMs`。
+- **代理感知 socket 工厂**：新增 `src/agent/webrtc/signal-socket-factory.mjs`。检测到全局
+  ProxyAgent 时信令 WS 走独立直连 dispatcher，诊断记录 `bypassed_proxy`；拿不到直连 agent 时以
+  `WEBRTC_SIGNAL_VIA_PROXY` 具名拒绝，代理 URL 中的凭据脱敏；socket 构造失败归为
+  `WEBRTC_SIGNAL_SOCKET_FAILED`，不再裸抛 WebSocket 错误。
+
+### 联合舰队 PlanB：严格 P2P-only、有界快速失败、逐机诊断
+
+- **`relay_e2e` 方案整体废弃**（见「红线对齐」）：联合帧只走 WebRTC P2P，服务层不保留任何
+  relay/密钥类自有状态，不存在 relay 兜底选项、策略枚举或解密入口。
+- **失败预算与逐机诊断**：池缺席、自机、provider 未就绪、同步抛错等明确不可用立即具名失败；
+  只有建链挂起的承诺才进入 45 s 硬上限。并行投递，delivery 行带
+  `peer / code / detail / bytes / retryable`；形状/协议类失败不可重试。
+- 新码 `JOINT_P2P_PROVIDER_UNAVAILABLE`。负向断言：注入即抛错的 relay 客户端并拦截
+  `globalThis.fetch`，开一轮 PlanB 后 relay 三方法零调用、fetch 零触达。
+
+### 签名与租约
+
+- **签名判定只看公钥登记**：relay 侧是否可验以配对时是否登记 `public_key` 为准，与是否持有
+  `device_token` 无关。`unbound` 对外投影为 `unverifiable`（`signature_raw:'unbound'`、
+  `verified:false`），不计入 `ok`/`verified`，单列 `signature_unverifiable` 桶；counts 新增
+  `verified`、`signature_unverifiable`。
+- **显式目标集门禁**：派发必须给出显式目标集（`target_machines` / `assignee` /
+  `executor_machine_id` / 选择机合并去重），与本机花名册求交；花名册未知机拒为
+  `W2M_TARGET_NOT_IN_ROSTER`，空目标集默认拒为 `W2M_TARGET_SET_REQUIRED`（全编队默认需显式
+  opt-in）。relay 侧只为具名编队机建租约，不再把整张设备表拉成观察者。
+
+### Provider 路径：本机解析、foreign 剥离、启动自检
+
+- **别机绝对路径剥离**：`provider-node.mjs` 新增 `classifyProviderCommand`
+  （`empty/bare/local/foreign`）与 `sanitizeForeignProviderCommand`。foreign 绝对路径落盘前
+  清空，只留 `providerHint`（basename + 本机重解析来源，不带外盘盘符路径）；本机存在的绝对路径
+  与裸命令名保留。
+- **启动前自检**：`runProviderSelfCheck` 校验可执行文件与 provider 脚本，失败以
+  `WEBRTC_PROVIDER_SELFCHECK_FAILED` 带逐候选原因与本机根；`provider.mjs` start 前自检，诊断面
+  `command/cwd` 只出 basename；doctor 对遗留 foreign 路径具名 `W2M_PROVIDER_PATH_FOREIGN`；
+  setup 与 config-source 写入侧同步剥离。
+
+### ShowMe 入参与渲染形状
+
+- 选择器接受顶层 `members[]` 时，渲染行提取同步读取顶层 `members`（此前只读 `roster.members`，
+  导致选 `fleet_status` 出空表）。返回体显式暴露 `body`（待打印正文）与 `render_mode`；`render`
+  保留为历史模式串，避免调用方把模式串当正文写出空文件。
+
+### IPv6 本地能力探测与 authority 处理
+
+- **本地网卡只读分类**：新增 `src/agent/webrtc/ipv6-capability.mjs`，按前缀分类
+  `global / ula / link_local / loopback / ipv4_mapped / tunneled(6to4+Teredo) /
+  documentation / benchmark / unknown`，输出稳定 verdict 与 zh-CN 建议；判定与文案分离。
+- **authority 拼装/解析**：新增 `src/agent/webrtc/ipv6-authority.mjs`；v6 自动方括号、v4 不加、
+  zone id（`%eth0`）可往返。
+- **v6 判定改用 `net.isIP`**：`src/agent/webrtc/path-class.mjs` 取代松散正则猜 v6
+  （原实现会把 mDNS `.local` 名字误判成 v6 地址）；`src/agent/webrtc/path.mjs`
+  `candidateAuthority` 提供带方括号展示串，不改 candidate 原始 `address/port`。
+- **状态面只读本地网卡**：`src/plugin/p2p-webrtc/pool-runtime.mjs` `status().ipv6` 只读
+  本地网卡、不回带原始地址列表；`src/plugin/p2p-webrtc-plugin.mjs` 状态面透传 `ipv6`。
+- **边界（未淡化）**：入站可达性无法从本地地址判定；CPE IPv6 防火墙与运营商过滤仍可能阻断；
+  四机真机 v6 直连未验证；mDNS 仍 IPv4-only（未补 `ff02::fb`）；link-local zone 不可跨机；
+  single 模式状态面未挂 `ipv6` 块；NAT 消失 ≠ 防火墙放行，不承诺 100% 直连。
+
+### 绝对红线闭环：入站断言、落盘/信封剥离、数据面投影
+
+- **六个入站入口接平面/控制面断言**：`/v1/task`、`/v1/result`、`/v1/fleet/read/:session`、
+  `/v1/remote/request`、`/v1/remote/ack`、`/v1/fleet/messages`；生产 `assertPlane` 调用点
+  `src/relay/redline-guard.mjs:61`、`src/plugin/tools/dispatch.mjs:1165`。
+- **结果守卫默认 enforce**：`guardResultEnvelope` 从默认放行改为默认拒绝；`window` 需显式
+  开启并留痕；命中禁键即 422 `DATA_PLANE_FORBIDDEN`。
+- **relay 落盘剥离**：`offer-journal.mjs`（argv/stages/reduce_argv → count/bytes/sha256）、
+  `state.mjs`（决策 title/text、memory text → 长度+摘要；账本回放不恢复命令正文，
+  `offer_unavailable=true`）、`merge-queue.mjs`（冲突 diff 片段 → sha256+bytes）、
+  `chat-store.mjs`（默认 `chatStoreMode='off'`）、`fleet-messages.mjs`。
+- **执行端信封剥离**：`src/agent/lifecycle/deliver.mjs` 移出
+  `blob_sha256`/`output_mode`/`stdout_head|tail`/`stderr_head|tail`/`untracked`/
+  `diff_numstat`/`memory.file`，替身 `stdout_sha256`/`stdout_bytes`/`stdout_ref`/
+  `command_hash`。
+- **引用计数键改名**：`src/util/artifact-ref.mjs` 计数键由嵌套 `bytes` 改名
+  `cipher_bytes`/`plain_bytes`（原键撞守卫禁键，带填充引用结果会被 422）；读侧兼容旧键。
+- **数据面引用投影**：插件投影 `RESULT_BODY_REQUIRES_DATA_PLANE`，正文不再经 relay，
+  只给哈希/计数/数据面引用；relay-only 部署降级为“只能看到状态与哈希”，该降级已由用户确认接受。
+
+### 红线对齐
+
+- **`relay_e2e` 方案被否决并整体废弃**：E2E 密文过 relay 仍属“中转用户数据”，不满足 R2；
+  PlanB / 联合帧保持严格 P2P-only。
+- **口径纠正**：`command_argv` 属指令，按红线允许在派发控制面传输；结果信封不回显 argv 是
+  去冗余/减小攻击面，**不是**“argv 违反红线”；relay 结果守卫仍把 argv 列入拒绝属实现偏严。
+- **本轮未消除的红线差距（不美化，详见加固报告「红线对齐」一节）**：
+  1. 评审 `comment`、`findings[].text` 仍落盘并跨 relay 同步（`project-reviews.mjs`）；
+  2. 群聊明文与 E2E 密文仍在 relay 内存与 HTTP 链路流转（默认 off 只解决不落盘，中继本身还在），
+     彻底合规需迁到 `p2p`/`ssh`/`git`，属协议级改造；
+  3. 通知 `subject` 自由文本随快照持久化，定性待定；
+  4. `COMPARABLE_FIELDS` 残留 `diff_numstat`/`artifacts`/`tests`/`semantic_counts`；
+  5. `message-shards.mjs` 遗留分片路径仍 `{bytes, body:base64}` 带正文（不在受守卫入口）；
+  6. `state/tasks.mjs` 项目 artifact 记录裸 `bytes` 计数，operator 端点未接守卫；
+  7. 远控画面密文在显式开启后经 relay 内存过境（默认关闭）；
+  8. relay `createTask` 在 operator token 且无 `target_machines` 时仍可对全设备表 fan-out
+     （插件侧 POST 前已硬拒）；属协议契约变更，未动。
+
+### 验证
+
+- **声明套件全量**：**4622 tests / 4608 pass / 0 fail / 14 skip**，cancelled 0 / todo 0，
+  **exit 0**（367 文件 / 370 argv）；本机 Node **v24.21.0**。
+- **lint**：**0 errors / 328 warnings**，exit 0。
+- **entrypoints**：**8/8 PASS**；**mojibake** clean，阳性对照有效（同一规则集能检出故意构造的
+  乱码样本，干净 ASCII+CJK 不误伤）。
+- **定向 19 套件全绿**：ipv6-capability 10、ipv6-authority 14、result-envelope-control-plane 7、
+  lifecycle-result-envelope 13、pair-rendezvous 6、signal-proxy 7、joint-p2p-only 6、
+  lease-target-set 10、signature-unverifiable 5、provider-selfcheck 13、provider-node 6、
+  webrtc-deliver 10、show-me-fleet 20、fleet-target 60、transport-fields 28、stress 9、
+  merge-agent 17、pair-probe 20、server-contract 7。
+- **验收证据双校验**：`validateEvidence()` 实调 `{ok:true, errors:[]}` exit 0；
+  `test/evidence.test.mjs` **6/6** pass。
+- **过程说明**：中途曾出现 **75 fail**，根因是测试 harness 漏把 `D:\Program Files\Git\cmd` 加进
+  `PATH`，e2e 用例报 `git executable not found`；补齐 PATH 后 75 个全部消失。属环境夹具遗漏，
+  不是产品回归。
+- **版本一致性**：**3.9.3** 已在 7 处清单统一（`package.json`、`plugin.json`、
+  `.claude-plugin/plugin.json`、`.claude-plugin/marketplace.json` 三处、`codex/mcp-servers.toml`）。
+- **pending / 未验**：四机真机 P2P 闭环、代理环境实际进房、PlanB 真机闭环、IPv6 四机真机直连、
+  Teams 1 MB 数据面、Teams V2 五支柱；完整 `scripts/preflight.mjs` 本机未跑
+  （`SUITE_TIMEOUT_MS=30min`），打包/claims/CHANGELOG/证据工作流留 Linux release workflow；
+  `report.mjs:596` 聚合视图是否被二次落盘、`merge-worker.mjs` 组装的 tests tail 经注入
+  `complete()` 是否持久化，两项未核实。详见加固报告「未验证项」。
+- **发布状态**：本轮未执行任何发布动作（无 push / tag / Release / npm publish），只到“发布准备完毕”。
+
+### 舰队协作服务器：自助入网 + 事件读回 + 五机闭环
+
+- **新增 `POST /v1/members` / `GET /v1/members`**（`src/collab/handlers/members.mjs`）：
+  operator-only（403 `OPERATOR_REQUIRED`）；`machine_id` ≤128B、公钥必须 Ed25519 SPKI
+  （否则 422 `UNSUPPORTED_KEY_TYPE`）、`role ∈ {observer,worker,maintainer,owner}`；
+  同 id 同钥幂等回 `created:false`，换钥 409 `MEMBER_KEY_CONFLICT`；登记即落盘并写
+  `member.registered` 审计；只回 `public_key_fingerprint`，不回公钥正文。任意机器从此可
+  自助入网，不再需要“停服改 members.json”。
+- **新增 `GET /v1/projects/:projectId/events?since=&limit=`**（`src/collab/handlers/room.mjs`）：
+  非成员 403 `NOT_A_MEMBER`、项目不存在 404、`since` 严格大于、`limit` 1–500 默认 200；
+  返回 `events/next_seq/latest_seq/truncated/remaining/role`。客户端拿到闭环读回能力。
+- **修 `403 NOT_A_MEMBER`（kind 口径不一致）**：`findMember` 原按 `entry.kind === member.kind`
+  严格比对，而 operator 加成员写 `machine`、请求主体解析出 `member` → 已登记机器读自己的房间
+  也 403。`src/relay/project-room.mjs` 引入 `MACHINE_KINDS`/`sameKind()` 做同族等价，历史
+  数据零迁移。
+- **修写面缺成员校验**：`appendEvent` 原先不校验成员身份，任何已登记机器都能往任意 room 灌
+  事件。现在去重之后、域方法之前做成员校验，写面与读面同一把尺子。
+- **补指纹空值**：`recoverAll()` 对老快照里 `public_key_fingerprint` 为 null 的成员按 SPKI DER
+  sha256 重算补齐，`GET /v1/members` 不再回 null。
+- **测试**：`test/collab-fleet-enroll.test.mjs` 14 例（含“非成员写入 403 且事件不落库”、
+  “历史 `kind:'member'` 成员仍可用”）；`test/collab-*.test.mjs` + `test/project-room*.test.mjs`
+  共 **186 用例 0 fail**。
+- **真机证据**：`43.166.20.228` 二次部署后，TOFUTURE / HSD / IM2A / Mac mini / 云主机 五台
+  各自生成 Ed25519 身份、operator 登记入册（5 条成员记录全带指纹）、各自签名写入
+  `prj-0001-mx8z8ayf` 并各自读回，事件 seq 1–12 连续；`systemctl restart` 后事件与成员
+  仍在。跨网络 P2P 直连矩阵同期定稿为 1 direct / 9 blocked，因此“全舰队联网协同”落在
+  协作面而非媒体面。详见 `docs/COLLAB-SERVER-DEPLOY.md`。
+
+
 ## [3.9.2] — 2026-12-03
 
 > 3.9.2 下线备份与还原能力：删除 `dsh-backup`、`dsh-backup-plugin`、`restore` 三个

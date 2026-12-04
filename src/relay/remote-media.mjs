@@ -15,6 +15,8 @@ export const REMOTE_MEDIA_CODE = Object.freeze({
   TOO_LARGE: 'REMOTE_MEDIA_TOO_LARGE',
   NOT_FOUND: 'REMOTE_MEDIA_NOT_FOUND',
   EXPIRED: 'REMOTE_MEDIA_EXPIRED',
+  TOO_MANY_SESSIONS: 'REMOTE_MEDIA_TOO_MANY_SESSIONS',
+  DISABLED: 'REMOTE_MEDIA_DISABLED',
 });
 
 /**
@@ -24,16 +26,52 @@ export const REMOTE_MEDIA_CODE = Object.freeze({
  */
 export const DEFAULT_REMOTE_MEDIA_MAX_BYTES = 100 * 1024;
 export const DEFAULT_REMOTE_MEDIA_TTL_MS = 15_000;
+/** Hard ceiling on concurrent broker sessions; worst in-memory ciphertext ≈ 256 × 100 KiB. */
+export const DEFAULT_REMOTE_MEDIA_MAX_SESSIONS = 256;
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 /**
- * @param {{maxBytes?: number, ttlMs?: number, now?: () => number}} [options]
+ * Disabled broker: the frame relay is off by default (design §3.7). No session map is instantiated and no frame can be
+ * accepted or served; every mutating/reading call refuses with `REMOTE_MEDIA_DISABLED`, and `guard()` returns the 404
+ * response shape the route layer sends. A 404 (not 403) reports the capability as absent rather than unauthorized.
+ */
+function disabledBroker({ maxBytes, ttlMs, maxSessions }) {
+  const disabled = () => ({ ok: false, code: REMOTE_MEDIA_CODE.DISABLED });
+  return {
+    enabled: false,
+    maxBytes,
+    ttlMs,
+    maxSessions,
+    open: disabled,
+    put: disabled,
+    take: disabled,
+    close() { /* no sessions exist to close */ },
+    stats: () => ({ enabled: false, sessions: 0, maxBytes, ttlMs, maxSessions }),
+    guard: () => ({
+      status: 404,
+      ok: false,
+      error: { code: REMOTE_MEDIA_CODE.DISABLED, message: 'remote frame relay is disabled on this relay' },
+    }),
+  };
+}
+
+/**
+ * @param {{maxBytes?: number, ttlMs?: number, maxSessions?: number, allowRemoteFrame?: boolean, now?: () => number}} [options]
+ *   `allowRemoteFrame` defaults to `false`: the broker is a disabled facade that keeps no session state. When explicitly
+ *   `true`, the in-memory broker keeps one newest frame per session under the byte, TTL and session-count caps.
  */
 export function createRemoteMediaBroker(options = {}) {
+  const enabled = options?.allowRemoteFrame === true;
   const maxBytes = Number.isInteger(options.maxBytes) ? options.maxBytes : DEFAULT_REMOTE_MEDIA_MAX_BYTES;
   const ttlMs = Number.isInteger(options.ttlMs) ? options.ttlMs : DEFAULT_REMOTE_MEDIA_TTL_MS;
+  const maxSessions = Number.isInteger(options.maxSessions) && options.maxSessions > 0
+    ? options.maxSessions
+    : DEFAULT_REMOTE_MEDIA_MAX_SESSIONS;
   const now = typeof options.now === 'function' ? options.now : Date.now;
+
+  if (!enabled) return disabledBroker({ maxBytes, ttlMs, maxSessions });
+
   const sessions = new Map();
 
   const prune = () => {
@@ -42,12 +80,18 @@ export function createRemoteMediaBroker(options = {}) {
   };
 
   return {
+    enabled: true,
     maxBytes,
     ttlMs,
+    maxSessions,
     /** Open or refresh a session addressed to one target machine. */
     open(sessionId, targetMachineId) {
       if (typeof sessionId !== 'string' || sessionId === '' || typeof targetMachineId !== 'string' || targetMachineId === '') {
         return { ok: false, code: REMOTE_MEDIA_CODE.BAD_SESSION };
+      }
+      prune();
+      if (sessions.size >= maxSessions) {
+        return { ok: false, code: REMOTE_MEDIA_CODE.TOO_MANY_SESSIONS };
       }
       sessions.set(sessionId, { target: targetMachineId, frame: null, expiresAt: now() + ttlMs });
       return { ok: true, code: REMOTE_MEDIA_CODE.OK, session_id: sessionId, target: targetMachineId };
@@ -76,7 +120,8 @@ export function createRemoteMediaBroker(options = {}) {
       return { ok: true, code: REMOTE_MEDIA_CODE.OK, ...frame };
     },
     close(sessionId) { sessions.delete(sessionId); },
-    stats() { prune(); return { sessions: sessions.size, maxBytes, ttlMs }; },
+    stats() { prune(); return { enabled: true, sessions: sessions.size, maxBytes, ttlMs, maxSessions }; },
+    guard: () => null,
   };
 }
 

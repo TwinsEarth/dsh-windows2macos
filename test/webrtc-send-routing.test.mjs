@@ -73,7 +73,7 @@ function makePool({ behaviour = {}, iceServers = [TURN], cooldownMs = 60_000, me
 describe('multi-path send routing', () => {
   it('hot-switches a failed send to the forced-relay plan and retries inside the same call', async () => {
     const { pool, builds } = makePool({ behaviour: { p2p: 'fail' } });
-    const sent = await pool.send('machine-b', 'hello');
+    const sent = await pool.send('machine-b', '{"type":"p2p.ping","v":1}');
 
     assert.equal(sent.ok, true, JSON.stringify(sent));
     assert.equal(sent.via, 'turn');
@@ -102,7 +102,7 @@ describe('multi-path send routing', () => {
 
   it('does not switch away from a frame-level failure', async () => {
     const { pool, builds } = makePool({ behaviour: { p2p: 'frame' } });
-    const sent = await pool.send('machine-b', 'hello');
+    const sent = await pool.send('machine-b', '{"type":"p2p.ping","v":1}');
 
     assert.equal(sent.ok, false);
     assert.equal(sent.code, 'WEBRTC_FRAME_TOO_LARGE');
@@ -114,7 +114,7 @@ describe('multi-path send routing', () => {
 
   it('returns the last real failure once every plan has failed', async () => {
     const { pool, builds } = makePool({ behaviour: { p2p: 'fail', turn: 'fail' } });
-    const sent = await pool.send('machine-b', 'hello');
+    const sent = await pool.send('machine-b', '{"type":"p2p.ping","v":1}');
 
     assert.equal(sent.ok, false);
     assert.equal(sent.code, 'WEBRTC_NOT_READY');
@@ -130,7 +130,7 @@ describe('multi-path send routing', () => {
 
   it('keeps its single usable plan when no TURN server is configured', async () => {
     const { pool, builds } = makePool({ behaviour: { p2p: 'fail' }, iceServers: [STUN] });
-    const sent = await pool.send('machine-b', 'hello');
+    const sent = await pool.send('machine-b', '{"type":"p2p.ping","v":1}');
 
     assert.equal(sent.ok, false);
     // The honest headline is the send failure, not "this plan needs TURN".
@@ -147,11 +147,11 @@ describe('multi-path send routing', () => {
 
   it('probes the preferred plan again after the cooldown, and stays on relay if it still fails', async () => {
     const { pool, builds } = makePool({ behaviour: { p2p: 'fail' }, cooldownMs: 0 });
-    const first = await pool.send('machine-b', 'one');
+    const first = await pool.send('machine-b', '{"type":"p2p.ping","seq":1}');
     assert.equal(first.ok, true);
     assert.equal(first.via, 'turn');
 
-    const second = await pool.send('machine-b', 'two');
+    const second = await pool.send('machine-b', '{"type":"p2p.ping","seq":2}');
     assert.equal(second.ok, true);
     assert.equal(second.via, 'turn');
     assert.equal(second.switched, true, 'the probe retries p2p, fails, and switches back');
@@ -166,7 +166,7 @@ describe('multi-path send routing', () => {
     const counts = [];
     const metrics = { inc: (name, labels) => counts.push({ name, labels }) };
     const { pool } = makePool({ behaviour: { p2p: 'fail' }, metrics });
-    await pool.send('machine-b', 'hello');
+    await pool.send('machine-b', '{"type":"p2p.ping","v":1}');
     assert.deepEqual(
       counts.filter((entry) => entry.name === 'wm_transport_send_route_total').map((entry) => entry.labels),
       [

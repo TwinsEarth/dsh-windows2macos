@@ -36,6 +36,22 @@ export const MODE_PLAN_A = 'planA';
 export const MODE_PLAN_B = 'planB';
 export const MODES = Object.freeze([MODE_PLAN_A, MODE_PLAN_B]);
 
+/** 形状/协议类失败不可重试；网络/不可用/超时类失败可重试。 */
+const NON_RETRYABLE_CODES = new Set([
+  'JOINT_FRAME_TOO_LARGE',
+  'JOINT_FRAME_INVALID',
+  'JOINT_FRAME_TYPE_INVALID',
+  'JOINT_FRAME_ID_MISMATCH',
+  'JOINT_FRAME_NOT_JSON',
+  'JOINT_FRAME_UNKNOWN',
+]);
+
+/** 一个交付失败码是否值得重试：形状/协议问题重试无意义，网络/不可用/超时可以。 */
+export function classifyDeliveryRetryable(code) {
+  if (typeof code !== 'string' || code === '') return true;
+  return !NON_RETRYABLE_CODES.has(code);
+}
+
 /** 用户口径：PlanB 方案收集窗口固定 10 分钟；到点后不再接收新方案。 */
 export const PROPOSAL_WINDOW_MS = 10 * 60 * 1000;
 /** 用户口径：执行期每 30 分钟必须有一次进度。 */

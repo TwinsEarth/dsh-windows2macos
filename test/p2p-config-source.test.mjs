@@ -8,6 +8,7 @@ import {
   CONFIG_FILE_FORMAT,
   readPoolConfigFile,
   resolvePoolConfig,
+  turnServersFromEnv,
   writePoolConfigFile,
 } from '../src/p2p/config-source.mjs';
 import { extractRowConfig, parseYaml } from '../src/p2p/yaml.mjs';
@@ -282,5 +283,61 @@ describe('w2m p2p doctor', () => {
     assert.equal(result.config_source, 'config_file');
     assert.equal(result.config_file_present, true);
     assert.equal(result.signal_token_present, true);
+  });
+});
+
+describe('operator TURN override from the environment', () => {
+  it('parses a comma-separated turn URL list and keeps credentials out of the URL', () => {
+    assert.equal(turnServersFromEnv({}), null);
+    assert.equal(turnServersFromEnv({ W2M_TURN_URL: '   ' }), null);
+    assert.equal(turnServersFromEnv({ W2M_TURN_URL: 'stun:1.2.3.4:3478' }), null);
+    assert.deepEqual(
+      turnServersFromEnv({
+        W2M_TURN_URL: 'stun:1.2.3.4:3478, turn:5.6.7.8:3478?transport=udp',
+        W2M_TURN_USER: 'w2m-tof',
+        W2M_TURN_PASS: 'unit-pass',
+      }),
+      {
+        urls: ['turn:5.6.7.8:3478?transport=udp'],
+        username: 'w2m-tof',
+        credential: 'unit-pass',
+      },
+    );
+  });
+
+  it('lets the environment replace a stale profile TURN row', () => {
+    const resolved = resolvePoolConfig({
+      profileConfig: {
+        signalUrl: 'ws://profile.example/ws',
+        signalToken: 'profile-token',
+        turnServers: [{ urls: ['turn:43.142.74.71:3479'], username: 'old', credential: 'old' }],
+        allowRelay: true,
+      },
+      fileConfig: {},
+      env: {
+        W2M_TURN_URL: 'turn:43.166.20.228:3478?transport=udp',
+        W2M_TURN_USER: 'w2m-tof',
+        W2M_TURN_PASS: 'unit-pass',
+      },
+    });
+    assert.equal(resolved.turn_source, 'env');
+    assert.deepEqual(resolved.config.turnServers, [
+      { urls: ['turn:43.166.20.228:3478?transport=udp'], username: 'w2m-tof', credential: 'unit-pass' },
+    ]);
+    // The signal pair keeps profile precedence: its URL and token are a pair.
+    assert.equal(resolved.config.signalUrl, 'ws://profile.example/ws');
+    assert.equal(resolved.config_source, 'profile');
+    assert.equal(resolved.config.allowRelay, true);
+  });
+
+  it('leaves the profile TURN row alone when the environment is silent', () => {
+    const resolved = resolvePoolConfig({
+      profileConfig: { turnServers: [{ urls: ['turn:43.142.74.71:3479'] }], allowRelay: false },
+      fileConfig: {},
+      env: {},
+    });
+    assert.equal(resolved.turn_source, 'none');
+    assert.deepEqual(resolved.config.turnServers, [{ urls: ['turn:43.142.74.71:3479'] }]);
+    assert.equal(resolved.config.allowRelay, false);
   });
 });

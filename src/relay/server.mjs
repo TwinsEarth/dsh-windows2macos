@@ -1,4 +1,5 @@
 import { guardBlobRoute, guardResultEnvelope, guardTaskBody } from './redline-guard.mjs';
+import { assertControlEnvelope } from '../util/redline-core.mjs';
 import { CLUSTER_ROUTES, createClusterSync } from './cluster-sync.mjs';
 import { createChatStore } from './chat-store.mjs';
 import { exportProjectState, mergeProjectState } from './project-sync.mjs';
@@ -88,6 +89,7 @@ import { createJoinChallenges } from './join-challenge.mjs';
 import { createAdmission } from './admission.mjs';
 import { Persistence } from './persistence.mjs';
 import { PeerRegistry } from './peers.mjs';
+import { PeerInviteStore } from './state/peer-invites.mjs';
 import { aggregateTask, buildReport, taskProgress } from './report.mjs';
 import { renderMetrics, METRICS_CONTENT_TYPE } from './metrics.mjs';
 import { createRelayMergeWorkerService } from './merge-worker-service.mjs';
@@ -445,6 +447,9 @@ export class RelayServer {
     // v0.3.9: P2P signalling. Ephemeral by design -- see src/relay/peers.mjs.
     this.peers = options.peers ?? new PeerRegistry({ nowMs: () => this.state.nowMs() });
 
+    // v3.9.3: bounded pairing invites. Control-plane rendezvous only; see src/relay/state/peer-invites.mjs.
+    this.invites = options.invites ?? new PeerInviteStore({ nowMs: () => this.state.nowMs() });
+
     this.relayId = this.state.relayId;
     this._startedAtMs = this.state.nowMs();
 
@@ -468,6 +473,7 @@ export class RelayServer {
         this.chatStore = createChatStore({
           dir: this.persistence.dir,
           now: () => this.state.nowMs(),
+          ...(typeof options.chatStoreMode === 'string' ? { chatStoreMode: options.chatStoreMode } : {}),
           ...(Number.isFinite(options.cluster?.chatRetentionDays) ? { retentionDays: options.cluster.chatRetentionDays } : {}),
           ...(Number.isFinite(options.cluster?.chatHardCapBytes) ? { hardCapBytes: options.cluster.chatHardCapBytes } : {}),
         });
@@ -1220,6 +1226,14 @@ export class RelayServer {
       if (taskGuard.ok !== true) {
         return sendJson(res, taskGuard.status, taskGuard.body);
       }
+      const controlPlane = assertControlEnvelope(body);
+      if (controlPlane.ok !== true) {
+        return sendJson(res, controlPlane.status, {
+          protocol_version: PROTOCOL_VERSION,
+          ok: false,
+          error: { code: controlPlane.code, detail: controlPlane.detail },
+        });
+      }
       const result = this.state.createTask(body);
       return sendJson(res, 200, result);
     }
@@ -1859,6 +1873,14 @@ export class RelayServer {
       const sessionId = decodeURIComponent(readMatch[1]);
       if (method === 'PUT') {
         const body = takeJson();
+        const controlPlane = assertControlEnvelope(body);
+        if (controlPlane.ok !== true) {
+          return sendJson(res, controlPlane.status, {
+            protocol_version: PROTOCOL_VERSION,
+            ok: false,
+            error: { code: controlPlane.code, detail: controlPlane.detail },
+          });
+        }
         const markInput = {
           at_ms: Number.isFinite(body.at_ms) ? body.at_ms : this.state.nowMs(),
           message_id: typeof body.message_id === 'string' ? body.message_id : null,
@@ -1901,18 +1923,21 @@ export class RelayServer {
     }
     if (method === 'POST' && path === '/v1/result') {
       const body = takeJson();
-      // B1 方案 A：window 模式接收旧信封（含 argv/head）并投影后存储；enforce 才硬拒。
-    const dataPlaneGuardMode = String(process.env.W2M_DATA_PLANE_GUARD ?? 'window');
-    // decision 5: enforce is not allowed. The flag is read and reported, but never changes behaviour.
-    if (dataPlaneGuardMode === 'enforce' && this.allowDataPlaneGuardEnforce === true) {
+      // Default: hard-refuse any result envelope carrying data-plane fields (stdout/stderr heads,
+      // command argv, untracked, diff numstat, blob pointers, ...). The legacy window that accepted
+      // old envelopes and projected them is explicit opt-in only: W2M_DATA_PLANE_GUARD=window. It is
+      // logged as a written waiver and annotated on the response; there is no silent bypass.
+      const dataPlaneGuardMode = String(process.env.W2M_DATA_PLANE_GUARD ?? 'enforce');
       const resultGuard = guardResultEnvelope(body);
-      if (resultGuard.ok !== true) {
+      if (resultGuard.ok !== true && dataPlaneGuardMode !== 'window') {
         return sendJson(res, resultGuard.status, resultGuard.body);
       }
-    }
-    const result = this.state.submitResult(body);
+      if (resultGuard.ok !== true) {
+        this._log(`[w2m-rabbit] !! W2M_DATA_PLANE_GUARD=window: legacy result envelope accepted after projection; refused fields: ${JSON.stringify(resultGuard.body?.detail?.fields ?? [])}`);
+      }
+      const result = this.state.submitResult(body);
       const { _instanceKey, ...clean } = result;
-      return sendJson(res, 200, clean);
+      return sendJson(res, 200, { ...clean, ...(dataPlaneGuardMode === 'window' ? { data_plane_guard: 'window' } : {}) });
     }
 
     if (method === 'GET' && path === '/v1/devices') {
@@ -1983,6 +2008,84 @@ export class RelayServer {
       } catch (error) {
         throw new ProtocolError('BAD_REQUEST', error.message, { code: error.code ?? 'BAD_ANNOUNCEMENT' });
       }
+    }
+
+    /* ---- v3.9.3 P2P pairing invites (control plane only) ---- */
+    const inviteMatch = /^\/v1\/peer\/invite\/([^/]+)\/(accept|decline|status)$/.exec(path);
+    if (method === 'POST' && path === '/v1/peer/invite') {
+      const body = takeJson();
+      try {
+        // `device.machine_id` is the sender, never a body field: a paired machine may only invite
+        // for itself, or it could aim a third party at a room. The body carries the target + the
+        // deterministic room/role the sender derived locally.
+        const invite = this.invites.issue({
+          from: device.machine_id,
+          to: body?.to,
+          room: body?.room,
+          host: body?.host,
+          protocol: body?.protocol,
+          ...(Number.isInteger(body?.ttl_ms) ? { ttlMs: body.ttl_ms } : {}),
+        });
+        return sendJson(res, 200, {
+          protocol_version: PROTOCOL_VERSION,
+          rabbit_time: this.state.nowIso(),
+          invite,
+        });
+      } catch (error) {
+        throw new ProtocolError('BAD_REQUEST', error.message, { code: error.code ?? 'INVITE_REFUSED' });
+      }
+    }
+
+    if (method === 'GET' && path === '/v1/peer/invites') {
+      return sendJson(res, 200, {
+        protocol_version: PROTOCOL_VERSION,
+        rabbit_time: this.state.nowIso(),
+        invites: this.invites.listFor(device.machine_id),
+      });
+    }
+
+    if (inviteMatch !== null) {
+      const inviteId = decodeURIComponent(inviteMatch[1]);
+      const action = inviteMatch[2];
+      if (action === 'status' && method === 'GET') {
+        const status = this.invites.status(inviteId);
+        if (status === null) {
+          throw new ProtocolError('NOT_FOUND', 'unknown or settled invite', { code: 'INVITE_NOT_FOUND' });
+        }
+        return sendJson(res, 200, {
+          protocol_version: PROTOCOL_VERSION,
+          rabbit_time: this.state.nowIso(),
+          invite: { id: inviteId, ...status },
+        });
+      }
+      if (action === 'accept' && method === 'POST') {
+        const accepted = this.invites.accept(inviteId, device.machine_id);
+        if (accepted === null) {
+          throw new ProtocolError('NOT_FOUND', 'unknown, settled or expired invite', {
+            code: 'INVITE_NOT_FOUND',
+          });
+        }
+        return sendJson(res, 200, {
+          protocol_version: PROTOCOL_VERSION,
+          rabbit_time: this.state.nowIso(),
+          invite: accepted,
+        });
+      }
+      if (action === 'decline' && method === 'POST') {
+        const body = takeJson();
+        const declined = this.invites.decline(inviteId, device.machine_id, body?.reason);
+        if (declined === null) {
+          throw new ProtocolError('NOT_FOUND', 'unknown, settled or expired invite', {
+            code: 'INVITE_NOT_FOUND',
+          });
+        }
+        return sendJson(res, 200, {
+          protocol_version: PROTOCOL_VERSION,
+          rabbit_time: this.state.nowIso(),
+          invite: declined,
+        });
+      }
+      throw new ProtocolError('BAD_REQUEST', 'unsupported invite action', { action });
     }
 
     if (method === 'GET' && peerReadMatch) {
@@ -2098,6 +2201,14 @@ export class RelayServer {
       this.remoteRequests ??= createRemoteRequestBroker();
       if (method === 'POST') {
         const body = takeJson();
+        const controlPlane = assertControlEnvelope(body);
+        if (controlPlane.ok !== true) {
+          return sendJson(res, controlPlane.status, {
+            protocol_version: PROTOCOL_VERSION,
+            ok: false,
+            error: { code: controlPlane.code, detail: controlPlane.detail },
+          });
+        }
         const target = typeof body?.target === 'string' ? body.target : '';
         if (target === '' || this.state.devices.get(target)?.fleet_id !== device.fleet_id) {
           return sendJson(res, 403, { protocol_version: PROTOCOL_VERSION, ok: false, error: { code: 'REMOTE_REQUEST_BAD', message: 'target is not in this fleet' } });
@@ -2130,6 +2241,14 @@ export class RelayServer {
       this.remoteRequests ??= createRemoteRequestBroker();
       if (method === 'POST') {
         const body = takeJson();
+        const controlPlane = assertControlEnvelope(body);
+        if (controlPlane.ok !== true) {
+          return sendJson(res, controlPlane.status, {
+            protocol_version: PROTOCOL_VERSION,
+            ok: false,
+            error: { code: controlPlane.code, detail: controlPlane.detail },
+          });
+        }
         const target = typeof body?.target === 'string' ? body.target : '';
         if (target !== device.machine_id) {
           return sendJson(res, 403, { protocol_version: PROTOCOL_VERSION, ok: false, error: { code: 'REMOTE_ACK_BAD', message: 'only the target may answer' } });
@@ -2214,6 +2333,14 @@ export class RelayServer {
         });
       }
       const body = takeJson();
+      const controlPlane = assertControlEnvelope(body);
+      if (controlPlane.ok !== true) {
+        return sendJson(res, controlPlane.status, {
+          protocol_version: PROTOCOL_VERSION,
+          ok: false,
+          error: { code: controlPlane.code, detail: controlPlane.detail },
+        });
+      }
       // A deleted session id is retired: `load()` filters its history forever, so accepting a new message would report
       // success for a message that is invisible after the next restart. (Reachable only through the relay-level delete
       // path / cluster tombstone; there is no device-facing delete route in this merge.)

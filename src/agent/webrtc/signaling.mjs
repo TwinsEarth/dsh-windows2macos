@@ -20,6 +20,7 @@ import { randomBytes } from 'node:crypto';
 
 import { MAX_SIGNAL_BYTES, WEBRTC_PROTOCOL, parseBoundedJson, stringifyBounded } from './protocol.mjs';
 import { negotiateTransportCapabilities, TRANSPORT_CAPABILITY_KEYS } from './path-class.mjs';
+import { SIGNAL_PROXY_CODE } from './signal-socket-factory.mjs';
 
 /** Named signaling failures. */
 export const SIGNAL_CODE = Object.freeze({
@@ -220,6 +221,8 @@ export class SignalingClient extends EventEmitter {
    * @param {number} [options.heartbeatMs]
    * @param {Record<string, boolean>} [options.capabilities] Transport capabilities to advertise.
    * @param {() => number} [options.now]
+   * @param {object} [options.socketFactory] Optional signal socket factory (proxy-aware). When
+   *   present it replaces the direct `WebSocketImpl` constructor for this socket.
    */
   constructor({
     url,
@@ -232,6 +235,7 @@ export class SignalingClient extends EventEmitter {
     heartbeatMs = 25_000,
     capabilities = null,
     now = Date.now,
+    socketFactory = null,
   }) {
     super();
     this.url = url;
@@ -239,6 +243,7 @@ export class SignalingClient extends EventEmitter {
     this.role = role;
     this.peerId = peerId;
     this.WebSocketImpl = WebSocketImpl;
+    this.socketFactory = typeof socketFactory === 'object' && socketFactory !== null ? socketFactory : null;
     this.connectTimeoutMs = connectTimeoutMs;
     this.joinTimeoutMs = joinTimeoutMs;
     this.heartbeatMs = heartbeatMs;
@@ -248,6 +253,7 @@ export class SignalingClient extends EventEmitter {
     this.now = now;
 
     this.socket = null;
+    this.socketDiagnostics = null;
     this.state = 'idle';
     this.peer = null;
     this.joinedAt = null;
@@ -322,19 +328,7 @@ export class SignalingClient extends EventEmitter {
         });
       }, this.connectTimeoutMs);
       timer.unref?.();
-      let socket;
-      try {
-        socket = new this.WebSocketImpl(this.url);
-      } catch (error) {
-        this.state = 'closed';
-        finish({
-          ok: false,
-          code: SIGNAL_CODE.BAD_URL,
-          detail: error instanceof Error ? error.message : String(error),
-        });
-        return;
-      }
-      this.socket = socket;
+      const attachHandlers = (socket) => {
       const onOpen = () => {
         this.state = 'joining';
         this.openedAt = this.now();
@@ -426,6 +420,45 @@ export class SignalingClient extends EventEmitter {
         socket.onerror = onError;
         socket.onclose = onClose;
       }
+      };
+      void (async () => {
+        let socket;
+        if (this.socketFactory !== null) {
+          const made = await this.socketFactory.create(this.url);
+          this.socketDiagnostics = made?.diagnostics ?? null;
+          if (made?.ok !== true) {
+            this.state = 'closed';
+            finish({
+              ok: false,
+              code: made?.code ?? SIGNAL_PROXY_CODE.SOCKET_FAILED,
+              detail: made?.detail ?? 'signal socket refused',
+            });
+            return;
+          }
+          socket = made.socket;
+        } else {
+          try {
+            socket = new this.WebSocketImpl(this.url);
+          } catch (error) {
+            this.state = 'closed';
+            finish({
+              ok: false,
+              code: SIGNAL_CODE.BAD_URL,
+              detail: error instanceof Error ? error.message : String(error),
+            });
+            return;
+          }
+        }
+        this.socket = socket;
+        attachHandlers(socket);
+      })().catch((error) => {
+        this.state = 'closed';
+        finish({
+          ok: false,
+          code: SIGNAL_CODE.SEND_FAILED,
+          detail: error instanceof Error ? error.message : String(error),
+        });
+      });
     });
     return this.pendingConnect;
   }
@@ -508,6 +541,7 @@ export class SignalingClient extends EventEmitter {
       peer_id: this.peerId,
       peer: this.peer,
       url: redactSignalingUrl(this.url),
+      signal_socket: this.socketDiagnostics,
       joined_at: this.joinedAt,
       opened_at: this.openedAt,
       capabilities: this.capabilities,
