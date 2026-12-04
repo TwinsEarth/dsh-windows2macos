@@ -18,7 +18,7 @@ import {
   frameSha256,
   validateRelayFrame,
   verifyRelayFrame,
-} from '../src/plugin/fleet-joint/relay-frame.mjs';
+} from '../src/util/joint-frame.mjs';
 
 function keypair() {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
@@ -296,3 +296,4 @@ describe('joint relay HTTP route', () => {
     assert.equal(health.features.includes('joint-relay-v1'), true);
   });
 });
+

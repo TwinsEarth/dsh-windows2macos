@@ -58,7 +58,7 @@ import {
 } from './protocol.mjs';
 import { buildFrame, FRAME_TYPE, parseFrame } from './p2p-bus.mjs';
 import { resolveCollabPolicy, negotiateRoute } from './collab-policy.mjs';
-import { parseRelayFrame } from './relay-frame.mjs';
+import { parseRelayFrame } from '../../util/joint-frame.mjs';
 function fingerprintRound(round) {
   return publicRound(round);
 }
@@ -3122,3 +3122,4 @@ export class FleetJointService {
 export function createFleetJointService(options) {
   return new FleetJointService(options);
 }
+

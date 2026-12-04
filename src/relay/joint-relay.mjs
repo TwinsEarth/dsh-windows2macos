@@ -10,7 +10,7 @@ import {
   JOINT_RELAY_MAX_FRAME_BYTES,
   validateRelayFrame,
   verifyRelayFrame,
-} from '../plugin/fleet-joint/relay-frame.mjs';
+} from '../util/joint-frame.mjs';
 
 function failure(code, detail = {}) {
   return { ok: false, code, detail };
@@ -224,3 +224,4 @@ export const JOINT_ERROR_STATUS = Object.freeze({
 export function jointStatusFor(code) {
   return JOINT_ERROR_STATUS[code] ?? 400;
 }
+

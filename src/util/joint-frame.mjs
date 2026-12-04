@@ -13,8 +13,8 @@
  */
 import { createHash, sign, verify } from 'node:crypto';
 
-import { canonicalJson } from '../../util/canonical-json.mjs';
-import { publicKeyFromBase64 } from '../../util/envelope-signature.mjs';
+import { canonicalJson } from './canonical-json.mjs';
+import { publicKeyFromBase64 } from './envelope-signature.mjs';
 
 export const JOINT_RELAY_FRAME_VERSION = 1;
 export const JOINT_RELAY_KIND = 'w2m.joint.relay';

@@ -2,7 +2,7 @@
  * Client side of the `w2m.joint.relay/1` control bus.
  *
  * The bus is a thin, bounded HTTP client. It never builds a frame, never decides what a round
- * means, and never parses content: the caller signs a frame with `relay-frame.mjs` and the bus puts
+ * means, and never parses content: the caller signs a frame with `joint-frame.mjs` and the bus puts
  * those bytes on the relay. A failure is a value, not an exception, because the PlanB service must
  * be able to say "relay unavailable, fail closed" without a stack trace.
  *
@@ -10,7 +10,7 @@
  * errors, 429 and 5xx. A 4xx validation refusal is never retried -- re-sending the same malformed
  * frame would only waste the round's quota.
  */
-import { validateRelayFrame } from './relay-frame.mjs';
+import { validateRelayFrame } from '../../util/joint-frame.mjs';
 
 const RETRY_DELAYS_MS = Object.freeze([500, 1000, 2000, 4000, 8000]);
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -136,3 +136,4 @@ export class JointRelayBus {
     return this._request('GET', '/v1/joint/rounds');
   }
 }
+

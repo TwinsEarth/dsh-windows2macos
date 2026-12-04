@@ -16,7 +16,7 @@ import {
   buildRelayFrame,
   frameSha256,
   JOINT_RELAY_FRAME_TYPES,
-} from './relay-frame.mjs';
+} from '../../util/joint-frame.mjs';
 import { projectRound, roundStateFrameBody } from './relay-projection.mjs';
 
 function fail(code, detail = {}) {
@@ -381,3 +381,4 @@ export class JointRelayControl {
 }
 
 export { proposalPayload, reportPayload, rationalePayload };
+

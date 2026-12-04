@@ -1282,7 +1282,7 @@ negotiating ──ok──▶ active
 
 | 文件                                            | 职责                                                                    |
 | --------------------------------------------- | --------------------------------------------------------------------- |
-| `src/plugin/fleet-joint/relay-frame.mjs`      | 帧 schema、canonical、frame\_id、签名 / 验签、字段白名单、递归黑名单                      |
+| `src/util/joint-frame.mjs`                    | 帧 schema、canonical、frame\_id、签名 / 验签、字段白名单、递归黑名单（relay 与 plugin 共享，避免 relay→plugin 上行依赖） |
 | `src/plugin/fleet-joint/relay-bus.mjs`        | `/v1/joint/**` 客户端：publish/read/head/ack/results；重试 / 退避；只接受控制帧       |
 | `src/plugin/fleet-joint/content-store.mjs`    | git blob 发布 / 拉取 / 校验；repo host 检查；固定 commit message                  |
 | `src/plugin/fleet-joint/relay-projection.mjs` | 完整 round → 控制投影；`state_sha256`；禁止正文                                   |

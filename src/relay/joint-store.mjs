@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { canonicalJson } from '../util/canonical-json.mjs';
-import { frameSha256 } from '../plugin/fleet-joint/relay-frame.mjs';
+import { frameSha256 } from '../util/joint-frame.mjs';
 
 export const JOINT_STORE_DIR_NAME = 'joint';
 export const JOINT_ROUND_MAX_FRAMES = 512;
@@ -440,3 +440,4 @@ function summary(round) {
     participants: round.participants ?? [],
   };
 }
+

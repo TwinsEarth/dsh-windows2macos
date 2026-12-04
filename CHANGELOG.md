@@ -56,6 +56,10 @@ All notable changes to this project are documented here.
 - **真实链路验证**：本机拉起真实 relay + 本地 bare git remote，经真实 `JointRelayBus`
   完成 `open → proposal → scoring_open → ballot → tally → report → close` 7 帧，
   全部 offset 递增且 relay 响应中不含提案正文/摘要；`test/joint-relay.test.mjs` 11/11。
+- **层模型与测试接线**：帧 schema/签名模块放在 `src/util/joint-frame.mjs`，relay 与 plugin
+  共用，避免 `relay → plugin` 上行依赖；17 个盘上存在但未被 npm script 命名的套件
+  （collab、ipv6、fleet-joint-p2p-only、lifecycle 等）已接入 `test`/`test:all`，
+  预检不再出现 “A test that does not run protects nothing”。
 
 ### 已知边界
 

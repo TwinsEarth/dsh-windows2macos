@@ -90,7 +90,7 @@ import { createAdmission } from './admission.mjs';
 import { Persistence } from './persistence.mjs';
 import { JointStore } from './joint-store.mjs';
 import { JointRelay, jointStatusFor } from './joint-relay.mjs';
-import { JOINT_RELAY_MAX_FRAME_BYTES } from '../plugin/fleet-joint/relay-frame.mjs';
+import { JOINT_RELAY_MAX_FRAME_BYTES } from '../util/joint-frame.mjs';
 import { PeerRegistry } from './peers.mjs';
 import { PeerInviteStore } from './state/peer-invites.mjs';
 import { aggregateTask, buildReport, taskProgress } from './report.mjs';
@@ -3106,5 +3106,6 @@ export {
   rfc3339,
 };
 export default createRelayServer;
+
 
 
