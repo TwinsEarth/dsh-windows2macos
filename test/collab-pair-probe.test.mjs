@@ -12,6 +12,7 @@ import { after, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
@@ -44,7 +45,7 @@ function fakeTransportFactory(network) {
 }
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
-const TMP_ROOT = process.env.TMP ?? process.env.TEMP ?? join(ROOT, 'tmp');
+const TMP_ROOT = process.env.TMP ?? process.env.TEMP ?? tmpdir();
 
 const scratchDirs = [];
 
