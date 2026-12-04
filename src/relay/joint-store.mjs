@@ -151,10 +151,17 @@ export class JointStore {
       try {
         entry = JSON.parse(line);
       } catch (err) {
-        this.warn(`joint log line unreadable for ${roundId}: ${err.message}`);
-        continue;
+        const corrupt = new Error(`joint log line unreadable for ${roundId}: ${err.message}`);
+        corrupt.code = 'JOINT_RELAY_LOG_CORRUPT';
+        corrupt.round_id = roundId;
+        throw corrupt;
       }
-      if (!isObject(entry) || !isObject(entry.frame)) continue;
+      if (!isObject(entry) || !isObject(entry.frame)) {
+        const corrupt = new Error(`joint log entry invalid for ${roundId}`);
+        corrupt.code = 'JOINT_RELAY_LOG_CORRUPT';
+        corrupt.round_id = roundId;
+        throw corrupt;
+      }
       applyToIndex(round, entry.frame, Number(entry.bytes) || byteLength(entry.frame), Number(entry.at_ms) || round.created_at_ms);
     }
     return round;
@@ -246,8 +253,15 @@ export class JointStore {
     const round = this.loadRound(frame.round_id);
     if (round === null) return failure('JOINT_RELAY_ROUND_NOT_FOUND', { round_id: frame.round_id });
     if (round.state !== 'open') return failure('JOINT_RELAY_ROUND_CLOSED', { round_id: frame.round_id });
-    if (round.frame_ids.includes(frame.frame_id)) {
-      return failure('JOINT_RELAY_DUPLICATE_FRAME', { frame_id: frame.frame_id });
+    const duplicateOffset = round.frame_ids.indexOf(frame.frame_id);
+    if (duplicateOffset >= 0) {
+      return {
+        ok: true,
+        duplicate: true,
+        offset: duplicateOffset,
+        head_offset: round.head_offset,
+        head_sha256: round.head_sha256,
+      };
     }
     const bytes = byteLength(frame);
     if (round.frame_count >= JOINT_ROUND_MAX_FRAMES) {
@@ -263,11 +277,14 @@ export class JointStore {
     if (machine.bytes + bytes > JOINT_MACHINE_MAX_BYTES) {
       return failure('JOINT_RELAY_QUOTA_EXCEEDED', { scope: 'machine_bytes', limit_bytes: JOINT_MACHINE_MAX_BYTES });
     }
+    if (frame.seq <= machine.last_seq) {
+      return failure('JOINT_RELAY_SEQ_REPLAY', { expected: machine.last_seq + 1, actual: frame.seq });
+    }
     if (frame.seq !== machine.last_seq + 1) {
-      return failure('JOINT_RELAY_SEQ_INVALID', { expected: machine.last_seq + 1, got: frame.seq });
+      return failure('JOINT_RELAY_SEQ_GAP', { expected: machine.last_seq + 1, actual: frame.seq });
     }
     if (frame.prev_sha256 !== machine.last_sha256) {
-      return failure('JOINT_RELAY_PREV_HASH_MISMATCH', { expected: machine.last_sha256, got: frame.prev_sha256 });
+      return failure('JOINT_RELAY_SEQ_GAP', { field: 'prev_sha256' });
     }
 
     const entry = { at_ms: nowMsOf(this._now), bytes, frame };
@@ -325,6 +342,11 @@ export class JointStore {
       head_offset: round.head_offset,
       head_sha256: round.head_sha256,
       frame_count: round.frame_count,
+      senders: Object.entries(round.machines).map(([machine_id, sender]) => ({
+        machine_id,
+        last_seq: sender.last_seq,
+        last_frame_sha256: sender.last_sha256,
+      })).sort((a, b) => a.machine_id.localeCompare(b.machine_id)),
     };
   }
 
@@ -345,11 +367,25 @@ export class JointStore {
    * have this point", never "this is the content". The ack is keyed by machine and overwritten as
    * the machine advances.
    */
-  recordAck(roundId, machineId, { offset, reportId = null } = {}) {
+  recordAck(roundId, machineId, { offset, frameSha256: expectedFrameSha256 = null, reportId = null } = {}) {
     const round = this.loadRound(roundId);
     if (round === null) return failure('JOINT_RELAY_ROUND_NOT_FOUND', { round_id: roundId });
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > round.head_offset) {
       return failure('JOINT_RELAY_ACK_INVALID', { field: 'offset', max: round.head_offset });
+    }
+    if (typeof expectedFrameSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(expectedFrameSha256)) {
+      return failure('JOINT_RELAY_HASH_INVALID', { field: 'frame_sha256' });
+    }
+    const log = this.logFile(roundId);
+    const lines = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter((line) => line.trim() !== '') : [];
+    let acknowledged;
+    try {
+      acknowledged = JSON.parse(lines[offset]);
+    } catch {
+      return failure('JOINT_RELAY_LOG_CORRUPT', { round_id: roundId, offset });
+    }
+    if (!isObject(acknowledged?.frame) || frameSha256(acknowledged.frame) !== expectedFrameSha256) {
+      return failure('JOINT_RELAY_ACK_INVALID', { field: 'frame_sha256', offset });
     }
     const previous = round.acks[machineId];
     if (isObject(previous) && Number(previous.offset) > offset) {
@@ -357,6 +393,7 @@ export class JointStore {
     }
     round.acks[machineId] = {
       offset,
+      frame_sha256: expectedFrameSha256,
       report_id: reportId === null ? null : String(reportId).slice(0, 80),
       at_ms: nowMsOf(this._now),
     };

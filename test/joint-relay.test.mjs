@@ -12,8 +12,11 @@ import { generateKeyPairSync } from 'node:crypto';
 import { after, before, describe, it } from 'node:test';
 
 import { createRelayServer } from '../src/relay/server.mjs';
+import { JointRelayBus } from '../src/plugin/fleet-joint/relay-bus.mjs';
 import { JointStore } from '../src/relay/joint-store.mjs';
+import { jointStatusFor } from '../src/relay/joint-relay.mjs';
 import {
+  JOINT_RELAY_FRAME_TYPES,
   buildRelayFrame,
   frameSha256,
   validateRelayFrame,
@@ -28,7 +31,19 @@ function keypair() {
   };
 }
 
-function roundOpenBody(participants = ['mac-mini', 'tof']) {
+function relayCaps() {
+  return {
+    plugin_version: '3.9.6',
+    joint_relay: {
+      v: 1,
+      transports: ['p2p', 'relay-control'],
+      content_planes: ['git'],
+      frame_types: JOINT_RELAY_FRAME_TYPES,
+    },
+  };
+}
+
+function roundOpenBody(participants = ['mac-mini', 'tof'], relayId = 'relay-1') {
   return {
     protocol: 1,
     mode: 'planB',
@@ -37,17 +52,33 @@ function roundOpenBody(participants = ['mac-mini', 'tof']) {
     content_repo: { repo_id: 'TwinsEarth/joint-content', default_branch: 'main' },
     content_plane: 'git',
     quorum: { min_votes: participants.length, min_participants: participants.length },
-    relay_id: 'relay-1',
+    relay_id: relayId,
   };
 }
 
-function buildOpen({ signer, roundId = 'jr_test1', from = 'mac-mini', body = roundOpenBody() }) {
+function buildOpen({ signer, roundId = 'jr_test1', from = 'mac-mini', body = roundOpenBody(), now }) {
   const built = buildRelayFrame({
     round_id: roundId,
     from,
     type: 'round_open',
     seq: 1,
     body,
+    now,
+    signer,
+  });
+  assert.equal(built.ok, true, JSON.stringify(built));
+  return built.frame;
+}
+
+function heartbeat({ signer, roundId, from, seq, prevSha256, now }) {
+  const built = buildRelayFrame({
+    round_id: roundId,
+    from,
+    type: 'heartbeat',
+    seq,
+    prev_sha256: prevSha256,
+    now,
+    body: { transport_state: 'active', stage: 'collecting', offset: seq - 1, lease_ms: 30_000 },
     signer,
   });
   assert.equal(built.ok, true, JSON.stringify(built));
@@ -126,6 +157,7 @@ describe('joint relay frames', () => {
     const long = 'x'.repeat(10 * 1024);
     const checked = validateRelayFrame({ ...frame, body: { ...frame.body, project_id: long } });
     assert.equal(checked.code, 'JOINT_RELAY_FIELD_LIMIT');
+    assert.equal(jointStatusFor(checked.code), 422);
   });
 });
 
@@ -134,51 +166,77 @@ describe('joint store', () => {
   before(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'w2m-joint-store-')); });
   after(() => { fs.rmSync(dir, { recursive: true, force: true }); });
 
-  it('persists a round and its per-machine chain across a restart', () => {
-    const keys = keypair();
+  it('persists interleaved sender chains across a restart', () => {
+    const mac = keypair();
+    const tof = keypair();
     const store = new JointStore({ dir });
-    const open = buildOpen({ signer: { privateKey: keys.privateKey, keyId: 'mac-mini' } });
+    const open = buildOpen({ roundId: 'jr_restart', signer: { privateKey: mac.privateKey, keyId: 'mac-mini' } });
     assert.equal(store.createRound(open).ok, true);
-
-    const heartbeat = buildRelayFrame({
-      round_id: 'jr_test1',
-      from: 'mac-mini',
-      type: 'heartbeat',
-      seq: 2,
-      prev_sha256: frameSha256(open),
-      body: { transport_state: 'active', stage: 'collecting', offset: 0, lease_ms: 30_000 },
-      signer: { privateKey: keys.privateKey, keyId: 'mac-mini' },
+    const mac2 = heartbeat({
+      roundId: 'jr_restart', from: 'mac-mini', seq: 2, prevSha256: frameSha256(open),
+      signer: { privateKey: mac.privateKey, keyId: 'mac-mini' },
     });
-    assert.equal(heartbeat.ok, true, JSON.stringify(heartbeat));
-    assert.equal(store.appendFrame(heartbeat.frame).ok, true);
+    const tof1 = heartbeat({
+      roundId: 'jr_restart', from: 'tof', seq: 1, prevSha256: null,
+      signer: { privateKey: tof.privateKey, keyId: 'tof' },
+    });
+    assert.equal(store.appendFrame(mac2).ok, true);
+    assert.equal(store.appendFrame(tof1).ok, true);
 
     const restarted = new JointStore({ dir });
-    const loaded = restarted.loadRound('jr_test1');
-    assert.equal(loaded.frame_count, 2);
-    assert.equal(loaded.machines['mac-mini'].last_seq, 2);
-    assert.equal(loaded.head_sha256, frameSha256(heartbeat.frame));
-    const read = restarted.readFrames('jr_test1', { afterOffset: -1 });
-    assert.equal(read.frames.length, 2);
-    assert.equal(read.frames[1].frame.type, 'heartbeat');
+    const loaded = restarted.loadRound('jr_restart');
+    assert.equal(loaded.frame_count, 3);
+    assert.equal(loaded.machines['mac-mini'].last_sha256, frameSha256(mac2));
+    assert.equal(loaded.machines.tof.last_sha256, frameSha256(tof1));
+    const mac3 = heartbeat({
+      roundId: 'jr_restart', from: 'mac-mini', seq: 3, prevSha256: frameSha256(mac2),
+      signer: { privateKey: mac.privateKey, keyId: 'mac-mini' },
+    });
+    assert.equal(restarted.appendFrame(mac3).ok, true);
+    assert.equal(restarted.head('jr_restart').senders.length, 2);
   });
 
-  it('refuses a sequence gap, a duplicate frame and a non-participant append', () => {
+  it('distinguishes gap and replay, and makes duplicate append idempotent', () => {
     const keys = keypair();
     const store = new JointStore({ dir });
     const open = buildOpen({ roundId: 'jr_seq', signer: { privateKey: keys.privateKey, keyId: 'mac-mini' } });
     assert.equal(store.createRound(open).ok, true);
-    const gap = buildRelayFrame({
-      round_id: 'jr_seq',
-      from: 'mac-mini',
-      type: 'heartbeat',
-      seq: 3,
-      prev_sha256: frameSha256(open),
-      body: { transport_state: 'active', stage: 'collecting', offset: 0, lease_ms: 1000 },
+    const duplicate = store.appendFrame(open);
+    assert.equal(duplicate.ok, true);
+    assert.equal(duplicate.duplicate, true);
+    assert.equal(duplicate.offset, 0);
+    assert.equal(store.loadRound('jr_seq').frame_count, 1);
+
+    const gap = heartbeat({
+      roundId: 'jr_seq', from: 'mac-mini', seq: 3, prevSha256: frameSha256(open),
       signer: { privateKey: keys.privateKey, keyId: 'mac-mini' },
     });
-    assert.equal(gap.ok, true);
-    assert.equal(store.appendFrame(gap.frame).code, 'JOINT_RELAY_SEQ_INVALID');
-    assert.equal(store.appendFrame(open).code, 'JOINT_RELAY_DUPLICATE_FRAME');
+    assert.equal(store.appendFrame(gap).code, 'JOINT_RELAY_SEQ_GAP');
+    const replay = heartbeat({
+      roundId: 'jr_seq', from: 'mac-mini', seq: 1, prevSha256: null,
+      signer: { privateKey: keys.privateKey, keyId: 'mac-mini' },
+    });
+    assert.equal(store.appendFrame(replay).code, 'JOINT_RELAY_SEQ_REPLAY');
+  });
+
+  it('binds an ack to the frame hash at its offset', () => {
+    const keys = keypair();
+    const store = new JointStore({ dir });
+    const open = buildOpen({ roundId: 'jr_ack', signer: { privateKey: keys.privateKey, keyId: 'mac-mini' } });
+    assert.equal(store.createRound(open).ok, true);
+    assert.equal(store.recordAck('jr_ack', 'tof', { offset: 0 }).code, 'JOINT_RELAY_HASH_INVALID');
+    assert.equal(store.recordAck('jr_ack', 'tof', { offset: 0, frameSha256: '0'.repeat(64) }).code, 'JOINT_RELAY_ACK_INVALID');
+    const ack = store.recordAck('jr_ack', 'tof', { offset: 0, frameSha256: frameSha256(open) });
+    assert.equal(ack.ok, true);
+    assert.equal(ack.ack.frame_sha256, frameSha256(open));
+  });
+
+  it('fails closed when a persisted frame line is corrupt', () => {
+    const roundDir = path.join(dir, 'joint', 'jr_corrupt');
+    fs.mkdirSync(roundDir, { recursive: true });
+    fs.writeFileSync(path.join(roundDir, 'frames.jsonl'), '{not-json}\n');
+    const store = new JointStore({ dir });
+    assert.throws(() => store.loadRound('jr_corrupt'), (error) => error.code === 'JOINT_RELAY_LOG_CORRUPT');
   });
 });
 
@@ -209,14 +267,14 @@ describe('joint relay HTTP route', () => {
     const pairedA = await (await fetch(base + '/v1/pair', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ pairing_code: codeA, machine_id: 'mac-mini', caps: { joint_relay: { v: 1 } }, public_key: a.publicKeyBase64 }),
+      body: JSON.stringify({ pairing_code: codeA, machine_id: 'mac-mini', caps: relayCaps(), public_key: a.publicKeyBase64 }),
     })).json();
     tokenA = pairedA.device_token;
     const codeB = relay.state.createPairingCode({});
     const pairedB = await (await fetch(base + '/v1/pair', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ pairing_code: codeB, machine_id: 'tof', caps: { joint_relay: { v: 1 } }, public_key: b.publicKeyBase64 }),
+      body: JSON.stringify({ pairing_code: codeB, machine_id: 'tof', caps: relayCaps(), public_key: b.publicKeyBase64 }),
     })).json();
     tokenB = pairedB.device_token;
   });
@@ -226,13 +284,20 @@ describe('joint relay HTTP route', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  it('opens, reads and acks a round for a participant', async () => {
-    const frame = buildOpen({ signer: { privateKey: a.privateKey, keyId: 'mac-mini' } });
-    const opened = await fetch(base + '/v1/joint/rounds', {
+  async function postFrame(pathname, frame, token = tokenA) {
+    return fetch(base + pathname, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${tokenA}` },
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
       body: JSON.stringify({ frame }),
     });
+  }
+
+  it('opens, reads and hash-acks a round for a participant', async () => {
+    const frame = buildOpen({
+      body: roundOpenBody(['mac-mini', 'tof'], relay.relayId),
+      signer: { privateKey: a.privateKey, keyId: 'mac-mini' },
+    });
+    const opened = await postFrame('/v1/joint/rounds', frame);
     assert.equal(opened.status, 200);
     const openedBody = await opened.json();
     assert.equal(openedBody.ok, true);
@@ -242,6 +307,7 @@ describe('joint relay HTTP route', () => {
       headers: { authorization: `Bearer ${tokenB}` },
     })).json();
     assert.equal(head.frame_count, 1);
+    assert.deepEqual(head.senders, [{ machine_id: 'mac-mini', last_seq: 1, last_frame_sha256: frameSha256(frame) }]);
 
     const read = await (await fetch(base + '/v1/joint/frames?round_id=jr_test1&after_offset=-1', {
       headers: { authorization: `Bearer ${tokenB}` },
@@ -249,13 +315,16 @@ describe('joint relay HTTP route', () => {
     assert.equal(read.frames.length, 1);
     assert.equal(read.frames[0].frame.type, 'round_open');
 
-    const ack = await (await fetch(base + '/v1/joint/ack', {
+    const ackResponse = await fetch(base + '/v1/joint/ack', {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${tokenB}` },
-      body: JSON.stringify({ round_id: 'jr_test1', offset: 0 }),
-    })).json();
+      body: JSON.stringify({ round_id: 'jr_test1', offset: 0, frame_sha256: frameSha256(frame) }),
+    });
+    assert.equal(ackResponse.status, 200);
+    const ack = await ackResponse.json();
     assert.equal(ack.ok, true);
     assert.equal(ack.ack.offset, 0);
+    assert.equal(ack.ack.frame_sha256, frameSha256(frame));
 
     const results = await (await fetch(base + '/v1/joint/results?round_id=jr_test1', {
       headers: { authorization: `Bearer ${tokenB}` },
@@ -264,36 +333,143 @@ describe('joint relay HTTP route', () => {
     assert.equal(results.merge_result, null);
   });
 
-  it('refuses a non-participant, a bad signature and an unsigned request', async () => {
-    const frame = buildRelayFrame({
-      round_id: 'jr_test1',
-      from: 'mac-mini',
-      type: 'heartbeat',
-      seq: 2,
-      prev_sha256: frameSha256(buildOpen({ signer: { privateKey: a.privateKey, keyId: 'mac-mini' } })),
-      body: { transport_state: 'active', stage: 'collecting', offset: 0, lease_ms: 1000 },
+  it('uses the same hash-bound ack through the client bus', async () => {
+    const frame = buildOpen({
+      roundId: 'jr_bus_ack',
+      body: roundOpenBody(['mac-mini', 'tof'], relay.relayId),
       signer: { privateKey: a.privateKey, keyId: 'mac-mini' },
     });
-    assert.equal(frame.ok, true);
+    const bus = new JointRelayBus({ rabbitUrl: base, token: tokenA });
+    const opened = await bus.openRound(frame);
+    assert.equal(opened.ok, true);
+    const meta = await bus.meta();
+    assert.equal(meta.ok, true);
+    assert.equal(meta.features.joint_relay.v, 1);
+    const ack = await bus.ack('jr_bus_ack', 0, frameSha256(frame));
+    assert.equal(ack.ok, true);
+    assert.equal(ack.ack.frame_sha256, frameSha256(frame));
+  });
+
+  it('returns a duplicate receipt without growing the log', async () => {
+    const frame = buildOpen({
+      roundId: 'jr_duplicate_http',
+      body: roundOpenBody(['mac-mini', 'tof'], relay.relayId),
+      signer: { privateKey: a.privateKey, keyId: 'mac-mini' },
+    });
+    assert.equal((await postFrame('/v1/joint/rounds', frame)).status, 200);
+    const next = heartbeat({
+      roundId: 'jr_duplicate_http', from: 'mac-mini', seq: 2, prevSha256: frameSha256(frame),
+      signer: { privateKey: a.privateKey, keyId: 'mac-mini' },
+    });
+    assert.equal((await postFrame('/v1/joint/frames', next)).status, 200);
+    const duplicate = await postFrame('/v1/joint/frames', next);
+    assert.equal(duplicate.status, 200);
+    const body = await duplicate.json();
+    assert.equal(body.duplicate, true);
+    assert.equal(body.offset, 1);
+    const head = await (await fetch(base + '/v1/joint/head?round_id=jr_duplicate_http', {
+      headers: { authorization: `Bearer ${tokenA}` },
+    })).json();
+    assert.equal(head.frame_count, 2);
+  });
+
+  it('refuses a non-participant, a bad signature and an unsigned request', async () => {
+    const frame = heartbeat({
+      roundId: 'jr_test1', from: 'mac-mini', seq: 2, prevSha256: frameSha256(buildOpen({
+        body: roundOpenBody(['mac-mini', 'tof'], relay.relayId),
+        signer: { privateKey: a.privateKey, keyId: 'mac-mini' },
+      })), signer: { privateKey: a.privateKey, keyId: 'mac-mini' },
+    });
     const unsigned = await fetch(base + '/v1/joint/frames', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ frame: frame.frame }),
+      body: JSON.stringify({ frame }),
     });
     assert.equal(unsigned.status, 401);
 
-    const forged = { ...frame.frame, from: 'tof' };
-    const bad = await fetch(base + '/v1/joint/frames', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${tokenB}` },
-      body: JSON.stringify({ frame: forged }),
-    });
+    const forged = { ...frame, from: 'tof' };
+    const bad = await postFrame('/v1/joint/frames', forged, tokenB);
     assert.equal(bad.status, 401);
   });
 
-  it('advertises the relay feature only when enabled', async () => {
+  it('rejects an expired frame with the TTL error', async () => {
+    const stale = heartbeat({
+      roundId: 'jr_test1', from: 'mac-mini', seq: 2,
+      prevSha256: frameSha256(buildOpen({
+        body: roundOpenBody(['mac-mini', 'tof'], relay.relayId),
+        signer: { privateKey: a.privateKey, keyId: 'mac-mini' },
+      })),
+      now: Date.now() - 600_001,
+      signer: { privateKey: a.privateKey, keyId: 'mac-mini' },
+    });
+    const response = await postFrame('/v1/joint/frames', stale);
+    assert.equal(response.status, 410);
+    assert.equal((await response.json()).error.code, 'JOINT_RELAY_TTL_EXPIRED');
+  });
+
+  it('refuses wrong relay binding and unsupported or unkeyed participants', async () => {
+    const wrongRelay = buildOpen({
+      roundId: 'jr_wrong_relay',
+      body: roundOpenBody(['mac-mini', 'tof'], 'relay-other'),
+      signer: { privateKey: a.privateKey, keyId: 'mac-mini' },
+    });
+    const wrongResponse = await postFrame('/v1/joint/rounds', wrongRelay);
+    assert.equal(wrongResponse.status, 409);
+    assert.equal((await wrongResponse.json()).error.code, 'JOINT_RELAY_TRANSPORT_MISMATCH');
+
+    const missingKey = buildOpen({
+      roundId: 'jr_missing_key',
+      body: roundOpenBody(['mac-mini', 'missing-machine'], relay.relayId),
+      signer: { privateKey: a.privateKey, keyId: 'mac-mini' },
+    });
+    const missingResponse = await postFrame('/v1/joint/rounds', missingKey);
+    assert.equal(missingResponse.status, 403);
+    assert.equal((await missingResponse.json()).error.code, 'JOINT_RELAY_KEY_UNREGISTERED');
+
+    const code = relay.state.createPairingCode({});
+    const oldPeer = await (await fetch(base + '/v1/pair', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ pairing_code: code, machine_id: 'old-peer', caps: { plugin_version: '3.9.5' }, public_key: keypair().publicKeyBase64 }),
+    })).json();
+    assert.ok(oldPeer.device_token);
+    const unsupported = buildOpen({
+      roundId: 'jr_old_peer',
+      body: roundOpenBody(['mac-mini', 'old-peer'], relay.relayId),
+      signer: { privateKey: a.privateKey, keyId: 'mac-mini' },
+    });
+    const unsupportedResponse = await postFrame('/v1/joint/rounds', unsupported);
+    assert.equal(unsupportedResponse.status, 422);
+    const unsupportedBody = await unsupportedResponse.json();
+    assert.equal(unsupportedBody.error.code, 'JOINT_RELAY_PEER_UNSUPPORTED');
+    assert.deepEqual(unsupportedBody.detail.machine_ids, ['old-peer']);
+  });
+
+  it('advertises structured relay metadata only when enabled', async () => {
     const health = await (await fetch(base + '/healthz')).json();
     assert.equal(health.features.includes('joint-relay-v1'), true);
+    const meta = await (await fetch(base + '/v1/meta')).json();
+    assert.equal(meta.features.joint_relay.v, 1);
+    assert.equal(meta.features.joint_relay.max_frame_bytes, 16_384);
+    assert.deepEqual(meta.features.joint_relay.transports, ['relay-control']);
+    assert.equal(meta.features.joint_relay.frame_types.length, 18);
+    assert.equal(jointStatusFor('JOINT_RELAY_BACKPRESSURE'), 503);
+  });
+
+  it('keeps joint routes closed with a 404 when the feature is off', async () => {
+    const offDir = fs.mkdtempSync(path.join(os.tmpdir(), 'w2m-joint-off-'));
+    const off = createRelayServer({ host: '127.0.0.1', port: 0, stateDir: offDir, jointRelayFallback: 'off', logger: null });
+    try {
+      await off.listen({ host: '127.0.0.1', port: 0 });
+      const offBase = `http://127.0.0.1:${off.port}`;
+      const meta = await (await fetch(offBase + '/v1/meta')).json();
+      assert.deepEqual(meta.features, {});
+      const response = await fetch(offBase + '/v1/joint/rounds');
+      assert.equal(response.status, 404);
+      assert.equal((await response.json()).error.code, 'JOINT_RELAY_DISABLED');
+    } finally {
+      await off.close();
+      fs.rmSync(offDir, { recursive: true, force: true });
+    }
   });
 });
-

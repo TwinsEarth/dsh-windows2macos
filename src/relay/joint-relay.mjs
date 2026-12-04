@@ -7,10 +7,42 @@
  * the strength of the token alone.
  */
 import {
+  JOINT_RELAY_FRAME_TYPES,
   JOINT_RELAY_MAX_FRAME_BYTES,
   validateRelayFrame,
   verifyRelayFrame,
 } from '../util/joint-frame.mjs';
+
+export const JOINT_RELAY_MIN_PLUGIN_VERSION = '3.9.6';
+
+function versionParts(value) {
+  if (typeof value !== 'string') return null;
+  const match = value.trim().match(/^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/);
+  return match === null ? null : match.slice(1, 4).map(Number);
+}
+
+function versionAtLeast(actual, minimum = JOINT_RELAY_MIN_PLUGIN_VERSION) {
+  const left = versionParts(actual);
+  const right = versionParts(minimum);
+  if (left === null || right === null) return false;
+  for (let index = 0; index < 3; index += 1) {
+    if (left[index] !== right[index]) return left[index] > right[index];
+  }
+  return true;
+}
+
+function peerCapability(device) {
+  const cap = device?.caps?.joint_relay;
+  return isObject(cap)
+    && cap.v === 1
+    && Array.isArray(cap.transports)
+    && cap.transports.includes('relay-control')
+    && Array.isArray(cap.content_planes)
+    && cap.content_planes.includes('git')
+    && Array.isArray(cap.frame_types)
+    && JOINT_RELAY_FRAME_TYPES.every((type) => cap.frame_types.includes(type))
+    && versionAtLeast(device?.caps?.plugin_version);
+}
 
 function failure(code, detail = {}) {
   return { ok: false, code, detail };
@@ -45,12 +77,12 @@ export function authenticateFrame(frame, device, { now = Date.now() } = {}) {
     return failure('JOINT_RELAY_SIGNER_MISMATCH', { expected: device.machine_id, got: frame.from });
   }
   if (typeof device.public_key !== 'string' || device.public_key === '') {
-    return failure('JOINT_RELAY_SIGNATURE_KEY_MISSING', { machine_id: device.machine_id });
+    return failure('JOINT_RELAY_KEY_UNREGISTERED', { machine_id: device.machine_id });
   }
   if (!verifyRelayFrame(frame, device.public_key)) {
     return failure('JOINT_RELAY_SIGNATURE_INVALID', { machine_id: device.machine_id });
   }
-  if (frame.ts + frame.ttl_ms < now) return failure('JOINT_RELAY_FRAME_EXPIRED', {});
+  if (frame.ts + frame.ttl_ms < now) return failure('JOINT_RELAY_TTL_EXPIRED', {});
   return { ok: true };
 }
 
@@ -58,10 +90,12 @@ export class JointRelay {
   /**
    * @param {{store: import('./joint-store.mjs').JointStore, now?: () => number}} options
    */
-  constructor({ store, now = Date.now }) {
+  constructor({ store, now = Date.now, relayId = null, resolveDevice = null }) {
     if (!store) throw new Error('JointRelay requires a store');
     this.store = store;
     this._now = now;
+    this.relayId = relayId;
+    this._resolveDevice = typeof resolveDevice === 'function' ? resolveDevice : () => null;
   }
 
   open({ frame, device }) {
@@ -70,6 +104,25 @@ export class JointRelay {
     if (frame.type !== 'round_open') return failure('JOINT_RELAY_ROUND_OPEN_REQUIRED', { got: frame.type });
     const ids = participantIds({ participants: frame.body.participants });
     if (!ids.includes(frame.from)) return failure('JOINT_RELAY_NOT_PARTICIPANT', { machine_id: frame.from });
+    if (this.relayId === null || frame.body.relay_id !== this.relayId) {
+      return failure('JOINT_RELAY_TRANSPORT_MISMATCH', { field: 'relay_id' });
+    }
+    const participants = ids.map((machineId) => this._resolveDevice(machineId));
+    const missingKeys = ids.filter((machineId, index) => (
+      typeof participants[index]?.public_key !== 'string' || participants[index].public_key === ''
+    ));
+    if (missingKeys.length > 0) {
+      return failure('JOINT_RELAY_KEY_UNREGISTERED', { machine_ids: missingKeys });
+    }
+    const unsupported = ids.filter((machineId, index) => (
+      participants[index] === null
+      || participants[index] === undefined
+      || (participants[index].fleet_id ?? null) !== (device.fleet_id ?? null)
+      || !peerCapability(participants[index])
+    ));
+    if (unsupported.length > 0) {
+      return failure('JOINT_RELAY_PEER_UNSUPPORTED', { machine_ids: unsupported });
+    }
     const created = this.store.createRound(frame);
     if (created.ok !== true) return created;
     return ok({
@@ -103,6 +156,7 @@ export class JointRelay {
     return ok({
       round_id: roundId,
       offset: appended.offset,
+      duplicate: appended.duplicate === true,
       head_sha256: appended.head_sha256,
     });
   }
@@ -131,13 +185,13 @@ export class JointRelay {
     return ok({ rounds: visible });
   }
 
-  ack({ roundId, device, offset, reportId = null }) {
+  ack({ roundId, device, offset, frameSha256 = null, reportId = null }) {
     const round = this.store.loadRound(roundId);
     if (round === null) return failure('JOINT_RELAY_ROUND_NOT_FOUND', { round_id: roundId });
     if (!participantIds(round).includes(device?.machine_id)) {
       return failure('JOINT_RELAY_NOT_PARTICIPANT', { machine_id: device?.machine_id ?? null });
     }
-    return this.store.recordAck(roundId, device.machine_id, { offset, reportId });
+    return this.store.recordAck(roundId, device.machine_id, { offset, frameSha256, reportId });
   }
 
   acks({ roundId, device }) {
@@ -196,28 +250,32 @@ export const JOINT_ERROR_STATUS = Object.freeze({
   JOINT_RELAY_FRAME_NOT_JSON: 400,
   JOINT_RELAY_FRAME_INVALID: 400,
   JOINT_RELAY_FIELD_FORBIDDEN: 422,
-  JOINT_RELAY_FIELD_LIMIT: 413,
+  JOINT_RELAY_FIELD_LIMIT: 422,
   JOINT_RELAY_VERSION_UNSUPPORTED: 400,
   JOINT_RELAY_DEVICE_REQUIRED: 401,
   JOINT_RELAY_SIGNER_MISMATCH: 403,
-  JOINT_RELAY_SIGNATURE_KEY_MISSING: 401,
+  JOINT_RELAY_KEY_UNREGISTERED: 403,
   JOINT_RELAY_SIGNATURE_INVALID: 401,
-  JOINT_RELAY_FRAME_EXPIRED: 409,
+  JOINT_RELAY_TTL_EXPIRED: 410,
   JOINT_RELAY_ROUND_OPEN_REQUIRED: 400,
   JOINT_RELAY_ROUND_NOT_FOUND: 404,
   JOINT_RELAY_ROUND_EXISTS: 409,
   JOINT_RELAY_ROUND_CLOSED: 409,
   JOINT_RELAY_ROUND_MISMATCH: 400,
+  JOINT_RELAY_TRANSPORT_MISMATCH: 409,
   JOINT_RELAY_NOT_PARTICIPANT: 403,
-  JOINT_RELAY_DUPLICATE_FRAME: 409,
+  JOINT_RELAY_PEER_UNSUPPORTED: 422,
   JOINT_RELAY_QUOTA_EXCEEDED: 429,
   JOINT_RELAY_RATE_LIMITED: 429,
-  JOINT_RELAY_INFLIGHT_LIMIT: 429,
-  JOINT_RELAY_SEQ_INVALID: 409,
-  JOINT_RELAY_PREV_HASH_MISMATCH: 409,
+  JOINT_RELAY_BACKPRESSURE: 503,
+  JOINT_RELAY_SEQ_REPLAY: 409,
+  JOINT_RELAY_SEQ_GAP: 409,
   JOINT_RELAY_ACK_INVALID: 400,
   JOINT_RELAY_ACK_REGRESSION: 409,
   JOINT_RELAY_REF_INVALID: 422,
+  JOINT_RELAY_HASH_INVALID: 422,
+  JOINT_RELAY_LOG_CORRUPT: 500,
+  JOINT_RELAY_STORE_UNAVAILABLE: 503,
   JOINT_RELAY_UNAVAILABLE: 503,
 });
 

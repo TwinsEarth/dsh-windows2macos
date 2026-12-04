@@ -58,7 +58,7 @@ import {
 } from './protocol.mjs';
 import { buildFrame, FRAME_TYPE, parseFrame } from './p2p-bus.mjs';
 import { resolveCollabPolicy, negotiateRoute } from './collab-policy.mjs';
-import { parseRelayFrame } from '../../util/joint-frame.mjs';
+import { frameSha256, parseRelayFrame } from '../../util/joint-frame.mjs';
 function fingerprintRound(round) {
   return publicRound(round);
 }
@@ -1794,6 +1794,7 @@ export class FleetJointService {
       const page = await bus.read(id, { afterOffset: after, limit: 128 });
       if (page.ok !== true) continue;
       let cursor = after;
+      let ackFrame = null;
       for (const entry of Array.isArray(page.frames) ? page.frames : []) {
         if (!Number.isSafeInteger(entry?.offset)) continue;
         const ingested = await this.ingestRelayFrame(entry.frame);
@@ -1806,6 +1807,7 @@ export class FleetJointService {
           continue;
         }
         cursor = entry.offset;
+        ackFrame = entry.frame;
         applied.push({ round_id: id, offset: entry.offset, type: entry.frame?.type ?? null });
       }
       if (cursor !== after) {
@@ -1815,7 +1817,7 @@ export class FleetJointService {
           this.save(current.round);
         }
       }
-      if (cursor >= 0) await bus.ack(id, cursor);
+      if (cursor >= 0 && ackFrame !== null) await bus.ack(id, cursor, frameSha256(ackFrame));
     }
     return { ok: true, applied };
   }

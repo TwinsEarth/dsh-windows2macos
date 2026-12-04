@@ -2,6 +2,38 @@
 
 All notable changes to this project are documented here.
 
+## [3.9.6] — 2026-12-05
+
+> 本版是五版本计划的第一片：多发送者控制链与建轮准入。仅完成开发候选，不代表已获发布审批。
+> relay 仍只传控制元数据，正文、代码、patch、产物和日志不进入 relay。
+
+### 控制链与失败语义
+
+- 重复 `frame_id` 由 relay 直接返回 `{duplicate:true, offset}`，不重复落盘、不增长 offset；
+  seq 回退与缺口分别返回 `JOINT_RELAY_SEQ_REPLAY` / `JOINT_RELAY_SEQ_GAP`。
+- TTL 过期统一为 `JOINT_RELAY_TTL_EXPIRED`（410）；未注册公钥为
+  `JOINT_RELAY_KEY_UNREGISTERED`（403）；字段结构超限为 422；in-flight 背压为
+  `JOINT_RELAY_BACKPRESSURE`（503，带 `Retry-After: 1`）；功能关闭时 joint 路由为
+  `JOINT_RELAY_DISABLED`（404）。
+- ack 必须携带与所确认 offset 帧相符的 `frame_sha256`，客户端 service 已同步传入；
+  head 新增 `senders[]`，报告每机 `last_seq` 与 `last_frame_sha256`。
+- 持久化日志出现不可解析或无效帧记录时抛出 `JOINT_RELAY_LOG_CORRUPT`，不再 warning 后继续。
+
+### 建轮准入与协商
+
+- `round_open.relay_id` 必须等于当前 relay；逐参与者检查同 fleet、已注册公钥、插件版本
+  ≥3.9.6、`relay-control`、git 内容面和全部 18 种帧 capability。不满足时不建轮，并返回机器 id。
+- 新增公开 `GET /v1/meta`；启用时返回结构化 `features.joint_relay`，关闭时 `features` 为空。
+- 设备 capability 的 transports 修正为 `['p2p','relay-control']`。
+- `test/joint-relay.test.mjs` 扩至 18 项，覆盖交错发送者重启、幂等重复、seq、hash-bound ack、
+  损坏日志、TTL、错误 relay、旧 peer、缺公钥、结构化 meta 和关闭态 404。
+
+### 尚未纳入本版
+
+offset 的 1 起始/`since` 迁移、proposal 分页同步、接收端本机验签与完整状态哈希复核、
+ballot 分页、report_ack/merge 结果闭环、内容面重试与真机矩阵分别留给 3.9.7—3.9.10；
+本版不宣称这些项目已完成。
+
 ## [3.9.5] — 2026-12-05
 
 > 3.9.5 同时收口 3.9.3 的 Release 阻塞与 PlanB relay 控制面兜底。relay 只承载控制帧，

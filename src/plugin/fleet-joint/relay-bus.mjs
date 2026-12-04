@@ -87,6 +87,10 @@ export class JointRelayBus {
     return last;
   }
 
+  async meta() {
+    return this._request('GET', '/v1/meta');
+  }
+
   async health() {
     return this._request('GET', '/healthz');
   }
@@ -120,8 +124,13 @@ export class JointRelayBus {
     );
   }
 
-  async ack(roundId, offset, reportId = null) {
-    return this._request('POST', '/v1/joint/ack', { round_id: roundId, offset, report_id: reportId });
+  async ack(roundId, offset, frameSha256, reportId = null) {
+    return this._request('POST', '/v1/joint/ack', {
+      round_id: roundId,
+      offset,
+      frame_sha256: frameSha256,
+      report_id: reportId,
+    });
   }
 
   async acks(roundId) {

@@ -1130,7 +1130,7 @@ export function createAgentShared(deps) {
         ...caps,
         joint_relay: {
           v: 1,
-          transports: ['relay'],
+          transports: ['p2p', 'relay-control'],
           content_planes: ['git'],
           frame_types: [
             'round_open', 'proposal_manifest', 'proposal_sync_request', 'proposal_sync_page',

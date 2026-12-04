@@ -90,7 +90,7 @@ import { createAdmission } from './admission.mjs';
 import { Persistence } from './persistence.mjs';
 import { JointStore } from './joint-store.mjs';
 import { JointRelay, jointStatusFor } from './joint-relay.mjs';
-import { JOINT_RELAY_MAX_FRAME_BYTES } from '../util/joint-frame.mjs';
+import { JOINT_RELAY_FRAME_TYPES, JOINT_RELAY_MAX_FRAME_BYTES } from '../util/joint-frame.mjs';
 import { PeerRegistry } from './peers.mjs';
 import { PeerInviteStore } from './state/peer-invites.mjs';
 import { aggregateTask, buildReport, taskProgress } from './report.mjs';
@@ -201,11 +201,14 @@ function sendError(res, err) {
  */
 function sendJointError(res, result) {
   const status = jointStatusFor(result.code);
+  const retryAfter = result.code === 'JOINT_RELAY_BACKPRESSURE' || result.code === 'JOINT_RELAY_RATE_LIMITED'
+    ? { 'retry-after': '1' }
+    : {};
   return sendJson(res, status, {
     ok: false,
     error: { code: result.code },
     detail: result.detail ?? null,
-  });
+  }, retryAfter);
 }
 
 function sendJointResult(res, result) {
@@ -445,7 +448,12 @@ export class RelayServer {
       : null;
     this.jointRelay = this.jointStore === null
       ? null
-      : new JointRelay({ store: this.jointStore, now: () => this.state.nowMs() });
+      : new JointRelay({
+        store: this.jointStore,
+        now: () => this.state.nowMs(),
+        relayId: this.state.relayId,
+        resolveDevice: (machineId) => this.state.devices.get(machineId) ?? null,
+      });
     this._jointRate = new Map();
     this._jointInflight = new Map();
 
@@ -1171,6 +1179,24 @@ export class RelayServer {
     if (method === 'GET' && path === '/healthz') {
       return sendJson(res, 200, this.healthBody(req));
     }
+    if (method === 'GET' && path === '/v1/meta') {
+      return sendJson(res, 200, {
+        ok: true,
+        relay_id: this.relayId,
+        version: RELAY_VERSION,
+        features: this.jointRelay === null ? {} : {
+          joint_relay: {
+            v: 1,
+            max_frame_bytes: JOINT_RELAY_MAX_FRAME_BYTES,
+            transports: ['relay-control'],
+            content_planes: ['git'],
+            frame_types: JOINT_RELAY_FRAME_TYPES,
+            retention_days: 7,
+            open_retention_days: 30,
+          },
+        },
+      });
+    }
     if (method === 'POST' && path === '/v1/pair') {
       this.enforcePairRateLimit(req);
       const result = this.state.pair(takeJson());
@@ -1179,7 +1205,7 @@ export class RelayServer {
     /* ---- v3.9.4: joint PlanB relay fallback (control plane only) ---- */
     if (jointRoute) {
       if (this.jointRelay === null) {
-        return sendJson(res, 503, { ok: false, error: { code: 'JOINT_RELAY_UNAVAILABLE' } });
+        return sendJson(res, 404, { ok: false, error: { code: 'JOINT_RELAY_DISABLED' } });
       }
       const token = bearerToken(req);
       const device = token === null ? null : this.state.authenticate(token);
@@ -1188,7 +1214,15 @@ export class RelayServer {
       }
       const rate = this.jointRateAllow(device.machine_id);
       if (rate.ok !== true) return sendJointError(res, rate);
-      const handled = this.handleJointRoute({ res, method, path, url, device, takeJson });
+      let handled;
+      try {
+        handled = this.handleJointRoute({ res, method, path, url, device, takeJson });
+      } catch (error) {
+        if (typeof error?.code === 'string' && error.code.startsWith('JOINT_RELAY_')) {
+          return sendJointError(res, { ok: false, code: error.code, detail: { round_id: error.round_id ?? null } });
+        }
+        throw error;
+      }
       if (handled !== null) return handled;
       return sendJson(res, 404, { ok: false, error: { code: 'NOT_FOUND' } });
     }
@@ -2560,9 +2594,9 @@ export class RelayServer {
 
   jointInflightStart(machineId, roundId) {
     const machine = this._jointInflight.get('machine:' + machineId) ?? 0;
-    if (machine >= 8) return { ok: false, code: 'JOINT_RELAY_INFLIGHT_LIMIT', detail: { scope: 'machine', limit: 8 } };
+    if (machine >= 8) return { ok: false, code: 'JOINT_RELAY_BACKPRESSURE', detail: { scope: 'machine', limit: 8 } };
     const round = this._jointInflight.get('round:' + roundId) ?? 0;
-    if (round >= 64) return { ok: false, code: 'JOINT_RELAY_INFLIGHT_LIMIT', detail: { scope: 'round', limit: 64 } };
+    if (round >= 64) return { ok: false, code: 'JOINT_RELAY_BACKPRESSURE', detail: { scope: 'round', limit: 64 } };
     this._jointInflight.set('machine:' + machineId, machine + 1);
     this._jointInflight.set('round:' + roundId, round + 1);
     let released = false;
@@ -2632,6 +2666,7 @@ export class RelayServer {
         roundId: String(body?.round_id ?? ''),
         device,
         offset: Number(body?.offset),
+        frameSha256: typeof body?.frame_sha256 === 'string' ? body.frame_sha256 : null,
         reportId: typeof body?.report_id === 'string' ? body.report_id : null,
       }));
     }
