@@ -949,7 +949,6 @@ test('crossnetwork 3: a hard relay restart loses no device and no task', async (
     fingerprint_error: null,
     head_commit: group.repo.baseCommit,
     dirty_before: false,
-    command_argv: SMOKE_ARGV,
     command_hash: 'b'.repeat(64),
     shell_id: 'direct-exec',
     started_at: new Date().toISOString(),

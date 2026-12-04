@@ -58,7 +58,7 @@ import {
 } from './protocol.mjs';
 import { buildFrame, FRAME_TYPE, parseFrame } from './p2p-bus.mjs';
 import { resolveCollabPolicy, negotiateRoute } from './collab-policy.mjs';
-
+import { parseRelayFrame } from './relay-frame.mjs';
 function fingerprintRound(round) {
   return publicRound(round);
 }
@@ -122,7 +122,8 @@ export class FleetJointService {
   /**
    * @param {{store: object, machineId: string, machineName?: string, bus?: object|null,
    *   now?: () => number, buildPlanFn?: Function, savePlanFn?: Function, loadPlanFn?: Function,
-   *   approvalGateFn?: Function, operatorKeyFn?: Function, logger?: object|null}} options
+   *   approvalGateFn?: Function, operatorKeyFn?: Function, logger?: object|null,
+   *   relayControl?: object|null}} options
    */
   constructor(options) {
     if (options?.store === null || typeof options?.store !== 'object')
@@ -144,6 +145,7 @@ export class FleetJointService {
     this.operatorKeyFn = options.operatorKeyFn ?? loadOperatorKey;
     this.planStateDirOverride = typeof options.planStateDir === 'string' ? options.planStateDir : null;
     this.logger = options.logger ?? null;
+    this.relayControl = options.relayControl ?? null;
     this.supervisor = null;
     this.lastP2PState = null;
     if (this.bus !== null) {
@@ -264,6 +266,11 @@ export class FleetJointService {
             this.store.saveRound(result.round);
             for (const event of result.events) this.audit(event.type, result.round, event);
           }
+        }
+        if (this.relayControl !== null && this.relayControl.available === true) {
+          void this.syncRelayRounds().catch((error) =>
+            this.log(`fleet-joint: relay sync failed: ${String(error?.message ?? error)}`),
+          );
         }
       } catch (error) {
         this.log(`fleet-joint: supervisor tick failed: ${String(error?.message ?? error)}`);
@@ -388,14 +395,56 @@ export class FleetJointService {
       merge_policy,
     });
     if (created.ok !== true) return created;
-    if (
-      created.round.mode === 'planB' &&
-      (this.p2pState().ready !== true || this.p2pState().has_on_message !== true)
-    ) {
+    const p2pState = this.p2pState();
+    const p2pReady = p2pState.ready === true && p2pState.has_on_message === true;
+    if (created.round.mode === 'planB' && p2pReady !== true) {
+      // v3.9.4 PlanB control-plane fallback. The relay carries only signed manifests; the task,
+      // proposals, reports and final plan travel through the git content plane. Without both a
+      // relay control bus and a content store, PlanB stays fail-closed exactly as before.
+      if (this.relayControl === null || this.relayControl.available !== true) {
+        return {
+          ok: false,
+          code: 'JOINT_P2P_UNAVAILABLE',
+          detail: p2pState.reason ?? 'shared WebRTC pool has no inbound subscription',
+        };
+      }
+      created.round.transport = 'relay-control';
+      created.round.relay_id = this.relayControl.relayId;
+      created.round.relay_seq = 0;
+      created.round.relay_prev_sha256 = null;
+      created.round.content_repo = this.relayControl._contentRepo();
+      const savedRelay = this.save(created.round);
+      if (savedRelay.ok !== true) return savedRelay;
+      const opened = await this.relayControl.openRound(created.round);
+      if (opened.ok !== true) {
+        const aborted = this.store.abortRound(created.round.round_id);
+        this.audit('round.open_aborted', created.round);
+        return {
+          ...opened,
+          round_id: created.round.round_id,
+          aborted: aborted.ok === true,
+          abort_error: aborted.ok === true ? null : aborted,
+        };
+      }
+      created.round.relay_seq = opened.relay_seq;
+      created.round.relay_prev_sha256 = opened.relay_prev_sha256;
+      created.round.relay_offset = opened.offset ?? 0;
+      const savedAfterOpen = this.save(created.round);
+      if (savedAfterOpen.ok !== true) return savedAfterOpen;
+      this.audit('round.opened', created.round);
       return {
-        ok: false,
-        code: 'JOINT_P2P_UNAVAILABLE',
-        detail: this.p2pState().reason ?? 'shared WebRTC pool has no inbound subscription',
+        ok: true,
+        round: publicRound(created.round),
+        transport: 'relay-control',
+        relay: {
+          relay_id: created.round.relay_id,
+          seq: created.round.relay_seq,
+          offset: created.round.relay_offset,
+          head_sha256: opened.head_sha256 ?? null,
+        },
+        p2p: p2pState,
+        invite: null,
+        next: `wait for proposals until ${new Date(created.round.proposal_deadline_at).toISOString()}`,
       };
     }
     const saved = this.save(created.round);
@@ -1356,6 +1405,33 @@ export class FleetJointService {
     // leave the sender as the only machine that does not remember what it just proposed.
     const saved = this.save(gate.round);
     if (saved.ok !== true) return saved;
+    if (round.transport === 'relay-control') {
+      const published = await this.relayControl.publishProposal(gate.round, normalized.proposal);
+      if (published.ok !== true) {
+        this.audit('proposal.relay_failed', gate.round, { code: published.code ?? null });
+        return {
+          ...published,
+          saved: true,
+          round: publicRound(gate.round),
+          proposal: normalized.proposal,
+          reused,
+        };
+      }
+      gate.round.relay_seq = published.relay_seq;
+      gate.round.relay_prev_sha256 = published.relay_prev_sha256;
+      gate.round.relay_offset = published.offset ?? gate.round.relay_offset ?? 0;
+      const savedRelay = this.save(gate.round);
+      if (savedRelay.ok !== true) return savedRelay;
+      this.audit('proposal.received', gate.round, { machine_id: this.machineId });
+      return {
+        ok: true,
+        round: publicRound(gate.round),
+        proposal: normalized.proposal,
+        reused,
+        transport: 'relay-control',
+        relay: { seq: gate.round.relay_seq, offset: gate.round.relay_offset },
+      };
+    }
     if (this.bus === null || typeof this.bus.broadcast !== 'function')
       return {
         ok: false,
@@ -1486,6 +1562,277 @@ export class FleetJointService {
       sent.push({ proposal_id: proposal.proposal_id, ok: result.ok, code: result.code ?? null });
     }
     return { ok: sent.every((entry) => entry.ok), sent };
+  }
+
+  /**
+   * v3.9.4: consume one signed relay control frame. The relay authenticated the sender and
+   * persisted the chain; this method only turns the control metadata back into local state and
+   * fetches the referenced content from git. It never accepts content embedded in a frame.
+   */
+  async ingestRelayFrame(frame) {
+    const parsed = typeof frame === 'string' ? parseRelayFrame(frame) : { ok: true, frame };
+    if (parsed.ok !== true) return parsed;
+    const incoming = parsed.frame;
+    if (incoming.from === this.machineId) return { ok: true, ignored: true, reason: 'self' };
+    if (this.relayControl === null || this.relayControl.available !== true)
+      return { ok: false, code: 'JOINT_RELAY_UNAVAILABLE' };
+    if (incoming.type === 'round_open') return this.ingestRelayRoundOpen(incoming);
+    const loaded = this.requireRound(incoming.round_id);
+    if (loaded.ok !== true) return loaded;
+    const round = loaded.round;
+    if (!round.participants.some((machine) => machine.machine_id === incoming.from))
+      return { ok: false, code: 'JOINT_FRAME_SENDER_NOT_PARTICIPANT' };
+    if (incoming.type === 'proposal_manifest') {
+      const content = await this.relayControl.readContent(incoming, {
+        kind: 'proposal',
+        id: incoming.body.proposal_id,
+      });
+      if (content.ok !== true) return content;
+      const payload = content.content.payload ?? {};
+      const proposal = {
+        proposal_id: incoming.body.proposal_id,
+        machine_id: incoming.from,
+        sections: Array.isArray(payload.sections) ? payload.sections : [],
+        platform: payload.platform ?? null,
+        state: payload.state ?? null,
+      };
+      const checked = validateReceivedProposal({ round, proposal, now: this.now() });
+      if (checked.ok !== true) return checked;
+      const synth = buildFrame({
+        round_id: incoming.round_id,
+        from: incoming.from,
+        type: FRAME_TYPE.PROPOSAL,
+        body: { proposal: checked.proposal },
+        now: this.now(),
+      });
+      if (synth.ok !== true) return synth;
+      return this.ingestFrame(synth.frame, incoming.from);
+    }
+    if (incoming.type === 'ballot' || incoming.type === 'refine_ballot') {
+      const scores = (Array.isArray(incoming.body.items) ? incoming.body.items : []).map((item) => ({
+        proposal_id: item.proposal_id ?? item.candidate_id ?? null,
+        candidate_id: item.candidate_id ?? null,
+        total: item.total,
+        dimensions: item.dimensions ?? null,
+        verdict: item.verdict ?? 'abstain',
+        reason_code: item.reason_code ?? 'UNKNOWN',
+      }));
+      const synth = buildFrame({
+        round_id: incoming.round_id,
+        from: incoming.from,
+        type: incoming.type === 'refine_ballot' ? FRAME_TYPE.REFINE_BALLOT : FRAME_TYPE.BALLOT,
+        body: { scores, advisory: false },
+        now: this.now(),
+      });
+      if (synth.ok !== true) return synth;
+      return this.ingestFrame(synth.frame, incoming.from);
+    }
+    if (incoming.type === 'scoring_open') {
+      const synth = buildFrame({
+        round_id: incoming.round_id,
+        from: incoming.from,
+        type: FRAME_TYPE.SCORING_OPEN,
+        body: {
+          proposals: round.proposals.length,
+          proposal_set_sha256: incoming.body.proposal_set_sha256,
+          gate: null,
+        },
+        now: this.now(),
+      });
+      if (synth.ok !== true) return synth;
+      return this.ingestFrame(synth.frame, incoming.from);
+    }
+    if (incoming.type === 'refine_open') {
+      const built = buildRefineCandidates({ round });
+      if (built.ok !== true) return built;
+      const wanted = new Set(Array.isArray(incoming.body.candidate_ids) ? incoming.body.candidate_ids : []);
+      const candidates = built.candidates.filter((candidate) => wanted.has(candidate.candidate_id));
+      const applied = applyReceivedRefineOpen({
+        round,
+        from: incoming.from,
+        candidates,
+        now: this.now(),
+      });
+      if (applied.ok !== true) return applied;
+      const saved = this.save(applied.round);
+      if (saved.ok !== true) return saved;
+      this.audit('refine.open.received', applied.round, { candidates: candidates.length, via: 'relay' });
+      return { ok: true, round: publicRound(applied.round), accepted: true };
+    }
+    if (incoming.type === 'report_manifest') {
+      const content = await this.relayControl.readContent(incoming, {
+        kind: 'report',
+        id: incoming.body.report_id,
+      });
+      if (content.ok !== true) return content;
+      const payload = content.content.payload ?? {};
+      const synth = buildFrame({
+        round_id: incoming.round_id,
+        from: incoming.from,
+        type: FRAME_TYPE.REPORT,
+        body: {
+          step_id: incoming.body.step_id === 'round' ? null : incoming.body.step_id,
+          status: incoming.body.status,
+          percent: incoming.body.percent,
+          summary: payload.summary ?? null,
+        },
+        now: this.now(),
+      });
+      if (synth.ok !== true) return synth;
+      return this.ingestFrame(synth.frame, incoming.from);
+    }
+    if (incoming.type === 'close') {
+      let finalPlan = null;
+      if (Array.isArray(incoming.refs) && incoming.refs.length > 0) {
+        const content = await this.relayControl.readContent(incoming, { kind: 'final_plan', id: 'final_plan' });
+        if (content.ok !== true) return content;
+        finalPlan = content.content.payload ?? null;
+      }
+      const next = {
+        ...round,
+        status: ROUND_STATUS.CLOSED,
+        final_plan: finalPlan,
+        winner_proposal_id: incoming.body.winner_proposal_id ?? round.winner_proposal_id ?? null,
+        closed_at: this.now(),
+        updated_at: this.now(),
+      };
+      const saved = this.save(next);
+      if (saved.ok !== true) return saved;
+      this.audit('round.closed.received', next, { via: 'relay' });
+      return { ok: true, round: publicRound(next), accepted: true };
+    }
+    if (incoming.type === 'round_state_manifest') {
+      // The projection is advisory metadata; the local round remains authoritative for content
+      // and approval state. Only a terminal status is adopted.
+      if (incoming.body?.status === ROUND_STATUS.CLOSED && round.status !== ROUND_STATUS.CLOSED) {
+        const next = { ...round, status: ROUND_STATUS.CLOSED, closed_at: this.now(), updated_at: this.now() };
+        const saved = this.save(next);
+        if (saved.ok !== true) return saved;
+        return { ok: true, round: publicRound(next), accepted: true };
+      }
+      return { ok: true, ignored: true, reason: 'projection_only' };
+    }
+    return { ok: true, ignored: true, reason: 'unsupported_control_frame', type: incoming.type };
+  }
+
+  async ingestRelayRoundOpen(incoming) {
+    const existing = this.requireRound(incoming.round_id);
+    if (existing.ok === true) return { ok: true, ignored: true, reason: 'round_exists' };
+    if (existing.code !== 'JOINT_ROUND_NOT_FOUND') return existing;
+    const body = incoming.body ?? {};
+    if (body.content_plane !== 'git') return { ok: false, code: 'JOINT_CONTENT_PLANE_UNAVAILABLE' };
+    if (!Array.isArray(body.participants) || !body.participants.some((machine) => machine?.machine_id === this.machineId))
+      return { ok: false, code: 'JOINT_INVITE_NOT_FOR_ME' };
+    const policyContent = await this.relayControl.readContent(incoming, { kind: 'policy', id: 'policy' });
+    if (policyContent.ok !== true) return policyContent;
+    const policy = policyContent.content.payload ?? {};
+    const created = createRound({
+      mode: 'planB',
+      task: policy.task,
+      initiator: { machine_id: incoming.from, name: incoming.from.slice(0, 24) },
+      participants: body.participants,
+      now: incoming.ts,
+      collab_mode: policy.collab?.mode,
+      importance: policy.collab?.importance,
+      strategy: policy.collab?.strategy,
+      scope: policy.collab?.sync?.scope,
+      server: policy.collab?.sync?.server,
+      project_id: policy.collab?.sync?.project_id ?? body.project_id,
+      sync_url: policy.collab?.sync?.sync_url,
+      proposal_window_ms: policy.proposal_window_ms,
+      score_window_ms: policy.score_window_ms,
+      judge_machine_id: body.judge_machine_id ?? null,
+      merge_policy: policy.merge_policy ?? null,
+    });
+    if (created.ok !== true) return created;
+    if (created.round.round_id !== incoming.round_id)
+      return { ok: false, code: 'JOINT_INVITE_ROUND_MISMATCH' };
+    created.round.transport = 'relay-control';
+    created.round.relay_id = body.relay_id ?? this.relayControl.relayId;
+    created.round.relay_seq = 0;
+    created.round.relay_prev_sha256 = null;
+    created.round.content_repo = body.content_repo ?? null;
+    if (Number.isFinite(body.proposal_deadline_at))
+      created.round.proposal_deadline_at = body.proposal_deadline_at;
+    const saved = this.save(created.round);
+    if (saved.ok !== true) return saved;
+    this.audit('round.invited.relay', created.round, { initiator: incoming.from });
+    return { ok: true, round: publicRound(created.round), accepted: true };
+  }
+
+  /**
+   * Pull every relay-visible PlanB round and ingest frames newer than the local cursor.
+   * Called by the plugin timer. It is deliberately idempotent: frame_ids already applied are
+   * ignored by the protocol, and `relay_cursor` only advances after a successful ingest.
+   */
+  async syncRelayRounds({ roundId = null } = {}) {
+    if (this.relayControl === null || this.relayControl.available !== true)
+      return { ok: true, skipped: true, reason: 'relay_unavailable' };
+    const bus = this.relayControl.bus;
+    let ids = [];
+    if (roundId !== null) ids = [String(roundId)];
+    else {
+      const listed = await bus.listRounds();
+      if (listed.ok !== true) return listed;
+      ids = (Array.isArray(listed.rounds) ? listed.rounds : []).map((round) => round.round_id).filter(Boolean);
+    }
+    const applied = [];
+    for (const id of ids) {
+      let local = this.requireRound(id);
+      if (local.ok !== true) {
+        // The first frame is the opening manifest; ingest it before anything else.
+        const first = await bus.read(id, { afterOffset: -1, limit: 1 });
+        if (first.ok !== true) continue;
+        const opening = Array.isArray(first.frames) ? first.frames[0] : null;
+        if (opening === null) continue;
+        const ingested = await this.ingestRelayFrame(opening.frame);
+        if (ingested.ok !== true) continue;
+        local = this.requireRound(id);
+        if (local.ok !== true) continue;
+      }
+      const after = Number.isSafeInteger(local.round.relay_cursor) ? local.round.relay_cursor : -1;
+      const page = await bus.read(id, { afterOffset: after, limit: 128 });
+      if (page.ok !== true) continue;
+      let cursor = after;
+      for (const entry of Array.isArray(page.frames) ? page.frames : []) {
+        if (!Number.isSafeInteger(entry?.offset)) continue;
+        const ingested = await this.ingestRelayFrame(entry.frame);
+        if (ingested.ok !== true) {
+          this.audit('relay.frame_rejected', local.round, {
+            offset: entry.offset,
+            type: entry.frame?.type ?? null,
+            code: ingested.code ?? null,
+          });
+          continue;
+        }
+        cursor = entry.offset;
+        applied.push({ round_id: id, offset: entry.offset, type: entry.frame?.type ?? null });
+      }
+      if (cursor !== after) {
+        const current = this.requireRound(id);
+        if (current.ok === true) {
+          current.round.relay_cursor = cursor;
+          this.save(current.round);
+        }
+      }
+      if (cursor >= 0) await bus.ack(id, cursor);
+    }
+    return { ok: true, applied };
+  }
+
+  async publishRelayClose(round) {
+    if (this.relayControl === null || this.relayControl.available !== true) return { ok: true, skipped: true };
+    if (round?.transport !== 'relay-control') return { ok: true, skipped: true };
+    const published = await this.relayControl.publishClose(round, {
+      status: round.status,
+      finalPlan: round.final_plan ?? null,
+      winnerProposalId: round.winner_proposal_id ?? null,
+    });
+    if (published.ok !== true) return published;
+    round.relay_seq = published.relay_seq;
+    round.relay_prev_sha256 = published.relay_prev_sha256;
+    round.relay_offset = published.offset ?? round.relay_offset ?? 0;
+    return this.save(round);
   }
 
   ingestFrame(frame, peer = null) {
@@ -1950,6 +2297,34 @@ export class FleetJointService {
     if (saved.ok !== true) return saved;
     this.audit('proposal.window_closed', next, { proposals: next.proposals.length });
     let notify = null;
+    if (next.transport === 'relay-control') {
+      const published = scoringSkipped
+        ? await this.relayControl.publishTally(next, next.tally, { stage: 'initial' })
+        : await this.relayControl.publishScoringOpen(next, { gate });
+      if (published.ok !== true) {
+        return {
+          ...published,
+          round: publicRound(next),
+          gate,
+          scoring_skipped: scoringSkipped,
+          notify: null,
+        };
+      }
+      next.relay_seq = published.relay_seq;
+      next.relay_prev_sha256 = published.relay_prev_sha256;
+      next.relay_offset = published.offset ?? next.relay_offset ?? 0;
+      const savedRelay = this.save(next);
+      if (savedRelay.ok !== true) return savedRelay;
+      notify = { ok: true, transport: 'relay-control', offset: next.relay_offset };
+      return {
+        ok: true,
+        round: publicRound(next),
+        gate,
+        scoring_skipped: scoringSkipped,
+        already_closed: closed.already_closed === true,
+        notify,
+      };
+    }
     if (this.bus !== null) {
       const built = buildFrame({
         round_id: next.round_id,
@@ -1992,7 +2367,7 @@ export class FleetJointService {
   async score({ roundId, scores, stage = 'initial' }) {
     const loaded = this.requireRound(roundId);
     if (loaded.ok !== true) return loaded;
-    if (loaded.round.initiator.machine_id !== this.machineId && this.bus === null)
+    if (loaded.round.initiator.machine_id !== this.machineId && this.bus === null && loaded.round.transport !== 'relay-control')
       return { ok: false, code: 'JOINT_P2P_UNAVAILABLE' };
     const refineStage = stage === 'refine';
     const activeCandidates = refineStage
@@ -2075,6 +2450,34 @@ export class FleetJointService {
     // Peers may miss a partial broadcast, but the scorer's own round must not lose its vote.
     const saved = this.save(added.round);
     if (saved.ok !== true) return saved;
+    if (added.round.transport === 'relay-control') {
+      const published = await this.relayControl.publishBallot(added.round, added.ballot, {
+        stage: refineStage ? 'refine' : 'initial',
+      });
+      if (published.ok !== true) {
+        this.audit('ballot.relay_failed', added.round, { code: published.code ?? null });
+        return {
+          ...published,
+          saved: true,
+          round: publicRound(added.round),
+        };
+      }
+      added.round.relay_seq = published.relay_seq;
+      added.round.relay_prev_sha256 = published.relay_prev_sha256;
+      added.round.relay_offset = published.offset ?? added.round.relay_offset ?? 0;
+      const savedRelay = this.save(added.round);
+      if (savedRelay.ok !== true) return savedRelay;
+      this.audit('ballot.received', added.round, { machine_id: this.machineId });
+      return {
+        ok: true,
+        round: publicRound(added.round),
+        reused: false,
+        advisory: added.advisory === true,
+        judge: loaded.round.judge_machine_id === this.machineId,
+        transport: 'relay-control',
+        relay: { seq: added.round.relay_seq, offset: added.round.relay_offset },
+      };
+    }
     if (this.bus === null || typeof this.bus.broadcast !== 'function')
       return {
         ok: false,
@@ -2137,6 +2540,29 @@ export class FleetJointService {
       if (saved.ok !== true) return saved;
       this.audit('refine.open', next, { candidates: next.refine_candidates.length });
     }
+    if (next.transport === 'relay-control') {
+      const published = await this.relayControl.publishRefineOpen(next);
+      if (published.ok !== true) return { ...published, round: publicRound(next), candidates: next.refine_candidates, reused };
+      next.relay_seq = published.relay_seq;
+      next.relay_prev_sha256 = published.relay_prev_sha256;
+      next.relay_offset = published.offset ?? next.relay_offset ?? 0;
+      const savedRelay = this.save(next);
+      if (savedRelay.ok !== true) return savedRelay;
+      return {
+        ok: true,
+        round: publicRound(next),
+        candidates: next.refine_candidates,
+        n_plus_one: usesNPlusOneRefine(next) && next.refine_audit?.truncated !== true,
+        local_n_plus_one: next.refine_audit?.local_n_plus_one ?? usesNPlusOneRefine(next),
+        transport_truncated: next.refine_audit?.truncated ?? false,
+        local_original_count:
+          next.refine_audit?.local_original_count ??
+          next.refine_candidates.filter((candidate) => candidate.kind === 'original').length,
+        reused,
+        transport: 'relay-control',
+        relay: { seq: next.relay_seq, offset: next.relay_offset },
+      };
+    }
     const built = buildFrame({
       round_id: next.round_id,
       from: this.machineId,
@@ -2182,6 +2608,23 @@ export class FleetJointService {
     const saved = this.save(refined.round);
     if (saved.ok !== true) return saved;
     this.audit('refine.tally', refined.round, { candidate_id: refined.refine_tally.winner_candidate_id });
+    if (refined.round.transport === 'relay-control') {
+      const published = await this.relayControl.publishTally(refined.round, refined.refine_tally, { stage: 'refine' });
+      if (published.ok !== true) return { ...published, saved: true, ...refined };
+      refined.round.relay_seq = published.relay_seq;
+      refined.round.relay_prev_sha256 = published.relay_prev_sha256;
+      refined.round.relay_offset = published.offset ?? refined.round.relay_offset ?? 0;
+      const savedRelay = this.save(refined.round);
+      if (savedRelay.ok !== true) return savedRelay;
+      return {
+        ok: true,
+        round: publicRound(refined.round),
+        refine_tally: refined.refine_tally,
+        refined_final_plan: refined.refined_final_plan,
+        transport: 'relay-control',
+        relay: { seq: refined.round.relay_seq, offset: refined.round.relay_offset },
+      };
+    }
     if (this.bus === null || typeof this.bus.broadcast !== 'function')
       return { ok: false, code: 'JOINT_P2P_UNAVAILABLE', saved: true, ...refined };
     const built = buildFrame({
@@ -2224,7 +2667,7 @@ export class FleetJointService {
     if (loaded.ok !== true) return loaded;
     if (loaded.round.initiator.machine_id !== this.machineId)
       return { ok: false, code: 'JOINT_ONLY_INITIATOR_CAN_TALLY' };
-    if (this.bus === null || typeof this.bus.broadcast !== 'function')
+    if (loaded.round.transport !== 'relay-control' && (this.bus === null || typeof this.bus.broadcast !== 'function'))
       return { ok: false, code: 'JOINT_P2P_UNAVAILABLE' };
     const gate = evaluateSixStateGate({
       round: loaded.round,
@@ -2258,6 +2701,32 @@ export class FleetJointService {
       partial: result.tally.partial,
       count: result.tally.grouped ? (result.tally.groups?.length ?? 0) : 1,
     });
+    if (result.round.transport === 'relay-control') {
+      const published = await this.relayControl.publishTally(result.round, result.tally, { stage: 'initial' });
+      if (published.ok !== true) {
+        this.audit('tally.relay_failed', result.round, { code: published.code ?? null });
+        return {
+          ...published,
+          saved: true,
+          round: publicRound(result.round),
+          tally: result.tally,
+          final_plan: result.final_plan,
+        };
+      }
+      result.round.relay_seq = published.relay_seq;
+      result.round.relay_prev_sha256 = published.relay_prev_sha256;
+      result.round.relay_offset = published.offset ?? result.round.relay_offset ?? 0;
+      const savedRelay = this.save(result.round);
+      if (savedRelay.ok !== true) return savedRelay;
+      return {
+        ok: true,
+        round: publicRound(result.round),
+        tally: result.tally,
+        final_plan: result.final_plan,
+        transport: 'relay-control',
+        relay: { seq: result.round.relay_seq, offset: result.round.relay_offset },
+      };
+    }
     const built = buildFrame({
       round_id: result.round.round_id,
       from: this.machineId,
@@ -2406,6 +2875,35 @@ export class FleetJointService {
     const saved = this.save(added.round);
     if (saved.ok !== true) return saved;
     this.audit('progress.report', added.round, { machine_id: this.machineId, step_id: stepId });
+    if (added.round.transport === 'relay-control' && loaded.round.initiator.machine_id !== this.machineId) {
+      const reportId = 'rp_' + createHash('sha256')
+        .update(`${this.machineId}\n${stepId ?? ''}\n${added.report?.at ?? this.now()}`)
+        .digest('hex')
+        .slice(0, 16);
+      const published = await this.relayControl.publishReport(added.round, {
+        report_id: reportId,
+        step_id: stepId ?? 'round',
+        status,
+        percent,
+        summary: summary ?? '',
+        steps: Array.isArray(added.round.plan_steps)
+          ? added.round.plan_steps.map((step) => ({ step_id: step.step_id, status: 'pending' }))
+          : [],
+      });
+      if (published.ok !== true) {
+        return { ok: false, code: published.code, detail: published.detail ?? null, round: publicRound(added.round), saved: true };
+      }
+      added.round.relay_seq = published.relay_seq;
+      added.round.relay_prev_sha256 = published.relay_prev_sha256;
+      added.round.relay_offset = published.offset ?? added.round.relay_offset ?? 0;
+      const savedRelay = this.save(added.round);
+      if (savedRelay.ok !== true) return savedRelay;
+      return {
+        ok: true,
+        round: publicRound(added.round),
+        delivered: { ok: true, delivered: true, transport: 'relay-control', offset: added.round.relay_offset },
+      };
+    }
     let delivered = { ok: true, delivered: false, reason: 'initiator_is_self' };
     if (loaded.round.initiator.machine_id !== this.machineId) {
       if (this.bus === null) delivered = { ok: false, code: 'JOINT_P2P_UNAVAILABLE', delivered: false };
@@ -2505,6 +3003,11 @@ export class FleetJointService {
     this.audit('closeout.recorded', recorded.round, {
       release_ready: recorded.closeout.checks.release === true,
     });
+    if (recorded.round.transport === 'relay-control') {
+      void this.publishRelayClose(recorded.round).catch((error) =>
+        this.log(`fleet-joint: relay close failed: ${String(error?.message ?? error)}`),
+      );
+    }
     // `closed` is a participant-visible state. Only `markDispatched` (running) and `tally`
     // (tallied) pushed state before, so a participant stayed on `tallied` forever after the
     // initiator closed the round. Push the closed snapshot the same fire-and-forget way.

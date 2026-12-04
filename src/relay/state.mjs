@@ -659,6 +659,10 @@ export class RabbitState {
           caps: d.caps ?? {},
           user_id: d.user_id ?? null,
           device_token: typeof d.device_token === 'string' ? d.device_token : null,
+          // v3.9.4: the snapshot carries the public half of the envelope-signing key. Without
+          // restoring it, a relay restart silently downgrades every signed result on this
+          // device to `unverifiable` even though the device is still paired.
+          public_key: typeof d.public_key === 'string' && d.public_key !== '' ? d.public_key : null,
           paired_at_ms: Number.isFinite(pairedAt) ? pairedAt : this.nowMs(),
           re_paired: d.re_paired === true,
           // v1.4.4: restore the fleet binding with the device. Without this the snapshot brought the

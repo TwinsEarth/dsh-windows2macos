@@ -1122,6 +1122,25 @@ export function createAgentShared(deps) {
       platform,
       caps,
     };
+    // Advertise the relay control plane only when this machine has the git content plane it
+    // requires. Old peers keep the exact caps shape they had before; no negotiation key appears
+    // unless the operator configured both repository coordinates.
+    if (process.env.W2M_JOINT_CONTENT_REPO_ID && process.env.W2M_JOINT_CONTENT_REPO_URL) {
+      body.caps = {
+        ...caps,
+        joint_relay: {
+          v: 1,
+          transports: ['relay'],
+          content_planes: ['git'],
+          frame_types: [
+            'round_open', 'proposal_manifest', 'proposal_sync_request', 'proposal_sync_page',
+            'scoring_open', 'ballot', 'tally', 'refine_open', 'refine_ballot', 'refine_tally',
+            'round_state_manifest', 'report_manifest', 'report_ack', 'merge_ready',
+            'merge_result', 'close', 'heartbeat', 'abort',
+          ],
+        },
+      };
+    }
     /**
      * v1.2.6: the public half of this machine's envelope-signing key. It is not a secret, and pairing is the one moment the
      * relay has a reason to believe it belongs to this machine -- so a later result can be checked against the key that was

@@ -88,6 +88,9 @@ import { createFleetMemory } from './fleet-memory.mjs';
 import { createJoinChallenges } from './join-challenge.mjs';
 import { createAdmission } from './admission.mjs';
 import { Persistence } from './persistence.mjs';
+import { JointStore } from './joint-store.mjs';
+import { JointRelay, jointStatusFor } from './joint-relay.mjs';
+import { JOINT_RELAY_MAX_FRAME_BYTES } from '../plugin/fleet-joint/relay-frame.mjs';
 import { PeerRegistry } from './peers.mjs';
 import { PeerInviteStore } from './state/peer-invites.mjs';
 import { aggregateTask, buildReport, taskProgress } from './report.mjs';
@@ -189,6 +192,28 @@ function sendError(res, err) {
       message: err?.message ? String(err.message) : 'internal error',
       detail: {},
     },
+  });
+}
+
+/**
+ * Joint route errors are deliberately narrow: code, field name and limit only. The relay must never
+ * echo a rejected frame body, because that would turn a validation error into a content leak.
+ */
+function sendJointError(res, result) {
+  const status = jointStatusFor(result.code);
+  return sendJson(res, status, {
+    ok: false,
+    error: { code: result.code },
+    detail: result.detail ?? null,
+  });
+}
+
+function sendJointResult(res, result) {
+  if (result?.ok !== true) return sendJointError(res, result);
+  return sendJson(res, 200, {
+    ok: true,
+    rabbit_time: rfc3339(Date.now()),
+    ...result,
   });
 }
 
@@ -406,6 +431,23 @@ export class RelayServer {
     const injected = options.state && typeof options.state === 'object' ? options.state : null;
     this.state = injected ?? new RabbitState({ ...options, persistence: this.persistence });
     this.state.setPersistence(this.persistence);
+
+    /* ---- joint PlanB relay fallback (v3.9.5) ---- */
+    /**
+     * Control-plane only. `off` keeps the embedded/default relay byte-for-byte: no directory,
+     * no route and no advertised feature. The product CLI defaults to `auto`, which opens the
+     * store and advertises `joint-relay-v1`; P2P remains preferred, this is the fallback.
+     */
+    const jointMode = options.jointRelayFallback ?? options.jointRelay ?? 'off';
+    this.jointEnabled = jointMode === 'auto' || jointMode === true;
+    this.jointStore = this.jointEnabled && this.persistence.enabled
+      ? new JointStore({ dir: this.persistence.dir, now: () => this.state.nowMs() })
+      : null;
+    this.jointRelay = this.jointStore === null
+      ? null
+      : new JointRelay({ store: this.jointStore, now: () => this.state.nowMs() });
+    this._jointRate = new Map();
+    this._jointInflight = new Map();
 
     /* ---- relay-resident merge worker (optional) ---- */
     this.mergeWorker = null;
@@ -1113,7 +1155,12 @@ export class RelayServer {
     const blobFrameLimit = method === 'PUT' && path.startsWith('/v1/fleet/blobs/') ? BLOB_FRAME_BYTES : this.frameLimitBytes;
     // P1.5/3.7.6: the sealed frame cap is 100 KiB, which is ~137 KiB once base64-encoded inside
     // JSON; 160 KiB gives that one opaque route its headroom and no other JSON route gets it.
-    const bodyFrameLimit = method === 'POST' && path === '/v1/remote/frame' ? 160 * 1024 : blobFrameLimit;
+    // v3.9.4: joint control frames have their own 16 KiB wire ceiling. The route is gated before
+    // authentication so an oversized body cannot cost a signature check.
+    const jointRoute = path === '/v1/joint' || path.startsWith('/v1/joint/');
+    const bodyFrameLimit = method === 'POST' && path === '/v1/remote/frame'
+      ? 160 * 1024
+      : jointRoute ? JOINT_RELAY_MAX_FRAME_BYTES : blobFrameLimit;
     const rawBody = methodHasBody(method) ? await readRawBody(req, bodyFrameLimit) : null;
     const takeJson = () => parseJsonBody(rawBody);
 
@@ -1128,6 +1175,22 @@ export class RelayServer {
       this.enforcePairRateLimit(req);
       const result = this.state.pair(takeJson());
       return sendJson(res, 200, result);
+    }
+    /* ---- v3.9.4: joint PlanB relay fallback (control plane only) ---- */
+    if (jointRoute) {
+      if (this.jointRelay === null) {
+        return sendJson(res, 503, { ok: false, error: { code: 'JOINT_RELAY_UNAVAILABLE' } });
+      }
+      const token = bearerToken(req);
+      const device = token === null ? null : this.state.authenticate(token);
+      if (device === null) {
+        return sendJson(res, 401, { ok: false, error: { code: 'JOINT_RELAY_DEVICE_REQUIRED' } });
+      }
+      const rate = this.jointRateAllow(device.machine_id);
+      if (rate.ok !== true) return sendJointError(res, rate);
+      const handled = this.handleJointRoute({ res, method, path, url, device, takeJson });
+      if (handled !== null) return handled;
+      return sendJson(res, 404, { ok: false, error: { code: 'NOT_FOUND' } });
     }
     /* ---- v3.0.0: relay cluster sync (peer-only, cluster HMAC — never a device/operator token) ---- */
     if (CLUSTER_ROUTES.includes(path)) {
@@ -2470,6 +2533,117 @@ export class RelayServer {
   }
 
   /** §4: the operations answer — "is the relay there, did it restart, are my machines connected". */
+  /**
+   * Per-machine 120 frames/min (2/s, burst 20) and fleet 1,200/min (20/s, burst 20).
+   * A token bucket is used instead of a sliding window so a client that legitimately bursts a
+   * 20-frame page does not get punished for the next minute.
+   */
+  jointRateAllow(machineId) {
+    const now = this.state.nowMs();
+    const take = (key, ratePerSecond, burst) => {
+      const previous = this._jointRate.get(key) ?? { tokens: burst, at: now };
+      const elapsed = Math.max(0, now - previous.at) / 1000;
+      const tokens = Math.min(burst, previous.tokens + elapsed * ratePerSecond);
+      if (tokens < 1) {
+        this._jointRate.set(key, { tokens, at: now });
+        return false;
+      }
+      this._jointRate.set(key, { tokens: tokens - 1, at: now });
+      return true;
+    };
+    if (!take('fleet', 20, 20)) return { ok: false, code: 'JOINT_RELAY_RATE_LIMITED', detail: { scope: 'fleet' } };
+    if (!take('machine:' + machineId, 2, 20)) {
+      return { ok: false, code: 'JOINT_RELAY_RATE_LIMITED', detail: { scope: 'machine' } };
+    }
+    return { ok: true };
+  }
+
+  jointInflightStart(machineId, roundId) {
+    const machine = this._jointInflight.get('machine:' + machineId) ?? 0;
+    if (machine >= 8) return { ok: false, code: 'JOINT_RELAY_INFLIGHT_LIMIT', detail: { scope: 'machine', limit: 8 } };
+    const round = this._jointInflight.get('round:' + roundId) ?? 0;
+    if (round >= 64) return { ok: false, code: 'JOINT_RELAY_INFLIGHT_LIMIT', detail: { scope: 'round', limit: 64 } };
+    this._jointInflight.set('machine:' + machineId, machine + 1);
+    this._jointInflight.set('round:' + roundId, round + 1);
+    let released = false;
+    return {
+      ok: true,
+      release: () => {
+        if (released) return;
+        released = true;
+        this._jointInflight.set('machine:' + machineId, Math.max(0, (this._jointInflight.get('machine:' + machineId) ?? 1) - 1));
+        this._jointInflight.set('round:' + roundId, Math.max(0, (this._jointInflight.get('round:' + roundId) ?? 1) - 1));
+      },
+    };
+  }
+
+  /**
+   * `/v1/joint/**` dispatch. Returns `null` when the path is not a joint route so the caller can
+   * fall through to the legacy router (a stray `/v1/joint/...` still gets a 404, never a task).
+   */
+  handleJointRoute({ res, method, path, url, device, takeJson }) {
+    if (method === 'GET' && path === '/v1/joint/rounds') {
+      return sendJointResult(res, this.jointRelay.list({ device }));
+    }
+    if (method === 'POST' && path === '/v1/joint/rounds') {
+      const body = takeJson();
+      const frame = body?.frame ?? body;
+      if (frame === null || typeof frame !== 'object' || Array.isArray(frame)) {
+        return sendJointError(res, { ok: false, code: 'JOINT_RELAY_FRAME_INVALID', detail: { field: 'frame' } });
+      }
+      const inflight = this.jointInflightStart(device.machine_id, String(frame.round_id ?? '_'));
+      if (inflight.ok !== true) return sendJointError(res, inflight);
+      try {
+        return sendJointResult(res, this.jointRelay.open({ frame, device }));
+      } finally {
+        inflight.release();
+      }
+    }
+    if (method === 'POST' && path === '/v1/joint/frames') {
+      const body = takeJson();
+      const frame = body?.frame ?? body;
+      if (frame === null || typeof frame !== 'object' || Array.isArray(frame)) {
+        return sendJointError(res, { ok: false, code: 'JOINT_RELAY_FRAME_INVALID', detail: { field: 'frame' } });
+      }
+      const roundId = String(frame.round_id ?? body?.round_id ?? '');
+      const inflight = this.jointInflightStart(device.machine_id, roundId);
+      if (inflight.ok !== true) return sendJointError(res, inflight);
+      try {
+        return sendJointResult(res, this.jointRelay.append({ roundId, frame, device }));
+      } finally {
+        inflight.release();
+      }
+    }
+    if (method === 'GET' && path === '/v1/joint/head') {
+      const roundId = String(url.searchParams.get('round_id') ?? '');
+      return sendJointResult(res, this.jointRelay.head({ roundId, device }));
+    }
+    if (method === 'GET' && path === '/v1/joint/frames') {
+      const roundId = String(url.searchParams.get('round_id') ?? '');
+      const rawAfter = Number(url.searchParams.get('after_offset') ?? '-1');
+      const rawLimit = Number(url.searchParams.get('limit') ?? '128');
+      const afterOffset = Number.isSafeInteger(rawAfter) ? rawAfter : -1;
+      const limit = Number.isSafeInteger(rawLimit) ? rawLimit : 128;
+      return sendJointResult(res, this.jointRelay.read({ roundId, afterOffset, limit, device }));
+    }
+    if (method === 'POST' && path === '/v1/joint/ack') {
+      const body = takeJson();
+      return sendJointResult(res, this.jointRelay.ack({
+        roundId: String(body?.round_id ?? ''),
+        device,
+        offset: Number(body?.offset),
+        reportId: typeof body?.report_id === 'string' ? body.report_id : null,
+      }));
+    }
+    if (method === 'GET' && path === '/v1/joint/acks') {
+      return sendJointResult(res, this.jointRelay.acks({ roundId: String(url.searchParams.get('round_id') ?? ''), device }));
+    }
+    if (method === 'GET' && path === '/v1/joint/results') {
+      return sendJointResult(res, this.jointRelay.results({ roundId: String(url.searchParams.get('round_id') ?? ''), device }));
+    }
+    return null;
+  }
+
   healthBody(req) {
     return {
       ...this.state.stats(),
@@ -2493,7 +2667,10 @@ export class RelayServer {
       relay_id: this.relayId,
       version: RELAY_VERSION,
       relay_version: RELAY_VERSION,
-      features: this.cluster === null ? RELAY_FEATURES : [...RELAY_FEATURES, ...this.cluster.featureBits()],
+      features: [
+        ...(this.cluster === null ? RELAY_FEATURES : [...RELAY_FEATURES, ...this.cluster.featureBits()]),
+        ...(this.jointRelay === null ? [] : ['joint-relay-v1']),
+      ],
       // v3.0.0: peer-pull diagnostics only (node id, cursors, counts). Never the cluster secret, never
       // the synchronized payloads: this endpoint is public.
       cluster: this.cluster === null ? null : this.cluster.status(),

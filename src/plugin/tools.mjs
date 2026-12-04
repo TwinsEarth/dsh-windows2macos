@@ -118,6 +118,10 @@ import { createFleetJointService } from './fleet-joint/service.mjs';
 import { createFleetJointP2PBus } from './fleet-joint/p2p-bus.mjs';
 import { createFleetJointStore } from './fleet-joint/store.mjs';
 import { registerFleetJointTools } from './fleet-joint/tools.mjs';
+import { JointRelayBus } from './fleet-joint/relay-bus.mjs';
+import { JointContentStore } from './fleet-joint/content-store.mjs';
+import { JointRelayControl } from './fleet-joint/relay-control.mjs';
+import { DeviceKey, deriveSigningKey } from '../agent/crypto.mjs';
 import { getSharedWebRtcPool, subscribeSharedWebRtcPool } from './webrtc-pool-registry.mjs';
 import { registerCaptureRoutes } from './capture-route.mjs';
 import { registerDesktop } from './desktop.mjs';
@@ -390,6 +394,41 @@ export async function apply(ctx, config = {}) {
       getPool: () => getSharedWebRtcPool(),
       selfMachineId: fleetJointIdentity.machine_id,
     });
+    // v3.9.4 PlanB relay fallback is opt-in: it needs a private git content repo (D2) and an
+    // Ed25519 device key the relay already knows. Until both exist, the only transport is P2P,
+    // exactly as before; a half-configured relay path must not advertise itself.
+    let fleetJointRelayControl = null;
+    const jointRepoId = typeof process.env.W2M_JOINT_CONTENT_REPO_ID === 'string'
+      ? process.env.W2M_JOINT_CONTENT_REPO_ID.trim() : '';
+    const jointRepoUrl = typeof process.env.W2M_JOINT_CONTENT_REPO_URL === 'string'
+      ? process.env.W2M_JOINT_CONTENT_REPO_URL.trim() : '';
+    if (jointRepoId !== '' && jointRepoUrl !== '' && typeof cfg.stateDir === 'string' && cfg.stateDir !== '') {
+      try {
+        const loadedKey = DeviceKey.load({ dir: cfg.stateDir, machineId: fleetJointIdentity.machine_id });
+        const signing = deriveSigningKey(loadedKey.key);
+        const token = await resolveToken(cfg);
+        if (signing !== null && typeof token === 'string' && token !== '') {
+          const relayBus = new JointRelayBus({ rabbitUrl: cfg.rabbitUrl, token });
+          const contentStore = new JointContentStore({
+            repoDir: process.env.W2M_JOINT_CONTENT_DIR || path.join(fleetJointStateDir, 'content'),
+            repoId: jointRepoId,
+            remoteUrl: jointRepoUrl,
+            gitBin: process.env.W2M_GIT_BIN || 'git',
+          });
+          fleetJointRelayControl = new JointRelayControl({
+            bus: relayBus,
+            contentStore,
+            signer: { privateKey: signing.privateKey, keyId: fleetJointIdentity.machine_id },
+            machineId: fleetJointIdentity.machine_id,
+            relayId: process.env.W2M_JOINT_RELAY_ID || 'relay',
+            repoId: jointRepoId,
+            logger: ctx.logger,
+          });
+        }
+      } catch (error) {
+        ctx.logger?.warn?.(`w2m: joint relay fallback disabled — ${String(error?.message ?? error)}`);
+      }
+    }
     fleetJointService = createFleetJointService({
       store: fleetJointStore,
       machineId: fleetJointIdentity.machine_id,
@@ -397,6 +436,7 @@ export async function apply(ctx, config = {}) {
       bus: fleetJointBus,
       planStateDir: cfg.stateDir,
       logger: ctx.logger,
+      relayControl: fleetJointRelayControl,
     });
     const fleetJointParticipants = async () => {
       try {

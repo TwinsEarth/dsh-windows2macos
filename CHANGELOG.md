@@ -2,6 +2,69 @@
 
 All notable changes to this project are documented here.
 
+## [3.9.5] — 2026-12-05
+
+> 3.9.5 同时收口 3.9.3 的 Release 阻塞与 PlanB relay 控制面兜底。relay 只承载控制帧，
+> 提案正文、评分理由、报告、最终方案和代码/patch 仍只走 git 内容面；git 不可用时 PlanB
+> fail-closed，不允许正文过 relay。按 D5=B，relay 兜底默认 `auto`：P2P 不就绪时才走 relay，
+> P2P 可用时仍优先 P2P。D1/D2/D3/D6 均取 A：仅 git 内容面、项目私有 git 远端、
+> relay 校验成员公钥、本地审批链不变。
+
+### 3.9.3 Release 失败修复
+
+- **result envelope 夹具同步生产**：`test/e2e.test.mjs` 与 `test/crossnetwork.test.mjs` 的手工
+  replay 去掉 `command_argv`，只保留 `command_hash`；relay 的 `FORBIDDEN_RESULT_FIELDS`
+  不再以 `422 DATA_PLANE_FORBIDDEN` 拒绝，与 `src/agent/lifecycle/deliver.mjs` 一致。
+- **重启后签名公钥不丢**：`src/relay/persistence.mjs` 的 `saveDevices()` 持久化
+  `public_key`，`src/relay/state.mjs` 的 `restore()` 恢复该字段。relay 重启后不会再出现
+  `signature key not registered on the relay` 的 `unverifiable`。
+- 定向回归：`recovery` 4/4、`e2e` 11/11、`crossnetwork` 3 号用例 5/5。
+
+### PlanB relay 控制面（新增协议能力）
+
+- **帧族 `w2m.joint.relay/1`**：18 种控制帧（`round_open`、`proposal_manifest`、
+  `proposal_sync_request`/`page`、`scoring_open`、`ballot`、`tally`、`refine_open`、
+  `refine_ballot`、`refine_tally`、`round_state_manifest`、`report_manifest`、`report_ack`、
+  `merge_ready`、`merge_result`、`close`、`heartbeat`、`abort`），Ed25519 签名，
+  `frame_id = jf_ + sha256(canonical frame without id/sig)` 前 16 位。
+- **relay 端点**：`GET/POST /v1/joint/rounds`、`POST /v1/joint/frames`、
+  `GET /v1/joint/head`、`GET /v1/joint/frames`、`POST /v1/joint/ack`、
+  `GET /v1/joint/acks`、`GET /v1/joint/results`；启用时 `/healthz` 的 `features`
+  含 `joint-relay-v1`。
+- **持久化与配额**：`<state>/joint/<round_id>/frames.jsonl` + `index.json`，append 后 fsync；
+  重启以 log 重建。单帧 16,384 B、body 9,216 B、refs 8×512 B；单轮 512 帧/2 MiB、
+  单计划 1,024 帧/4 MiB、单机单轮 128 帧/64 KiB；速率 120 帧/分/机、1,200 帧/分/舰队；
+  in-flight 8/机、64/轮；TTL 默认 300 s、最大 600 s；关闭保留 7 天、未关闭 30 天。
+- **字段白名单/黑名单**：顶层只允许 11 个信封字段；`body` 按 type 精确白名单；递归黑名单
+  按字段名精确匹配，`content_sha256`/`summary_sha256` 等哈希字段放行；正文、summary、
+  rationale、patch、日志、凭据、本地路径、嵌套 `body` 一律拒绝。`refs[]` 只允许
+  `plane/repo_id/ref/commit/path/blob_sha256/blob_bytes`，`ref` 必须落在
+  `refs/w2m/joint/<round>/<from>`，`path` 只允许 joint 命名空间。
+- **git 内容面**：`w2m.joint.content/1`（proposal 256 KiB、report 256 KiB、final_plan
+  256 KiB、policy 64 KiB、rationale 8 KiB）；`git hash-object -w` + 临时 index +
+  `commit-tree` + `update-ref` + 非 force push，发布 ref 为
+  `refs/w2m/joint/<round>/<machine>`；读取走 `git fetch` + `merge-base --is-ancestor`
+  + `cat-file`，校验 blob 大小、sha256、schema/kind/round/id。
+- **服务层接入**：PlanB 且 P2P 不可用时，`open/propose/score/closeProposals/tally/refine/
+  refineTally/report/closeout` 走 relay 控制面；`syncRelayRounds` 拉取缺失帧并逐帧
+  `ingestRelayFrame`，成功后 ack 并推进 cursor；supervisor tick 自动同步。
+- **CLI**：`w2m-rabbit --joint-relay-fallback <off|auto>`，默认 `auto`；`auto` 时持久化到
+  `<state>/joint` 并 advertise `joint-relay-v1`，P2P 不就绪才走 relay。
+- **客户端 relay 配置**：`W2M_JOINT_CONTENT_REPO_ID`、`W2M_JOINT_CONTENT_REPO_URL`
+  为必需；`W2M_JOINT_CONTENT_DIR`、`W2M_GIT_BIN`、`W2M_JOINT_RELAY_ID` 可选。未配置
+  时 relayControl 为 null，PlanB 仍 P2P-only。
+- **真实链路验证**：本机拉起真实 relay + 本地 bare git remote，经真实 `JointRelayBus`
+  完成 `open → proposal → scoring_open → ballot → tally → report → close` 7 帧，
+  全部 offset 递增且 relay 响应中不含提案正文/摘要；`test/joint-relay.test.mjs` 11/11。
+
+### 已知边界
+
+- 本版 relay 兜底默认 `auto`，舰队启用前需配置私有 git 内容仓库与五机 ACL；配置了两个内容仓库
+  环境变量后，配对 `caps.joint_relay` 会声明 `v:1`、`transports:['relay']`、
+  `content_planes:['git']` 与 18 种帧类型；未配置时不改变旧 caps 形状。
+- `JointStore` 每次 append 重建 round，O(n²)；属于后续性能优化项，不影响功能。
+- `publishClose` 要求 final plan；无 final plan 的收口走 `abort`，不生成无效 `close` 帧。
+
 ## [3.9.3] — 2026-12-04
 
 > 3.9.3 针对 2026-12-04 第七轮真机回归暴露的问题做加固：P2P 信令会合与代理感知、PlanB

@@ -1,0 +1,442 @@
+/**
+ * Durable storage for `w2m.joint.relay/1` control frames.
+ *
+ * A round is one directory under `<state>/joint/`; `frames.jsonl` is the append-only log and
+ * `index.json` is a materialised head/count index. The log is appended with `fsync` before the index
+ * is replaced, so a crash can only leave a complete frame line with a stale index, never a torn
+ * index that hides a frame. On restart the log is the source of truth and the index is rebuilt.
+ *
+ * Frames are already validated and signature-checked by the caller. This class owns persistence,
+ * per-round/per-machine quotas, sequence/prev-hash continuity, and bounded reads.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+
+import { canonicalJson } from '../util/canonical-json.mjs';
+import { frameSha256 } from '../plugin/fleet-joint/relay-frame.mjs';
+
+export const JOINT_STORE_DIR_NAME = 'joint';
+export const JOINT_ROUND_MAX_FRAMES = 512;
+export const JOINT_ROUND_MAX_BYTES = 2 * 1024 * 1024;
+export const JOINT_MACHINE_MAX_FRAMES = 128;
+export const JOINT_MACHINE_MAX_BYTES = 64 * 1024;
+export const JOINT_READ_MAX_FRAMES = 128;
+export const JOINT_CLOSED_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+export const JOINT_OPEN_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
+function nowMsOf(now) {
+  try {
+    const value = Number(now());
+    return Number.isFinite(value) ? value : Date.now();
+  } catch {
+    return Date.now();
+  }
+}
+
+function byteLength(value) {
+  return Buffer.byteLength(typeof value === 'string' ? value : canonicalJson(value), 'utf8');
+}
+
+function isObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function failure(code, detail = {}) {
+  return { ok: false, code, detail };
+}
+
+function emptyRound(roundId, now) {
+  return {
+    round_id: roundId,
+    created_at_ms: now,
+    updated_at_ms: now,
+    state: 'open',
+    closed_at_ms: null,
+    close_status: null,
+    frame_count: 0,
+    bytes: 0,
+    head_sha256: null,
+    head_offset: -1,
+    frame_ids: [],
+    machines: {},
+    participants: [],
+    relay_id: null,
+    project_id: null,
+    content_repo: null,
+    content_plane: 'git',
+    quorum: null,
+    round_open: null,
+    acks: {},
+  };
+}
+
+function atomicWriteJson(file, value) {
+  const dir = path.dirname(file);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmp = file + '.tmp-' + process.pid + '-' + Date.now().toString(36);
+  const fd = fs.openSync(tmp, 'w', 0o600);
+  try {
+    fs.writeSync(fd, JSON.stringify(value));
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmp, file);
+  try {
+    const dirFd = fs.openSync(dir, 'r');
+    try { fs.fsyncSync(dirFd); } finally { fs.closeSync(dirFd); }
+  } catch {
+    /* directory fsync is best effort on Windows */
+  }
+}
+
+export class JointStore {
+  /**
+   * @param {{dir?: string|null, now?: () => number}} options `dir` is the relay state directory.
+   */
+  constructor({ dir = null, now = Date.now } = {}) {
+    this.root = dir ? path.join(path.resolve(dir), JOINT_STORE_DIR_NAME) : null;
+    this._now = now;
+    this.warnings = [];
+  }
+
+  get enabled() {
+    return this.root !== null;
+  }
+
+  roundDir(roundId) {
+    return this.root ? path.join(this.root, roundId) : null;
+  }
+
+  logFile(roundId) {
+    return this.roundDir(roundId) ? path.join(this.roundDir(roundId), 'frames.jsonl') : null;
+  }
+
+  indexFile(roundId) {
+    return this.roundDir(roundId) ? path.join(this.roundDir(roundId), 'index.json') : null;
+  }
+
+  ensureRoot() {
+    if (!this.enabled) return false;
+    fs.mkdirSync(this.root, { recursive: true, mode: 0o700 });
+    return true;
+  }
+
+  warn(message) {
+    if (this.warnings.some((entry) => entry.message === message)) return;
+    this.warnings.push({ message, at_ms: nowMsOf(this._now) });
+  }
+
+  loadIndex(roundId) {
+    const file = this.indexFile(roundId);
+    if (file === null || !fs.existsSync(file)) return null;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (!isObject(parsed) || parsed.round_id !== roundId) throw new Error('index does not match round');
+      return parsed;
+    } catch (err) {
+      this.warn(`joint index unreadable for ${roundId}: ${err.message}`);
+      return null;
+    }
+  }
+
+  /** Rebuild a round from its append-only log. */
+  rebuild(roundId) {
+    const log = this.logFile(roundId);
+    if (log === null || !fs.existsSync(log)) return null;
+    const round = emptyRound(roundId, nowMsOf(this._now));
+    const lines = fs.readFileSync(log, 'utf8').split('\n').filter((line) => line.trim() !== '');
+    for (const line of lines) {
+      let entry;
+      try {
+        entry = JSON.parse(line);
+      } catch (err) {
+        this.warn(`joint log line unreadable for ${roundId}: ${err.message}`);
+        continue;
+      }
+      if (!isObject(entry) || !isObject(entry.frame)) continue;
+      applyToIndex(round, entry.frame, Number(entry.bytes) || byteLength(entry.frame), Number(entry.at_ms) || round.created_at_ms);
+    }
+    return round;
+  }
+
+  loadRound(roundId) {
+    if (!this.enabled) return null;
+    const index = this.loadIndex(roundId);
+    if (index !== null) {
+      const rebuilt = this.rebuild(roundId);
+      if (rebuilt !== null) {
+        // The log is authoritative for counts; the index supplies metadata the log does not carry.
+        return {
+          ...rebuilt,
+          created_at_ms: index.created_at_ms ?? rebuilt.created_at_ms,
+          state: index.state ?? rebuilt.state,
+          closed_at_ms: index.closed_at_ms ?? rebuilt.closed_at_ms,
+          close_status: index.close_status ?? rebuilt.close_status,
+          participants: Array.isArray(index.participants) ? index.participants : rebuilt.participants,
+          relay_id: index.relay_id ?? rebuilt.relay_id,
+          project_id: index.project_id ?? rebuilt.project_id,
+          content_repo: index.content_repo ?? rebuilt.content_repo,
+          quorum: index.quorum ?? rebuilt.quorum,
+          round_open: index.round_open ?? rebuilt.round_open,
+          acks: isObject(index.acks) ? index.acks : {},
+        };
+      }
+      return index;
+    }
+    return this.rebuild(roundId);
+  }
+
+  saveIndex(round) {
+    if (!this.enabled) return false;
+    atomicWriteJson(this.indexFile(round.round_id), round);
+    return true;
+  }
+
+  listRounds() {
+    if (!this.enabled || !fs.existsSync(this.root)) return [];
+    const out = [];
+    for (const name of fs.readdirSync(this.root, { withFileTypes: true })) {
+      if (!name.isDirectory() || !/^jr_[A-Za-z0-9_-]{1,64}$/.test(name.name)) continue;
+      const round = this.loadRound(name.name);
+      if (round !== null) out.push(summary(round));
+    }
+    return out.sort((a, b) => b.updated_at_ms - a.updated_at_ms);
+  }
+
+  /**
+   * Open a round and append its `round_open` frame in one step.
+   *
+   * @param {object} frame
+   * @returns {{ok:true, offset:number, head_sha256:string}|{ok:false,code:string,detail:object}}
+   */
+  createRound(frame) {
+    if (!this.enabled) return failure('JOINT_RELAY_UNAVAILABLE', {});
+    if (frame.type !== 'round_open') return failure('JOINT_RELAY_ROUND_NOT_FOUND', { field: 'type' });
+    const existing = this.loadRound(frame.round_id);
+    if (existing !== null) return failure('JOINT_RELAY_ROUND_EXISTS', { round_id: frame.round_id });
+    const now = nowMsOf(this._now);
+    const round = emptyRound(frame.round_id, now);
+    round.participants = frame.body.participants;
+    round.relay_id = frame.body.relay_id;
+    round.project_id = frame.body.project_id ?? null;
+    round.content_repo = frame.body.content_repo;
+    round.quorum = frame.body.quorum;
+    round.round_open = frame.body;
+    fs.mkdirSync(this.roundDir(frame.round_id), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(this.logFile(frame.round_id), '', { encoding: 'utf8', mode: 0o600 });
+    const appended = this.appendFrame(frame);
+    if (appended.ok !== true) {
+      try { fs.rmSync(this.roundDir(frame.round_id), { recursive: true, force: true }); } catch { /* best effort */ }
+      return appended;
+    }
+    this.saveIndex(this.loadRound(frame.round_id));
+    return appended;
+  }
+
+  /**
+   * Append a validated frame. Enforces per-round/per-machine frame and byte ceilings and
+   * per-machine seq/prev-hash continuity before touching the log.
+   *
+   * @param {object} frame
+   * @returns {{ok:true, offset:number, head_sha256:string}|{ok:false,code:string,detail:object}}
+   */
+  appendFrame(frame) {
+    if (!this.enabled) return failure('JOINT_RELAY_UNAVAILABLE', {});
+    const round = this.loadRound(frame.round_id);
+    if (round === null) return failure('JOINT_RELAY_ROUND_NOT_FOUND', { round_id: frame.round_id });
+    if (round.state !== 'open') return failure('JOINT_RELAY_ROUND_CLOSED', { round_id: frame.round_id });
+    if (round.frame_ids.includes(frame.frame_id)) {
+      return failure('JOINT_RELAY_DUPLICATE_FRAME', { frame_id: frame.frame_id });
+    }
+    const bytes = byteLength(frame);
+    if (round.frame_count >= JOINT_ROUND_MAX_FRAMES) {
+      return failure('JOINT_RELAY_QUOTA_EXCEEDED', { scope: 'round_frames', limit: JOINT_ROUND_MAX_FRAMES });
+    }
+    if (round.bytes + bytes > JOINT_ROUND_MAX_BYTES) {
+      return failure('JOINT_RELAY_QUOTA_EXCEEDED', { scope: 'round_bytes', limit_bytes: JOINT_ROUND_MAX_BYTES });
+    }
+    const machine = round.machines[frame.from] ?? { frames: 0, bytes: 0, last_seq: 0, last_sha256: null };
+    if (machine.frames >= JOINT_MACHINE_MAX_FRAMES) {
+      return failure('JOINT_RELAY_QUOTA_EXCEEDED', { scope: 'machine_frames', limit: JOINT_MACHINE_MAX_FRAMES });
+    }
+    if (machine.bytes + bytes > JOINT_MACHINE_MAX_BYTES) {
+      return failure('JOINT_RELAY_QUOTA_EXCEEDED', { scope: 'machine_bytes', limit_bytes: JOINT_MACHINE_MAX_BYTES });
+    }
+    if (frame.seq !== machine.last_seq + 1) {
+      return failure('JOINT_RELAY_SEQ_INVALID', { expected: machine.last_seq + 1, got: frame.seq });
+    }
+    if (frame.prev_sha256 !== machine.last_sha256) {
+      return failure('JOINT_RELAY_PREV_HASH_MISMATCH', { expected: machine.last_sha256, got: frame.prev_sha256 });
+    }
+
+    const entry = { at_ms: nowMsOf(this._now), bytes, frame };
+    const log = this.logFile(frame.round_id);
+    const fd = fs.openSync(log, 'a', 0o600);
+    try {
+      fs.writeSync(fd, JSON.stringify(entry) + '\n');
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    applyToIndex(round, frame, bytes, entry.at_ms);
+    this.saveIndex(round);
+    return { ok: true, offset: round.head_offset, head_sha256: round.head_sha256 };
+  }
+
+  /**
+   * Read frames after `afterOffset`, with a hard response cap. The relay never returns more than
+   * 128 frames or 128 KiB in one response; a client pages through the round.
+   */
+  readFrames(roundId, { afterOffset = -1, limit = JOINT_READ_MAX_FRAMES } = {}) {
+    if (!this.enabled) return failure('JOINT_RELAY_UNAVAILABLE', {});
+    const round = this.loadRound(roundId);
+    if (round === null) return failure('JOINT_RELAY_ROUND_NOT_FOUND', { round_id: roundId });
+    const log = this.logFile(roundId);
+    const lines = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter((line) => line.trim() !== '') : [];
+    const frames = [];
+    let bytes = 0;
+    const headOffset = round.head_offset;
+    const headSha = round.head_sha256;
+    for (let offset = 0; offset < lines.length; offset += 1) {
+      if (offset <= afterOffset) continue;
+      let entry;
+      try {
+        entry = JSON.parse(lines[offset]);
+      } catch {
+        continue;
+      }
+      if (!isObject(entry) || !isObject(entry.frame)) continue;
+      if (frames.length >= Math.min(Math.max(1, limit), JOINT_READ_MAX_FRAMES)) break;
+      const frameBytes = Number(entry.bytes) || byteLength(entry.frame);
+      if (bytes + frameBytes > 128 * 1024 && frames.length > 0) break;
+      frames.push({ offset, frame: entry.frame, bytes: frameBytes });
+      bytes += frameBytes;
+    }
+    return { ok: true, round: summary(round), frames, head_offset: headOffset, head_sha256: headSha };
+  }
+
+  head(roundId) {
+    const round = this.loadRound(roundId);
+    if (round === null) return failure('JOINT_RELAY_ROUND_NOT_FOUND', { round_id: roundId });
+    return {
+      ok: true,
+      round: summary(round),
+      head_offset: round.head_offset,
+      head_sha256: round.head_sha256,
+      frame_count: round.frame_count,
+    };
+  }
+
+  closeRound(roundId, { status = 'closed' } = {}) {
+    const round = this.loadRound(roundId);
+    if (round === null) return failure('JOINT_RELAY_ROUND_NOT_FOUND', { round_id: roundId });
+    if (round.state === 'closed') return { ok: true, already: true, round: summary(round) };
+    round.state = 'closed';
+    round.closed_at_ms = nowMsOf(this._now);
+    round.close_status = String(status).slice(0, 64);
+    round.updated_at_ms = round.closed_at_ms;
+    this.saveIndex(round);
+    return { ok: true, round: summary(round) };
+  }
+
+  /**
+   * Record a machine's acknowledgement of a read offset. Acks are control metadata: they say "I
+   * have this point", never "this is the content". The ack is keyed by machine and overwritten as
+   * the machine advances.
+   */
+  recordAck(roundId, machineId, { offset, reportId = null } = {}) {
+    const round = this.loadRound(roundId);
+    if (round === null) return failure('JOINT_RELAY_ROUND_NOT_FOUND', { round_id: roundId });
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > round.head_offset) {
+      return failure('JOINT_RELAY_ACK_INVALID', { field: 'offset', max: round.head_offset });
+    }
+    const previous = round.acks[machineId];
+    if (isObject(previous) && Number(previous.offset) > offset) {
+      return failure('JOINT_RELAY_ACK_REGRESSION', { previous: previous.offset, got: offset });
+    }
+    round.acks[machineId] = {
+      offset,
+      report_id: reportId === null ? null : String(reportId).slice(0, 80),
+      at_ms: nowMsOf(this._now),
+    };
+    round.updated_at_ms = round.acks[machineId].at_ms;
+    this.saveIndex(round);
+    return { ok: true, ack: round.acks[machineId] };
+  }
+
+  listAcks(roundId) {
+    const round = this.loadRound(roundId);
+    if (round === null) return failure('JOINT_RELAY_ROUND_NOT_FOUND', { round_id: roundId });
+    return { ok: true, round: summary(round), acks: round.acks };
+  }
+
+  /**
+   * Apply the retention table. Closed rounds are kept seven days; open rounds thirty. A sweep never
+   * touches a round directory whose id does not match the joint shape.
+   */
+  sweep() {
+    if (!this.enabled || !fs.existsSync(this.root)) return { ok: true, removed: [] };
+    const now = nowMsOf(this._now);
+    const removed = [];
+    for (const entry of fs.readdirSync(this.root, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !/^jr_[A-Za-z0-9_-]{1,64}$/.test(entry.name)) continue;
+      const round = this.loadRound(entry.name);
+      if (round === null) continue;
+      const closed = round.state === 'closed';
+      const since = closed ? (round.closed_at_ms ?? round.updated_at_ms) : round.updated_at_ms;
+      const ttl = closed ? JOINT_CLOSED_RETENTION_MS : JOINT_OPEN_RETENTION_MS;
+      if (now - since > ttl) {
+        try {
+          fs.rmSync(this.roundDir(entry.name), { recursive: true, force: true });
+          removed.push(entry.name);
+        } catch (err) {
+          this.warn(`joint sweep failed for ${entry.name}: ${err.message}`);
+        }
+      }
+    }
+    return { ok: true, removed };
+  }
+}
+
+function applyToIndex(round, frame, bytes, atMs) {
+  round.frame_count += 1;
+  round.bytes += bytes;
+  round.updated_at_ms = atMs;
+  round.head_offset = round.frame_count - 1;
+  round.head_sha256 = frameSha256(frame);
+  round.frame_ids.push(frame.frame_id);
+  if (round.frame_ids.length > 1024) round.frame_ids = round.frame_ids.slice(-1024);
+  const machine = round.machines[frame.from] ?? { frames: 0, bytes: 0, last_seq: 0, last_sha256: null };
+  machine.frames += 1;
+  machine.bytes += bytes;
+  machine.last_seq = frame.seq;
+  machine.last_sha256 = round.head_sha256;
+  round.machines[frame.from] = machine;
+  if (frame.type === 'round_open') {
+    round.participants = frame.body.participants;
+    round.relay_id = frame.body.relay_id;
+    round.project_id = frame.body.project_id ?? null;
+    round.content_repo = frame.body.content_repo;
+    round.quorum = frame.body.quorum;
+    round.round_open = frame.body;
+  }
+}
+
+function summary(round) {
+  return {
+    round_id: round.round_id,
+    state: round.state,
+    frame_count: round.frame_count,
+    bytes: round.bytes,
+    head_offset: round.head_offset,
+    head_sha256: round.head_sha256,
+    created_at_ms: round.created_at_ms,
+    updated_at_ms: round.updated_at_ms,
+    closed_at_ms: round.closed_at_ms ?? null,
+    close_status: round.close_status ?? null,
+    relay_id: round.relay_id ?? null,
+    project_id: round.project_id ?? null,
+    participants: round.participants ?? [],
+  };
+}
