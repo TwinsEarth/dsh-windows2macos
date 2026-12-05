@@ -50,7 +50,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { readWorkspaceRegistry, workspaceRegistryPath } from './dsh-workspace.mjs';
-import { decompressFrame } from '../fix/zstd.mjs';
+import { decompressFrame } from './zstd.mjs';
 
 /** Stable finding codes. Greppable on purpose: a report cites a code, not a sentence. */
 export const CODES = Object.freeze({
