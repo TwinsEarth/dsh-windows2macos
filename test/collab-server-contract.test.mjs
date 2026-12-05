@@ -175,9 +175,11 @@ describe('collab 契约面', () => {
     }
   });
 
-  it('T3: /status 不含机器名 / 成员清单 / 拓扑', async () => {
+  it('T3: /status 报告包版本，且不含机器名 / 成员清单 / 拓扑', async () => {
     const res = await httpReq(app, { url: '/status' });
     assert.equal(res.status, 200);
+    const packageVersion = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+    assert.equal(res.body.version, packageVersion, '/status 必须报告当前包版本，不能保留旧硬编码');
     for (const field of ['status', 'version', 'api_version', 'maintenance_until', 'started_at']) {
       assert.ok(field in res.body);
     }

@@ -2,6 +2,23 @@
 
 All notable changes to this project are documented here.
 
+## [3.10.0] — 2026-12-05
+
+### 协作服务版本报告修复
+
+- 将 collab `SERVER_VERSION` 从残留的 `3.9.3` 修正为 `3.10.0`，使磁盘包版本与 `/status` 报告一致。
+  3.9.10 正式包因此前缺陷在 43.166 的版本门禁中回滚；本版取代它作为四台服务器的统一升级目标。
+- `test/collab-server-contract.test.mjs` 的 T3 现在直接比较实时 `/status` 与 `package.json`：修复前实测
+  `3.9.3 !== 3.9.10` 并失败一次，修复后同一文件 7 项测试全部通过。版本面五个文件同步至 3.10.0。
+- `MIN_CLIENT_VERSION` 保持 `3.9.3`、`API_VERSION` 保持 `1`；没有提升客户端协议门槛，没有恢复 backup/restore，
+  也不包含五机客户端升级。
+
+### 验证边界
+
+- MacMini 定向回归：`7 tests / 7 pass / 0 fail / 0 cancelled`。
+- 全量 CI、Compat、GitHub Release、npm、GitHub Packages、四方字节一致性及四台生产升级均须以各自后续真实结果
+  验收，本条目不预先声明完成。
+
 ## [3.9.10] — 2026-12-05
 
 > 本版是五版本计划的收官片：内容面韧性、持久记账、故障注入和可复现规模基线。当前仅为本地开发候选；

@@ -1,0 +1,41 @@
+{
+  "version": "3.10.0",
+  "case": "W2M-3100-COLLAB-VERSION",
+  "task_id": "W2M-3100-COLLAB-VERSION-2026-12-05",
+  "requirement": "Make the collab /status endpoint report the same version as package.json, preserve the 3.9.3 minimum client version, and add an executable regression that prevents a stale hard-coded SERVER_VERSION from passing release gates again.",
+  "commands": [
+    ["node", "--test", "--test-force-exit", "test/collab-server-contract.test.mjs"]
+  ],
+  "executor": "agent",
+  "kind": "positive",
+  "executed_at": "2026-12-05T22:22:37+08:00",
+  "reproduce": "From the repository root, run node --test --test-force-exit test/collab-server-contract.test.mjs. T3 reads package.json and requires the live /status response to report the same version. Before the fix, the added assertion failed with actual 3.9.3 versus expected 3.9.10; after setting SERVER_VERSION to 3.10.0 and bumping the package, the same file passes all seven tests.",
+  "machines": ["MacMini"],
+  "result": {
+    "outcome": "pass_after_red_regression",
+    "assertions": {
+      "red_before_fix": {
+        "file": "test/collab-server-contract.test.mjs",
+        "test": "T3",
+        "actual": "3.9.3",
+        "expected": "3.9.10",
+        "fail": 1
+      },
+      "green_after_fix": {
+        "file": "test/collab-server-contract.test.mjs",
+        "tests": 7,
+        "pass": 7,
+        "fail": 0,
+        "cancelled": 0,
+        "status_version": "3.10.0",
+        "package_version": "3.10.0"
+      },
+      "compatibility": {
+        "api_version": "1",
+        "min_client_version": "3.9.3",
+        "client_protocol_bump": false
+      },
+      "scope": "Local collab contract evidence only. CI, Release, npm, GitHub Packages, Compat, byte verification and production upgrades are separate gates and are not claimed by this record."
+    }
+  }
+}

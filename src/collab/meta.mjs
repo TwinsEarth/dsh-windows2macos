@@ -7,7 +7,7 @@
 
 export const API_VERSION = '1';
 export const MIN_CLIENT_VERSION = '3.9.3';
-export const SERVER_VERSION = '3.9.3';
+export const SERVER_VERSION = '3.10.0';
 
 /** 固定枚举子集；未知项在 `/v1/meta` 响应里被忽略。 */
 export const FEATURES = Object.freeze([
