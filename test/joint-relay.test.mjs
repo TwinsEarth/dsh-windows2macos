@@ -35,9 +35,9 @@ function keypair() {
 
 function relayCaps() {
   return {
-    // The relay advertises 3.9.9 as the minimum: a 3.9.8 receiver cannot apply a relay ballot at
-    // all, so a fleet mixing the two would stall on the first vote.
-    plugin_version: '3.9.9',
+    // The relay advertises 3.9.10 as the minimum: older peers do not enforce the durable content
+    // budget and actual-remote relay-host prohibition required by this version.
+    plugin_version: '3.9.10',
     joint_relay: {
       v: 1,
       transports: ['p2p', 'relay-control'],
@@ -726,7 +726,7 @@ describe('joint relay HTTP route', () => {
     assert.equal(meta.features.joint_relay.max_frame_bytes, 16_384);
     assert.deepEqual(meta.features.joint_relay.transports, ['relay-control']);
     assert.equal(meta.features.joint_relay.frame_types.length, 18);
-    assert.equal(meta.features.joint_relay.min_plugin_version, '3.9.9');
+    assert.equal(meta.features.joint_relay.min_plugin_version, '3.9.10');
     assert.equal(meta.features.joint_relay.offset_base, 1);
     assert.equal(meta.features.joint_relay.read.since, 'exclusive');
     assert.equal(meta.features.joint_relay.read.max_frames, 128);

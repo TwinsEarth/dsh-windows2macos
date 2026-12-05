@@ -414,6 +414,8 @@ export async function apply(ctx, config = {}) {
             repoId: jointRepoId,
             remoteUrl: jointRepoUrl,
             gitBin: process.env.W2M_GIT_BIN || 'git',
+            // The content remote must be a private git host, never the PlanB relay itself.
+            forbiddenHosts: [cfg.rabbitUrl],
           });
           fleetJointRelayControl = new JointRelayControl({
             bus: relayBus,

@@ -2,6 +2,55 @@
 
 All notable changes to this project are documented here.
 
+## [3.9.10] — 2026-12-05
+
+> 本版是五版本计划的收官片：内容面韧性、持久记账、故障注入和可复现规模基线。当前仅为本地开发候选；
+> 两机 relay-only PlanB、五机 quorum/partial、真实私有 git 五机 ACL 和生产部署尚须以实际证据验收，
+> 不代表已获发布或部署审批。
+
+### 内容面重试与 64 MiB 持久记账
+
+- `JointContentStore` 的 publish push 与 fetch 共用三次指数退避：仅连接重置、超时、DNS、429 和部分 5xx
+  等瞬时错误重试，成功即停止；401/403、认证/权限拒绝、remote ref 缺失和 non-fast-forward 不重复。
+  成功与失败结果均带实际 `attempts`。
+- 每轮默认上限 `JOINT_CONTENT_ROUND_MAX_BYTES = 64 MiB`。`.w2m-joint-content-ledger.json` 按 round 与
+  对象 SHA-256 记录唯一直接字节数，原子替换并 fsync；新实例可恢复。同进程并发先预留、失败释放、成功才
+  持久化；重复对象不重复计数，失败发布、失败获取和篡改 blob 不计费。超限保持
+  `JOINT_CONTENT_TOO_LARGE`，账本异常使用 `JOINT_CONTENT_ACCOUNTING_FAILED`。
+- `repoAllowed()` 解析 HTTP/HTTPS、SSH 和 scp-like 的实际 remote host；`ensureRepo()` 还通过
+  `git remote get-url` 核对既有工作树，防止构造参数与已配置 remote 不一致时绕过。`tools.mjs` 将
+  `rabbitUrl` 的规范化 host 接入禁止列表，正文仍只走私有 git，绝不转由 relay 承载。
+
+### 持久化故障闭环
+
+- 修复一个真实恢复缺陷：`index.json` 存在而权威 `frames.jsonl` 丢失时，旧实现会信任物化索引并制造完整
+  轮次的假象；现在 `loadRound()` 以 `JOINT_RELAY_HISTORY_GAP{reason:'log_missing'}` fail-closed（HTTP 409）。
+- 新增独立子进程崩溃、fsync 异常、新实例重启、日志缺失/前缀缺口/损坏 JSONL、保留期 sweep 和真实本地
+  TCP 断连矩阵。重复 open 不重复写日志，传输失败不推进调用方水位。该矩阵不冒充生产 relay 崩溃、生产
+  fsync 故障或公网分区注入。
+
+### 可复现规模基线
+
+- 64 参与者、64 提案、64 选票和 4096 个评分值完整 tally：本机实测总耗时约 201 ms；只记录本次测量，
+  不宣称相对性能收益。
+- 4 个发送者各 128 帧达到整轮 512 帧，重启后第 513 帧仍按 `scope:'round_frames'` 拒绝；本机实测
+  append 约 12.85 s，canonical 249,562 字节，日志文件 279,150 字节。
+- JointStore 直注合法签名 sync page 触达 2 MiB 配额：接受 309 帧、2,094,111 字节，下一帧 6,808 字节
+  按 `scope:'round_bytes'` 拒绝，append 约 25.99 s。HTTP `round_open` 参与者上限 16、每发送者
+  64 KiB，因此合法 HTTP 流量无法触达 2 MiB；该基线明确是 store 配额探针，不冒充 HTTP 参与者验收。
+- 新增 `test/joint-content-store-3910.test.mjs` 10 项、`test/joint-fault-injection-3910.test.mjs` 7 项、
+  `test/joint-scale-3910.test.mjs` 3 项，并连同 3.9.8/3.9.9 消费端回归接入 `scripts.test` /
+  `scripts.test:all`，避免新增文件游离于声明式全量回归之外。
+
+### 版本与真机前置
+
+- 版本面同步至 `3.9.10`，`JOINT_RELAY_MIN_PLUGIN_VERSION` 同步提升：3.9.9 及更早客户端不执行本版
+  持久内容预算和 actual-remote host 禁止规则，混合编队应在建轮处以 `JOINT_RELAY_PEER_UNSUPPORTED`
+  拒绝，而不是进入轮次后产生不一致。
+- 真机只读预检（2026-12-05）：MacMini 为 3.9.5 且启用；TOFUTURE、HSD、IM2A 为 3.9.5 且 disabled；
+  云主机未安装。relay 可达且当时为 3.9.9。desktop profile 未修改、DSH 未热加载；两机/五机矩阵必须在
+  各机通过桌面 UI 安装并启用本版、重启后再执行，当前不得记为已完成。
+
 ## [3.9.9] — 2026-12-05
 
 > 本版是五版本计划的第四片：选票分页、报告 ack、合并公告/结果与传输租约的收发闭环。仅完成开发候选，

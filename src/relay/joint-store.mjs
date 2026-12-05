@@ -218,6 +218,12 @@ export class JointStore {
     if (!this.enabled) return null;
     const index = this.loadIndex(roundId);
     if (index !== null) {
+      const log = this.logFile(roundId);
+      // A materialized index must never resurrect a round whose authoritative log was removed by
+      // retention, operator error or partial storage loss. That is a history gap, not an empty log.
+      if (log === null || !fs.existsSync(log)) {
+        throw historyGap(roundId, { reason: 'log_missing' });
+      }
       const rebuilt = this.rebuild(roundId);
       if (rebuilt !== null) {
         // The log is authoritative for counts; the index supplies metadata the log does not carry.
