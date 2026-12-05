@@ -30,6 +30,10 @@ import {
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 
+import {
+  classifyProviderCommand,
+  sanitizeForeignProviderCommand,
+} from '../agent/webrtc/provider-node.mjs';
 import { extractRowConfig } from './yaml.mjs';
 
 export const CONFIG_FILE_FORMAT = 'w2m-webrtc-pool/1';
@@ -61,6 +65,7 @@ const CONFIG_FIELDS = [
   'providerArgs',
   'providerCwd',
   'providerEnv',
+  'providerHint',
   'iceServers',
   'turnServers',
   'turnPolicy',
@@ -90,6 +95,8 @@ const ALIASES = {
   provider_cwd: 'providerCwd',
   providerenv: 'providerEnv',
   provider_env: 'providerEnv',
+  providerhint: 'providerHint',
+  provider_hint: 'providerHint',
   iceservers: 'iceServers',
   ice_servers: 'iceServers',
   turnservers: 'turnServers',
@@ -160,6 +167,28 @@ export function canonicalizePoolConfig(input) {
   return out;
 }
 
+/**
+ * Strip a foreign absolute `providerCommand` before a config is persisted.
+ *
+ * A local absolute path the operator configured on this machine is kept; a bare command is kept.
+ * An absolute path that does not exist here (copied from another machine's profile) is dropped and
+ * replaced by a `providerHint` that records the local re-resolution without carrying any foreign
+ * drive-letter path back into the file.
+ *
+ * @param {object} config
+ * @param {{source?:string, cwd?:string}} [options]
+ * @returns {object} a new config object
+ */
+export function sanitizeProviderConfig(config, { source = 'setup', cwd = '' } = {}) {
+  const out = { ...config };
+  const raw = typeof out.providerCommand === 'string' ? out.providerCommand : '';
+  const { command, hint } = sanitizeForeignProviderCommand(raw, { cwd, source });
+  if (command === '') delete out.providerCommand;
+  else out.providerCommand = command;
+  if (hint) out.providerHint = hint;
+  return out;
+}
+
 function hasValue(value) {
   if (value === undefined || value === null) return false;
   if (typeof value === 'string') return value !== '';
@@ -210,7 +239,11 @@ export function writePoolConfigFile(config, { dshHome, now = () => new Date() } 
   if (typeof dshHome !== 'string' || dshHome === '') {
     return { ok: false, code: 'WEBRTC_POOL_CONFIG_MISSING', detail: 'DSH_HOME could not be resolved' };
   }
-  const canonical = canonicalizePoolConfig(config);
+  const base = canonicalizePoolConfig(config);
+  const canonical = sanitizeProviderConfig(base, {
+    source: 'config_file',
+    cwd: typeof base.providerCwd === 'string' ? base.providerCwd : '',
+  });
   const payload = {
     format: CONFIG_FILE_FORMAT,
     updated_at: now().toISOString(),
@@ -284,6 +317,35 @@ export function listProfileNames(dshHome) {
 }
 
 /**
+ * Operator-level TURN override, read from the environment.
+ *
+ * Deliberately applied *after* the profile/file layers: the desktop app owns its
+ * `cordis.patch.yml`, so an operator who exports `W2M_TURN_URL` (plus `W2M_TURN_USER` /
+ * `W2M_TURN_PASS`) is overriding a shipped profile row on purpose, without editing files the
+ * app may rewrite. `W2M_TURN_URL` accepts a comma-separated list of `turn:`/`turns:` URLs.
+ *
+ * @param {object} [env]
+ * @returns {{urls:string[], username?:string, credential?:string}|null} null when unset/invalid.
+ */
+export function turnServersFromEnv(env = process.env) {
+  const raw = env?.W2M_TURN_URL;
+  if (typeof raw !== 'string' || raw.trim() === '') return null;
+  const urls = raw
+    .split(',')
+    .map((part) => part.trim())
+    .filter((part) => /^turns?:/i.test(part));
+  if (urls.length === 0) return null;
+  const entry = { urls };
+  if (typeof env.W2M_TURN_USER === 'string' && env.W2M_TURN_USER !== '') {
+    entry.username = env.W2M_TURN_USER;
+  }
+  if (typeof env.W2M_TURN_PASS === 'string' && env.W2M_TURN_PASS !== '') {
+    entry.credential = env.W2M_TURN_PASS;
+  }
+  return entry;
+}
+
+/**
  * Resolve the effective P2P configuration.
  *
  * @param {{profileConfig?:object, fileConfig?:object, env?:object, profile_file?:string,
@@ -318,6 +380,15 @@ export function resolvePoolConfig(input = {}) {
     }
   }
 
+  // Operator override: an exported TURN server wins over the profile row. The signal fields keep
+  // the conservative profile→file→env order because a profile's signal URL is paired with its own
+  // token; TURN has no such pairing, and a stale profile TURN is exactly the blocker this overrides.
+  const envTurn = turnServersFromEnv(env);
+  if (envTurn !== null) {
+    config.turnServers = [envTurn];
+    if (config.allowRelay === undefined) config.allowRelay = true;
+  }
+
   const warnings = [];
   // `autoStart` is an enable switch, not a value to negotiate: a durable file or an explicit
   // environment setting must be able to turn the pool on even when a shipped profile row still
@@ -334,6 +405,7 @@ export function resolvePoolConfig(input = {}) {
   return {
     config,
     config_source: signalSource,
+    turn_source: envTurn !== null ? P2P_CONFIG_SOURCE.ENV : P2P_CONFIG_SOURCE.NONE,
     signal_url_present: typeof config.signalUrl === 'string' && config.signalUrl !== '',
     signal_token_present: typeof config.signalToken === 'string' && config.signalToken !== '',
     profile_config_present: Object.keys(profile).length > 0,
@@ -441,10 +513,16 @@ export function findLatestBackupConfig({ dshHome, profile } = {}) {
 
 /** A redacted config view for doctor output. */
 export function describePoolConfigForDoctor(config = {}) {
+  const providerClass = classifyProviderCommand(
+    typeof config.providerCommand === 'string' ? config.providerCommand : '',
+  );
   return {
     signal_url: typeof config.signalUrl === 'string' ? config.signalUrl : null,
     signal_token_present: typeof config.signalToken === 'string' && config.signalToken !== '',
     provider_command: typeof config.providerCommand === 'string' ? basename(config.providerCommand) : null,
+    provider_command_kind: providerClass.kind,
+    provider_command_absolute: providerClass.absolute,
+    provider_hint: config.providerHint ?? null,
     provider_cwd: typeof config.providerCwd === 'string' ? config.providerCwd : null,
     turn_server_count: Array.isArray(config.turnServers) ? config.turnServers.length : 0,
     ice_server_count: Array.isArray(config.iceServers) ? config.iceServers.length : 0,

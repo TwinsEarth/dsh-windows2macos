@@ -324,7 +324,7 @@ const CANARY_FLEET = {
       machine_name: 'win-desktop',
       platform: { os: 'windows', os_version: '10.0.26100', arch: 'x64', shell: 'pwsh' },
       caps: { case_sensitive_fs: false, symlinks: false, exec_bit: false },
-      last_seen: '2026-10-07T12:00:00Z',
+      last_seen: new Date().toISOString(),
       state: 'online',
     },
   ],
@@ -502,7 +502,7 @@ describe('exposure boundary: no tool result may carry a credential', () => {
 
       const sweep = [
         ['w2m_devices', {}],
-        ['w2m_run', { command_argv: ['node', '--test'] }],
+        ['w2m_run', { command_argv: ['node', '--test'], target_machines: ['aaa'] }],
         ['w2m_wait', { task_id: 'T-CANARY', wait_ms: 400, poll_ms: 25 }],
         ['w2m_report', { task_id: 'T-CANARY' }],
         ['w2m_status', {}],

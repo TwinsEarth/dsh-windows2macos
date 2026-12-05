@@ -1064,3 +1064,130 @@ function mountTargetRoutes(connection, deps, status, logger) {
   status.mounted = true;
   status.reason = null;
 }
+
+/**
+ * v3.9.3: named-target refusals for the dispatch gate.
+ *
+ * A lease set is built only from dispatch fields the caller named; it is never derived from the whole
+ * relay device table. Two failure shapes:
+ *
+ *   `TARGET_SET_REQUIRED`  the dispatch named no machine at all, so the relay must not be left to
+ *                          fan out over every paired device it knows.
+ *   `TARGET_NOT_IN_ROSTER` a named id is not in the local fleet roster -- e.g. a machine that
+ *                          belongs to another fleet on a shared relay (`tencent-relay`, `zzprobe`).
+ */
+export const TARGET_SET_REFUSAL = Object.freeze({
+  TARGET_SET_REQUIRED: 'W2M_TARGET_SET_REQUIRED',
+  TARGET_NOT_IN_ROSTER: 'W2M_TARGET_NOT_IN_ROSTER',
+});
+
+/**
+ * Collect the caller-named target ids from the explicit dispatch fields, de-duplicated and kept in
+ * first-occurrence order. The composer selection counts as a named field: it is this session's
+ * explicit choice, not a relay-wide default.
+ *
+ * @param {object} fields
+ * @param {string[]|null} [fields.targetMachines]
+ * @param {string|null} [fields.assignee]
+ * @param {string|null} [fields.executorMachineId]
+ * @param {string|null} [fields.selectionMachineId]
+ * @returns {string[]}
+ */
+export function collectExplicitTargetIds({
+  targetMachines = null,
+  assignee = null,
+  executorMachineId = null,
+  selectionMachineId = null,
+} = {}) {
+  const ids = [];
+  const push = (value) => {
+    if (typeof value !== 'string') return;
+    const id = value.trim();
+    if (id === '' || ids.includes(id)) return;
+    ids.push(id);
+  };
+  if (Array.isArray(targetMachines)) for (const id of targetMachines) push(id);
+  push(assignee);
+  push(executorMachineId);
+  push(selectionMachineId);
+  return ids;
+}
+
+/**
+ * Resolve the explicit target set against the local fleet roster.
+ *
+ * The resolved set can only hold ids that appear in the roster. A named id the roster does not
+ * know is refused rather than dropped silently.
+ *
+ * # The default-set contract (v3.9.3)
+ *
+ * A dispatch leases machines only from its explicit target set. When the caller named nobody, the
+ * relay's fleet-wide default is NOT a fallback: the dispatch is refused (`TARGET_SET_REQUIRED`)
+ * before any lease exists. The only way to keep the old fleet-wide behaviour is an explicit,
+ * per-dispatch opt-in (`allowFleetDefault: true`), which marks the answer `fleetDefaultUsed: true`
+ * so the blast radius stays visible.
+ *
+ * Roster unreadable is never a fail-open excuse:
+ *   - explicit target present → the explicit ids travel through, marked `rosterUnavailable`;
+ *   - no explicit target → refuse, because nothing can bound the set.
+ *
+ * @param {object} input
+ * @param {string[]} input.explicitIds ids collected from the named dispatch fields
+ * @param {Array<{machine_id?:string}>|null} [input.rosterMachines] roster entries, when readable
+ * @param {boolean} [input.rosterReadable] whether the roster read succeeded
+ * @param {boolean} [input.allowFleetDefault] explicit opt-in to the fleet-wide default; default false
+ * @returns {{ok: true, targetIds: string[], unknownIds: string[], relayDefault: boolean,
+ *   rosterUnavailable: boolean, fleetDefaultUsed: boolean}
+ *   | {ok: false, code: string, unknownIds: string[], targetIds: string[], detail: object}}
+ */
+export function resolveTargetSet({ explicitIds = [], rosterMachines = null, rosterReadable = false, allowFleetDefault = false } = {}) {
+  const ids = [...new Set(
+    (Array.isArray(explicitIds) ? explicitIds : []).filter((id) => typeof id === 'string' && id.trim() !== ''),
+  )];
+  const rosterUnavailable = rosterReadable !== true || !Array.isArray(rosterMachines);
+
+  if (rosterUnavailable) {
+    if (ids.length === 0) {
+      if (allowFleetDefault === true) {
+        return { ok: true, targetIds: [], unknownIds: [], relayDefault: true, rosterUnavailable: true, fleetDefaultUsed: true };
+      }
+      return {
+        ok: false,
+        code: TARGET_SET_REFUSAL.TARGET_SET_REQUIRED,
+        unknownIds: [],
+        targetIds: [],
+        detail: { reason: 'no explicit target machine was named and the roster could not be read; the fleet-wide default is not a fallback' },
+      };
+    }
+    return { ok: true, targetIds: ids, unknownIds: [], relayDefault: false, rosterUnavailable: true, fleetDefaultUsed: false };
+  }
+
+  const rosterIds = new Set(
+    rosterMachines.map((machine) => machine?.machine_id).filter((id) => typeof id === 'string' && id !== ''),
+  );
+  const unknownIds = ids.filter((id) => !rosterIds.has(id));
+  const targetIds = ids.filter((id) => rosterIds.has(id));
+  if (unknownIds.length > 0) {
+    return {
+      ok: false,
+      code: TARGET_SET_REFUSAL.TARGET_NOT_IN_ROSTER,
+      unknownIds,
+      targetIds,
+      detail: { reason: 'named machine is not in this fleet roster', unknown: unknownIds },
+    };
+  }
+  if (targetIds.length === 0) {
+    if (allowFleetDefault === true) {
+      return { ok: true, targetIds: [], unknownIds: [], relayDefault: true, rosterUnavailable: false, fleetDefaultUsed: true };
+    }
+    return {
+      ok: false,
+      code: TARGET_SET_REFUSAL.TARGET_SET_REQUIRED,
+      unknownIds: [],
+      targetIds: [],
+      detail: { reason: 'dispatch named no target machine; the fleet-wide default would otherwise fill the set' },
+    };
+  }
+  return { ok: true, targetIds, unknownIds: [], relayDefault: false, rosterUnavailable: false, fleetDefaultUsed: false };
+}
+

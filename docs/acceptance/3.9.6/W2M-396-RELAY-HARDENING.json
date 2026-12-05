@@ -1,0 +1,56 @@
+{
+  "version": "3.9.6",
+  "case": "W2M-396-RELAY-HARDENING",
+  "task_id": "W2M-396-RELAY-HARDENING-2026-12-05",
+  "requirement": "Harden the existing PlanB relay control plane without changing P2P v1, quorum, the stage machine or the local approval chain. Duplicate frames are idempotent; acknowledgements are bound to the persisted frame hash; corrupted logs, unsupported peers, missing public keys, expired frames and disabled relay routes fail closed. Proposal, report, final-plan, code, patch, artifact and log bodies remain outside the relay.",
+  "commands": [
+    ["node", "--test", "test/joint-relay.test.mjs"],
+    ["npm", "run", "test:all"],
+    ["node", "scripts/check-entrypoints.mjs"],
+    ["npm", "run", "pack"],
+    ["npm", "run", "pack", "--", "--check", "dist/twinsearth-w2m-dsh-plugin-3.9.6.tgz"]
+  ],
+  "version_face": "package.json, plugin.json, .claude-plugin/plugin.json, .claude-plugin/marketplace.json and codex/mcp-servers.toml all report 3.9.6",
+  "executor": "agent",
+  "kind": "positive",
+  "executed_at": "2026-12-05T04:13:59+08:00",
+  "reproduce": "node --test test/joint-relay.test.mjs; npm run test:all; node scripts/check-entrypoints.mjs; npm run pack -- --check dist/twinsearth-w2m-dsh-plugin-3.9.6.tgz",
+  "machines": ["TOFUTURE"],
+  "result": {
+    "outcome": "pass_for_3.9.6_scope",
+    "assertions": {
+      "joint_relay_tests": { "tests": 18, "pass": 18, "fail": 0 },
+      "full_local_regression": {
+        "tests": 4013,
+        "suites": 898,
+        "pass": 3990,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 23,
+        "duration_ms": 1012439.975,
+        "log": "tmp/2026-12-05/test-all-396-git.log"
+      },
+      "entrypoints": "all pass",
+      "duplicate_frame_id": "returns the original offset with duplicate=true and does not append",
+      "ack_binding": "requires the lowercase SHA-256 of the frame persisted at the acknowledged offset",
+      "restart_chains": "interleaved per-sender seq and prev_sha256 chains survive store restart",
+      "corrupt_log": "JOINT_RELAY_LOG_CORRUPT",
+      "peer_admission": "checks fleet, registered public key, plugin >=3.9.6, relay-control, git and all 18 frame types",
+      "http_errors": {
+        "disabled": "404 JOINT_RELAY_DISABLED",
+        "ttl": "410 JOINT_RELAY_TTL_EXPIRED",
+        "field_limit": 422,
+        "backpressure": "503 JOINT_RELAY_BACKPRESSURE with Retry-After"
+      },
+      "client_bus": "meta() and hash-bound ack verified against a real local HTTP relay",
+      "package_reproducible": true,
+      "release_actions": "none: no push, tag, npm publish, GitHub Release, Packages publish or marketplace publication"
+    },
+    "not_yet_accepted": {
+      "offset_migration": "0-based offsets and after_offset remain in 3.9.6; 1-based since migration is deferred to 3.9.7",
+      "receiver_verification": "independent service-side signature/content/state verification is deferred to 3.9.8",
+      "ballot_report_merge": "ballot pagination, report_ack and merge result consumption are deferred to 3.9.9",
+      "real_fleet": "no production relay deployment, private-git five-machine ACL verification, or two/five-machine relay-only PlanB run was performed"
+    }
+  }
+}

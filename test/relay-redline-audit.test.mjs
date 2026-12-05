@@ -39,15 +39,17 @@ describe('relay red-line audit: single guard entry', () => {
   });
 });
 
-describe('relay red-line audit: result guard is window-scoped', () => {
-  it('the hard result guard only runs under enforce; window accepts and projects', () => {
+describe('relay red-line audit: result guard defaults to enforce', () => {
+  it('the result guard always runs; window is explicit opt-in and logged/annotated', () => {
     const s = read('src/relay/server.mjs');
-    const env = s.indexOf("W2M_DATA_PLANE_GUARD ?? 'window'");
+    const mode = s.indexOf("process.env.W2M_DATA_PLANE_GUARD ?? 'enforce'");
     const guard = s.indexOf('guardResultEnvelope(body)');
-    assert.ok(env > 0, 'the guard mode is read from the environment');
-    assert.ok(guard > env, 'the result guard sits inside the enforce branch');
+    assert.ok(mode > 0, 'the guard mode defaults to enforce');
+    assert.ok(guard > 0, 'the result guard runs on the /v1/result entry');
+    assert.ok(s.includes("dataPlaneGuardMode === 'window'"), 'the legacy window remains an explicit opt-in only');
+    assert.ok(s.includes('W2M_DATA_PLANE_GUARD=window'), 'the window waiver is logged as such');
     const state = read('src/relay/state.mjs');
-    assert.ok(state.indexOf('projectResultEnvelope(envelope)') > 0, 'window still projects before storage');
+    assert.ok(state.indexOf('projectResultEnvelope(envelope)') > 0, 'projection still runs before storage');
   });
 });
 

@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildPlan } from '../joint-dev/dispatch.mjs';
-import { assertDispatchAllowed, loadPlan, savePlan } from '../joint-dev/plan-store.mjs';
+import { assertDispatchAllowed, loadApproval, loadPlan, savePlan } from '../joint-dev/plan-store.mjs';
 import { blendDocuments, resolveDocumentConflicts } from '../joint-dev/blend.mjs';
 import { materializeStdoutRef } from '../joint-dev/result-documents.mjs';
 import { verifyArtifactRef } from '../../util/artifact-ref.mjs';
@@ -27,6 +27,10 @@ import {
   addProposal,
   addReport,
   applyReceivedRefineOpen,
+  applyReceivedTallySummary,
+  applyReceivedRefineTallySummary,
+  applyReceivedAbort,
+  applyRelayClose,
   applyReceivedRefineTally,
   applyReceivedTally,
   addRefineBallot,
@@ -57,11 +61,29 @@ import {
   validateReceivedProposal,
 } from './protocol.mjs';
 import { buildFrame, FRAME_TYPE, parseFrame } from './p2p-bus.mjs';
+import { stateSha256For } from '../../util/joint-canonical.mjs';
 import { resolveCollabPolicy, negotiateRoute } from './collab-policy.mjs';
-
+import { frameSha256, frameIdFor, parseRelayFrame, verifyRelayFrame } from '../../util/joint-frame.mjs';
+import {
+  acceptBallotPage,
+  applyReceivedHeartbeat,
+  applyReceivedMergeReady,
+  applyReceivedMergeResult,
+  applyReceivedReportAck,
+  checkCloseMissingMachines,
+  clearBallotPages,
+  roundOutcome,
+} from './relay-receipts.mjs';
 function fingerprintRound(round) {
   return publicRound(round);
 }
+
+/**
+ * v3.9.9: how often one round emits a transport lease. A heartbeat says "still pulling"; sending one
+ * per supervisor tick (60 s) for every round would double the log for no extra information, so the
+ * interval is the same as the tick but recorded per round and never sent for a terminal round.
+ */
+const JOINT_RELAY_HEARTBEAT_INTERVAL_MS = 60_000;
 
 function toFiniteNumber(value) {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
@@ -122,7 +144,8 @@ export class FleetJointService {
   /**
    * @param {{store: object, machineId: string, machineName?: string, bus?: object|null,
    *   now?: () => number, buildPlanFn?: Function, savePlanFn?: Function, loadPlanFn?: Function,
-   *   approvalGateFn?: Function, operatorKeyFn?: Function, logger?: object|null}} options
+   *   approvalGateFn?: Function, operatorKeyFn?: Function, logger?: object|null,
+   *   relayControl?: object|null}} options
    */
   constructor(options) {
     if (options?.store === null || typeof options?.store !== 'object')
@@ -141,9 +164,19 @@ export class FleetJointService {
     this.savePlanFn = options.savePlanFn ?? savePlan;
     this.loadPlanFn = options.loadPlanFn ?? loadPlan;
     this.approvalGateFn = options.approvalGateFn ?? assertDispatchAllowed;
+    // v3.9.9: the merge gate compares a peer's announced approval hash against THIS machine's
+    // approval record. Loading it is the same store read the dispatch gate uses; it is injectable so
+    // a test can present an approval without writing one.
+    this.loadApprovalFn = options.loadApprovalFn ?? loadApproval;
     this.operatorKeyFn = options.operatorKeyFn ?? loadOperatorKey;
     this.planStateDirOverride = typeof options.planStateDir === 'string' ? options.planStateDir : null;
     this.logger = options.logger ?? null;
+    this.relayControl = options.relayControl ?? null;
+    // v3.9.8: author public keys learned from the relay's registered-member view, used to verify
+    // every incoming frame locally. The first key seen for a machine is pinned for the process; a
+    // later, different key is a trust-root conflict and fails closed instead of being followed.
+    this.relayMemberKeys = new Map();
+    this.relayKeyConflicts = new Set();
     this.supervisor = null;
     this.lastP2PState = null;
     if (this.bus !== null) {
@@ -264,6 +297,11 @@ export class FleetJointService {
             this.store.saveRound(result.round);
             for (const event of result.events) this.audit(event.type, result.round, event);
           }
+        }
+        if (this.relayControl !== null && this.relayControl.available === true) {
+          void this.syncRelayRounds().catch((error) =>
+            this.log(`fleet-joint: relay sync failed: ${String(error?.message ?? error)}`),
+          );
         }
       } catch (error) {
         this.log(`fleet-joint: supervisor tick failed: ${String(error?.message ?? error)}`);
@@ -388,14 +426,56 @@ export class FleetJointService {
       merge_policy,
     });
     if (created.ok !== true) return created;
-    if (
-      created.round.mode === 'planB' &&
-      (this.p2pState().ready !== true || this.p2pState().has_on_message !== true)
-    ) {
+    const p2pState = this.p2pState();
+    const p2pReady = p2pState.ready === true && p2pState.has_on_message === true;
+    if (created.round.mode === 'planB' && p2pReady !== true) {
+      // v3.9.4 PlanB control-plane fallback. The relay carries only signed manifests; the task,
+      // proposals, reports and final plan travel through the git content plane. Without both a
+      // relay control bus and a content store, PlanB stays fail-closed exactly as before.
+      if (this.relayControl === null || this.relayControl.available !== true) {
+        return {
+          ok: false,
+          code: 'JOINT_P2P_UNAVAILABLE',
+          detail: p2pState.reason ?? 'shared WebRTC pool has no inbound subscription',
+        };
+      }
+      created.round.transport = 'relay-control';
+      created.round.relay_id = this.relayControl.relayId;
+      created.round.relay_seq = 0;
+      created.round.relay_prev_sha256 = null;
+      created.round.content_repo = this.relayControl._contentRepo();
+      const savedRelay = this.save(created.round);
+      if (savedRelay.ok !== true) return savedRelay;
+      const opened = await this.relayControl.openRound(created.round);
+      if (opened.ok !== true) {
+        const aborted = this.store.abortRound(created.round.round_id);
+        this.audit('round.open_aborted', created.round);
+        return {
+          ...opened,
+          round_id: created.round.round_id,
+          aborted: aborted.ok === true,
+          abort_error: aborted.ok === true ? null : aborted,
+        };
+      }
+      created.round.relay_seq = opened.relay_seq;
+      created.round.relay_prev_sha256 = opened.relay_prev_sha256;
+      created.round.relay_offset = opened.offset ?? 0;
+      const savedAfterOpen = this.save(created.round);
+      if (savedAfterOpen.ok !== true) return savedAfterOpen;
+      this.audit('round.opened', created.round);
       return {
-        ok: false,
-        code: 'JOINT_P2P_UNAVAILABLE',
-        detail: this.p2pState().reason ?? 'shared WebRTC pool has no inbound subscription',
+        ok: true,
+        round: publicRound(created.round),
+        transport: 'relay-control',
+        relay: {
+          relay_id: created.round.relay_id,
+          seq: created.round.relay_seq,
+          offset: created.round.relay_offset,
+          head_sha256: opened.head_sha256 ?? null,
+        },
+        p2p: p2pState,
+        invite: null,
+        next: `wait for proposals until ${new Date(created.round.proposal_deadline_at).toISOString()}`,
       };
     }
     const saved = this.save(created.round);
@@ -1356,6 +1436,34 @@ export class FleetJointService {
     // leave the sender as the only machine that does not remember what it just proposed.
     const saved = this.save(gate.round);
     if (saved.ok !== true) return saved;
+    if (round.transport === 'relay-control') {
+      const published = await this.relayControl.publishProposal(gate.round, normalized.proposal);
+      if (published.ok !== true) {
+        this.audit('proposal.relay_failed', gate.round, { code: published.code ?? null });
+        return {
+          ...published,
+          saved: true,
+          round: publicRound(gate.round),
+          proposal: normalized.proposal,
+          reused,
+        };
+      }
+      gate.round.relay_seq = published.relay_seq;
+      gate.round.relay_prev_sha256 = published.relay_prev_sha256;
+      gate.round.relay_offset = published.offset ?? gate.round.relay_offset ?? 0;
+      this.rememberRelayManifest(gate.round, published.frame);
+      const savedRelay = this.save(gate.round);
+      if (savedRelay.ok !== true) return savedRelay;
+      this.audit('proposal.received', gate.round, { machine_id: this.machineId });
+      return {
+        ok: true,
+        round: publicRound(gate.round),
+        proposal: normalized.proposal,
+        reused,
+        transport: 'relay-control',
+        relay: { seq: gate.round.relay_seq, offset: gate.round.relay_offset },
+      };
+    }
     if (this.bus === null || typeof this.bus.broadcast !== 'function')
       return {
         ok: false,
@@ -1444,9 +1552,16 @@ export class FleetJointService {
   /**
    * 方案池补拉：只把摘要发给发起机，不把本地缺口的正文再绕一圈。
    *
-   * 这条链路完全在 fleet-joint P2P 总线上；relay 的结果通道仍然不承载方案正文。
+   * 这条链路完全在 fleet-joint P2P 总线上；relay 的结果通道仍然不承载方案正文。relay 轮次走
+   * `proposal_sync_request` / `proposal_sync_page` 控制帧，正文仍然只从 git 内容面取。
    */
   requestProposalSync(round, expectation = round.proposal_expectation) {
+    if (round?.transport === 'relay-control') {
+      void this.requestRelayProposalSync(round, { expectation }).catch((error) =>
+        this.log(`fleet-joint: relay proposal sync request failed: ${String(error?.message ?? error)}`),
+      );
+      return;
+    }
     if (this.bus === null || typeof this.bus.sendTo !== 'function') return;
     const initiator = round?.initiator?.machine_id;
     if (typeof initiator !== 'string' || initiator === '' || initiator === this.machineId) return;
@@ -1486,6 +1601,1080 @@ export class FleetJointService {
       sent.push({ proposal_id: proposal.proposal_id, ok: result.ok, code: result.code ?? null });
     }
     return { ok: sent.every((entry) => entry.ok), sent };
+  }
+
+  /**
+   * v3.9.7: remember the manifest (body + git ref) of a proposal that crossed the relay, so this
+   * machine can re-announce it in a `proposal_sync_page` without ever touching proposal text.
+   */
+  rememberRelayManifest(round, frame) {
+    if (frame?.type !== 'proposal_manifest') return;
+    const body = frame.body;
+    if (body === null || typeof body !== 'object' || typeof body.proposal_id !== 'string') return;
+    const ref = Array.isArray(frame.refs) ? frame.refs[body.ref] ?? null : null;
+    if (ref === null || typeof ref !== 'object') return;
+    const next = { ...(round.relay_proposal_manifests ?? {}) };
+    next[body.proposal_id] = { body, ref };
+    round.relay_proposal_manifests = next;
+  }
+
+  /**
+   * v3.9.7: relay-mode proposal backfill. The request carries ids and a cursor only; the initiator
+   * answers with manifest pages and the content still comes from the git content plane.
+   */
+  async requestRelayProposalSync(round, { expectation = null, cursor = null } = {}) {
+    if (this.relayControl === null || this.relayControl.available !== true) {
+      return { ok: false, code: 'JOINT_RELAY_UNAVAILABLE' };
+    }
+    const digest = expectation?.proposal_set_sha256 ?? round?.proposal_expectation?.proposal_set_sha256 ?? null;
+    if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest)) {
+      return { ok: false, code: 'JOINT_PROPOSAL_SET_SHA_INVALID' };
+    }
+    const start = Number.isSafeInteger(cursor)
+      ? cursor
+      : (Number.isSafeInteger(round?.relay_sync_cursor) ? round.relay_sync_cursor : 0);
+    const published = await this.relayControl.publishProposalSyncRequest(round, {
+      haveProposalIds: (Array.isArray(round?.proposals) ? round.proposals : []).map((proposal) => proposal.proposal_id),
+      cursor: start,
+      proposalSetSha256: digest,
+      to: round?.initiator?.machine_id ?? '*',
+    });
+    if (published.ok !== true) return published;
+    round.relay_seq = published.relay_seq;
+    round.relay_prev_sha256 = published.relay_prev_sha256;
+    round.relay_offset = published.offset ?? round.relay_offset ?? null;
+    round.relay_sync_cursor = start;
+    round.relay_sync_done = false;
+    this.save(round);
+    this.audit('proposal.sync_requested.relay', round, { cursor: start, have: round.proposals?.length ?? 0 });
+    return published;
+  }
+
+  /**
+   * v3.9.7: initiator side of the relay backfill. One page of at most 8 manifests per frame; an
+   * empty page with an unchanged cursor is the "nothing left" signal.
+   */
+  async serveRelayProposalSync(round, requester, { haveProposalIds = [], cursor = 0 } = {}) {
+    if (round?.initiator?.machine_id !== this.machineId) return { ok: false, code: 'JOINT_SYNC_NOT_INITIATOR' };
+    if (this.relayControl === null || this.relayControl.available !== true) {
+      return { ok: false, code: 'JOINT_RELAY_UNAVAILABLE' };
+    }
+    const have = new Set((Array.isArray(haveProposalIds) ? haveProposalIds : []).map((id) => String(id)));
+    const manifests = round.relay_proposal_manifests ?? {};
+    const ordered = (Array.isArray(round.proposals) ? round.proposals : [])
+      .map((proposal) => String(proposal.proposal_id))
+      .sort((left, right) => left.localeCompare(right))
+      .filter((id) => !have.has(id) && manifests[id] !== undefined);
+    const start = Number.isSafeInteger(cursor) && cursor >= 0 ? cursor : 0;
+    const items = ordered.slice(start, start + 8).map((id) => manifests[id]);
+    const setSha256 = proposalSetSha256(round.proposals);
+    if (typeof setSha256 !== 'string') return { ok: false, code: 'JOINT_PROPOSAL_SET_SHA_INVALID' };
+    const published = await this.relayControl.publishProposalSyncPage(round, {
+      items,
+      nextCursor: start + items.length,
+      setSha256,
+      to: requester,
+    });
+    if (published.ok !== true) return published;
+    round.relay_seq = published.relay_seq;
+    round.relay_prev_sha256 = published.relay_prev_sha256;
+    round.relay_offset = published.offset ?? round.relay_offset ?? null;
+    this.save(round);
+    this.audit('proposal.sync_served.relay', round, {
+      requester,
+      cursor: start,
+      sent: items.length,
+      next_cursor: start + items.length,
+    });
+    return { ok: true, sent: items.length, next_cursor: start + items.length };
+  }
+
+  /**
+   * v3.9.4: consume one signed relay control frame. The relay authenticated the sender and
+   * persisted the chain; this method only turns the control metadata back into local state and
+   * fetches the referenced content from git. It never accepts content embedded in a frame.
+   */
+  async ingestRelayFrame(frame) {
+    const parsed = typeof frame === 'string' ? parseRelayFrame(frame) : { ok: true, frame };
+    if (parsed.ok !== true) return parsed;
+    const incoming = parsed.frame;
+    if (incoming.from === this.machineId) return { ok: true, ignored: true, reason: 'self' };
+    if (this.relayControl === null || this.relayControl.available !== true)
+      return { ok: false, code: 'JOINT_RELAY_UNAVAILABLE' };
+    if (incoming.type === 'round_open') {
+      const verifiedOpen = this.verifyIncomingRelayFrame(incoming);
+      if (verifiedOpen.ok !== true) return verifiedOpen;
+      return this.ingestRelayRoundOpen(incoming);
+    }
+    const loaded = this.requireRound(incoming.round_id);
+    if (loaded.ok !== true) return loaded;
+    const round = loaded.round;
+    // A sender outside the round is refused for what it is. Only then verify the signature, before
+    // any local state is touched: a frame rewritten after signing must not move a tally, adopt a
+    // plan or change a round status.
+    if (!round.participants.some((machine) => machine.machine_id === incoming.from))
+      return { ok: false, code: 'JOINT_FRAME_SENDER_NOT_PARTICIPANT' };
+    const verified = this.verifyIncomingRelayFrame(incoming);
+    if (verified.ok !== true) return verified;
+    if (incoming.type === 'proposal_manifest') {
+      const content = await this.relayControl.readContent(incoming, {
+        kind: 'proposal',
+        id: incoming.body.proposal_id,
+      });
+      if (content.ok !== true) return content;
+      const manifestCheck = this.checkRelayContentManifest(incoming, content.content);
+      if (manifestCheck.ok !== true) return manifestCheck;
+      const payload = content.content.payload ?? {};
+      const proposal = {
+        proposal_id: incoming.body.proposal_id,
+        machine_id: incoming.from,
+        sections: Array.isArray(payload.sections) ? payload.sections : [],
+        platform: payload.platform ?? null,
+        state: payload.state ?? null,
+      };
+      const checked = validateReceivedProposal({ round, proposal, now: this.now() });
+      if (checked.ok !== true) return checked;
+      const synth = buildFrame({
+        round_id: incoming.round_id,
+        from: incoming.from,
+        type: FRAME_TYPE.PROPOSAL,
+        body: { proposal: checked.proposal },
+        now: this.now(),
+      });
+      if (synth.ok !== true) return synth;
+      const applied = await this.ingestFrame(synth.frame, incoming.from);
+      if (applied.ok !== true) return applied;
+      const latest = this.requireRound(incoming.round_id);
+      if (latest.ok === true) {
+        this.rememberRelayManifest(latest.round, incoming);
+        this.save(latest.round);
+      }
+      return applied;
+    }
+    if (incoming.type === 'proposal_sync_request') {
+      // The request is addressed to the initiator; every other participant must let it pass
+      // without stalling its own pull loop.
+      if (round.initiator?.machine_id !== this.machineId) {
+        return { ok: true, ignored: true, reason: 'not_initiator' };
+      }
+      const served = await this.serveRelayProposalSync(round, incoming.from, {
+        haveProposalIds: incoming.body.have_proposal_ids,
+        cursor: incoming.body.cursor,
+      });
+      if (served.ok !== true) return served;
+      return { ok: true, accepted: false, sync_served: true, sent: served.sent };
+    }
+    if (incoming.type === 'proposal_sync_page') {
+      if (incoming.to !== '*' && incoming.to !== this.machineId) {
+        return { ok: true, ignored: true, reason: 'not_for_me' };
+      }
+      const items = Array.isArray(incoming.body.items) ? incoming.body.items : [];
+      const appliedIds = [];
+      for (let index = 0; index < items.length; index += 1) {
+        const item = items[index];
+        const ref = Array.isArray(incoming.refs) ? incoming.refs[item?.ref] : null;
+        if (ref === null || ref === undefined) {
+          return { ok: false, code: 'JOINT_CONTENT_REF_MISSING', detail: { index } };
+        }
+        // The page may only re-announce a blob that lives in the named author's own ref.
+        const owner = String(ref.ref ?? '').split('/').pop();
+        if (owner !== item.author_machine_id) {
+          return { ok: false, code: 'JOINT_CONTENT_REF_INVALID', detail: { index, owner, author: item.author_machine_id } };
+        }
+        const content = await this.relayControl.readRef(ref, {
+          roundId: incoming.round_id,
+          kind: 'proposal',
+          id: item.proposal_id,
+        });
+        if (content.ok !== true) return content;
+        const payload = content.content.payload ?? {};
+        const current = this.requireRound(incoming.round_id);
+        if (current.ok !== true) return current;
+        const proposal = {
+          proposal_id: item.proposal_id,
+          machine_id: item.author_machine_id,
+          sections: Array.isArray(payload.sections) ? payload.sections : [],
+          platform: payload.platform ?? null,
+          state: payload.state ?? null,
+        };
+        const checked = validateReceivedProposal({ round: current.round, proposal, now: this.now() });
+        if (checked.ok !== true) return checked;
+        const synth = buildFrame({
+          round_id: incoming.round_id,
+          from: item.author_machine_id,
+          type: FRAME_TYPE.PROPOSAL,
+          body: { proposal: checked.proposal },
+          now: this.now(),
+        });
+        if (synth.ok !== true) return synth;
+        const applied = await this.ingestFrame(synth.frame, item.author_machine_id);
+        if (applied.ok !== true) return applied;
+        appliedIds.push(item.proposal_id);
+      }
+      const latest = this.requireRound(incoming.round_id);
+      if (latest.ok !== true) return latest;
+      const requested = Number.isSafeInteger(latest.round.relay_sync_cursor) ? latest.round.relay_sync_cursor : 0;
+      const nextCursor = Number.isSafeInteger(incoming.body.next_cursor) ? incoming.body.next_cursor : requested;
+      const more = items.length > 0 && nextCursor > requested;
+      latest.round.relay_sync_cursor = more ? nextCursor : requested;
+      latest.round.relay_sync_done = more !== true;
+      this.save(latest.round);
+      this.audit(more ? 'proposal.sync_page.relay' : 'proposal.sync_complete.relay', latest.round, {
+        applied: appliedIds.length,
+        next_cursor: nextCursor,
+        more,
+      });
+      if (more) {
+        void this.requestRelayProposalSync(latest.round, { cursor: nextCursor }).catch((error) =>
+          this.log(`fleet-joint: relay proposal sync follow-up failed: ${String(error?.message ?? error)}`),
+        );
+      }
+      return { ok: true, accepted: appliedIds.length > 0, sync_page: { applied: appliedIds.length, next_cursor: nextCursor, more } };
+    }
+    if (incoming.type === 'ballot' || incoming.type === 'refine_ballot') {
+      // v3.9.9: a ballot may arrive as pages. Pages are accumulated on the round and only become a
+      // ballot once every page is present and the reassembled items hash to the declared digest.
+      const stage = incoming.type === 'refine_ballot' ? 'refine' : 'initial';
+      const accepted = acceptBallotPage({
+        round,
+        from: incoming.from,
+        stage,
+        body: incoming.body ?? {},
+        now: this.now(),
+      });
+      if (accepted.ok !== true) {
+        // A hash mismatch invalidates every page of that ballot; persisting the cleared table stops
+        // the next retry from assembling the same bad ballot.
+        if (accepted.detail?.round) this.save(accepted.detail.round);
+        return accepted;
+      }
+      if (accepted.complete !== true) {
+        const savedPage = this.save(accepted.round);
+        if (savedPage.ok !== true) return savedPage;
+        this.audit('ballot.page.received', accepted.round, {
+          ballot_id: accepted.ballot_id,
+          pages: accepted.pages,
+          waiting_for: accepted.waiting_for,
+          via: 'relay',
+        });
+        return {
+          ok: true,
+          accepted: false,
+          ballot_page: {
+            ballot_id: accepted.ballot_id,
+            pages: accepted.pages,
+            waiting_for: accepted.waiting_for,
+          },
+        };
+      }
+      // `addBallot` takes a map keyed by id. The wire items are a list because each one also carries
+      // a verdict and a reason code for the audit trail, and `validateScores` refuses those fields on
+      // a score: only the total and the dimensions belong in the ballot this machine stores.
+      const scores = {};
+      for (const item of (Array.isArray(accepted.items) ? accepted.items : [])) {
+        const id = item?.proposal_id ?? item?.candidate_id ?? null;
+        if (typeof id !== 'string' || id === '') continue;
+        scores[id] = item.dimensions === undefined || item.dimensions === null
+          ? { total: item.total }
+          : { total: item.total, dimensions: item.dimensions };
+      }
+      const synth = buildFrame({
+        round_id: incoming.round_id,
+        from: incoming.from,
+        type: incoming.type === 'refine_ballot' ? FRAME_TYPE.REFINE_BALLOT : FRAME_TYPE.BALLOT,
+        body: { scores, advisory: false },
+        now: this.now(),
+      });
+      if (synth.ok !== true) return synth;
+      const applied = await this.ingestFrame(synth.frame, incoming.from);
+      if (applied.ok !== true) return applied;
+      // The pages did their job; drop them so an applied ballot is not also an "incomplete" one.
+      const latestBallot = this.requireRound(incoming.round_id);
+      if (latestBallot.ok === true) {
+        const cleared = clearBallotPages({
+          round: latestBallot.round,
+          stage,
+          from: incoming.from,
+          ballotId: accepted.ballot_id,
+        });
+        if (cleared.cleared === true) this.save(cleared.round);
+      }
+      if (accepted.pages > 1) {
+        this.audit('ballot.pages.assembled', latestBallot.ok === true ? latestBallot.round : round, {
+          ballot_id: accepted.ballot_id,
+          pages: accepted.pages,
+          items: scores.length,
+        });
+      }
+      return applied;
+    }
+    if (incoming.type === 'scoring_open') {
+      const synth = buildFrame({
+        round_id: incoming.round_id,
+        from: incoming.from,
+        type: FRAME_TYPE.SCORING_OPEN,
+        body: {
+          proposals: round.proposals.length,
+          proposal_set_sha256: incoming.body.proposal_set_sha256,
+          gate: null,
+        },
+        now: this.now(),
+      });
+      if (synth.ok !== true) return synth;
+      return this.ingestFrame(synth.frame, incoming.from);
+    }
+    if (incoming.type === 'refine_open') {
+      const built = buildRefineCandidates({ round });
+      if (built.ok !== true) return built;
+      const wanted = new Set(Array.isArray(incoming.body.candidate_ids) ? incoming.body.candidate_ids : []);
+      const candidates = built.candidates.filter((candidate) => wanted.has(candidate.candidate_id));
+      const applied = applyReceivedRefineOpen({
+        round,
+        from: incoming.from,
+        candidates,
+        now: this.now(),
+      });
+      if (applied.ok !== true) return applied;
+      const saved = this.save(applied.round);
+      if (saved.ok !== true) return saved;
+      this.audit('refine.open.received', applied.round, { candidates: candidates.length, via: 'relay' });
+      return { ok: true, round: publicRound(applied.round), accepted: true };
+    }
+    if (incoming.type === 'report_manifest') {
+      const content = await this.relayControl.readContent(incoming, {
+        kind: 'report',
+        id: incoming.body.report_id,
+      });
+      if (content.ok !== true) {
+        // The manifest framed but the content plane did not serve it. Say so instead of staying
+        // silent: an author that hears nothing cannot distinguish "still fetching" from "lost".
+        await this.ackReport(round, incoming, 'content_missing');
+        return content;
+      }
+      const payload = content.content.payload ?? {};
+      const synth = buildFrame({
+        round_id: incoming.round_id,
+        from: incoming.from,
+        type: FRAME_TYPE.REPORT,
+        body: {
+          step_id: incoming.body.step_id === 'round' ? null : incoming.body.step_id,
+          status: incoming.body.status,
+          percent: incoming.body.percent,
+          summary: payload.summary ?? null,
+        },
+        now: this.now(),
+      });
+      if (synth.ok !== true) return synth;
+      const appliedReport = await this.ingestFrame(synth.frame, incoming.from);
+      if (appliedReport.ok === true) await this.ackReport(round, incoming, 'received');
+      return appliedReport;
+    }
+    if (incoming.type === 'report_ack') {
+      const applied = applyReceivedReportAck({
+        round,
+        from: incoming.from,
+        body: incoming.body ?? {},
+        now: this.now(),
+      });
+      if (applied.ok !== true) return applied;
+      if (applied.reused === true) return { ok: true, accepted: false, reused: true, report_ack: applied.ack };
+      const savedAck = this.save(applied.round);
+      if (savedAck.ok !== true) return savedAck;
+      this.audit('report.ack.received', applied.round, {
+        report_id: incoming.body?.report_id ?? null,
+        ack: applied.ack?.ack ?? null,
+        via: 'relay',
+      });
+      return { ok: true, accepted: true, report_ack: applied.ack };
+    }
+    if (incoming.type === 'merge_ready') {
+      // v3.9.9: the announcement is checked against THIS machine's approval before anything is
+      // recorded. A merge announced under someone else's approval is not an announcement this
+      // machine can act on, and storing it would let the later result appear authorised.
+      const local = this.localMergeApproval(round);
+      if (local.ok !== true) return local;
+      const applied = applyReceivedMergeReady({
+        round,
+        from: incoming.from,
+        body: incoming.body ?? {},
+        localApproval: local.approval,
+        now: this.now(),
+      });
+      if (applied.ok !== true) return applied;
+      if (applied.reused === true) return { ok: true, accepted: false, reused: true, merge_ready: applied.merge_ready };
+      const savedReady = this.save(applied.round);
+      if (savedReady.ok !== true) return savedReady;
+      this.audit('merge.ready.received', applied.round, {
+        merge_id: applied.merge_ready?.merge_id ?? null,
+        approval_sha256: applied.merge_ready?.approval_sha256 ?? null,
+        via: 'relay',
+      });
+      return { ok: true, accepted: true, merge_ready: applied.merge_ready };
+    }
+    if (incoming.type === 'merge_result') {
+      const applied = applyReceivedMergeResult({
+        round,
+        from: incoming.from,
+        body: incoming.body ?? {},
+        now: this.now(),
+      });
+      if (applied.ok !== true) return applied;
+      if (applied.reused === true) return { ok: true, accepted: false, reused: true, merge_result: applied.merge_result };
+      const savedResult = this.save(applied.round);
+      if (savedResult.ok !== true) return savedResult;
+      this.audit('merge.result.received', applied.round, {
+        merge_id: applied.merge_result?.merge_id ?? null,
+        status: applied.merge_result?.status ?? null,
+        via: 'relay',
+      });
+      return { ok: true, accepted: true, merge_result: applied.merge_result };
+    }
+    if (incoming.type === 'heartbeat') {
+      // A lease, not a progress report. It is recorded and never moves round.status.
+      const applied = applyReceivedHeartbeat({
+        round,
+        from: incoming.from,
+        body: incoming.body ?? {},
+        now: this.now(),
+      });
+      if (applied.ok !== true) return applied;
+      if (applied.reused === true) return { ok: true, accepted: false, reused: true };
+      const savedBeat = this.save(applied.round);
+      if (savedBeat.ok !== true) return savedBeat;
+      return { ok: true, accepted: true, heartbeat: applied.heartbeat };
+    }
+    if (incoming.type === 'tally') {
+      const applied = applyReceivedTallySummary({ round, from: incoming.from, tally: incoming.body ?? {}, now: this.now() });
+      if (applied.ok !== true) return applied;
+      const saved = this.save(applied.round);
+      if (saved.ok !== true) return saved;
+      this.audit('tally.received', applied.round, { via: 'relay', ballots: applied.round.relay_tally?.ballots ?? null });
+      return { ok: true, round: publicRound(applied.round), accepted: true };
+    }
+    if (incoming.type === 'refine_tally') {
+      const applied = applyReceivedRefineTallySummary({ round, from: incoming.from, refine_tally: incoming.body ?? {}, now: this.now() });
+      if (applied.ok !== true) return applied;
+      const saved = this.save(applied.round);
+      if (saved.ok !== true) return saved;
+      this.audit('refine.tally.received', applied.round, { via: 'relay' });
+      return { ok: true, round: publicRound(applied.round), accepted: true };
+    }
+    if (incoming.type === 'abort') {
+      const applied = applyReceivedAbort({
+        round,
+        from: incoming.from,
+        reason_code: incoming.body?.reason_code,
+        error_code: incoming.body?.error_code ?? null,
+        now: this.now(),
+      });
+      if (applied.ok !== true) return applied;
+      const saved = this.save(applied.round);
+      if (saved.ok !== true) return saved;
+      this.audit('round.aborted.received', applied.round, { via: 'relay', reason: incoming.body?.reason ?? null });
+      return { ok: true, round: publicRound(applied.round), accepted: true };
+    }
+    if (incoming.type === 'close') {
+      // v3.9.9: the close declares who never voted. This machine holds its own ballots, so it can
+      // contradict a close that lists a machine whose ballot it already has -- that close counted an
+      // incomplete vote. Checked before anything is fetched or applied: a contradictory close is
+      // refused without side effects. The reverse (the closer saw votes this machine lacks) is
+      // delivery lag and is only recorded.
+      const missingCheck = checkCloseMissingMachines({
+        round,
+        declared: Array.isArray(incoming.body?.missing_machines) ? incoming.body.missing_machines : [],
+      });
+      if (missingCheck.ok !== true) return missingCheck;
+      // v3.9.8: the close frame is bound to BOTH hashes. The final plan's canonical hash proves the
+      // plan bytes; the control projection's state hash proves the round the plan was closed from.
+      // Either mismatch refuses the close instead of recording a state this machine cannot justify.
+      let finalPlan = null;
+      if (Array.isArray(incoming.refs) && incoming.refs.length > 0 && incoming.body?.final_plan_ref !== null) {
+        const content = await this.relayControl.readContent(incoming, { kind: 'final_plan', id: 'final_plan' });
+        if (content.ok !== true) return content;
+        finalPlan = content.content.payload ?? null;
+      }
+      const applied = applyRelayClose({
+        round,
+        from: incoming.from,
+        status: incoming.body?.status,
+        winner_proposal_id: incoming.body?.winner_proposal_id ?? null,
+        final_plan: finalPlan,
+        final_plan_sha256: incoming.body?.final_plan_sha256,
+        state_sha256: incoming.body?.state_sha256,
+        now: this.now(),
+      });
+      if (applied.ok !== true) return applied;
+      // v3.9.9: the close declares who never voted. This machine holds its own ballots, so it can
+      // contradict a close that lists a machine whose ballot it already has -- that close counted an
+      // incomplete vote. The reverse (the closer saw votes this machine lacks) is delivery lag.
+      applied.round.relay_close_outcome = {
+        ...roundOutcome({ round: applied.round }),
+        declared_missing: (incoming.body?.missing_machines ?? []).slice(0, 16),
+        lagging: missingCheck.lagging,
+      };
+      const saved = this.save(applied.round);
+      if (saved.ok !== true) return saved;
+      this.audit('round.closed.received', applied.round, {
+        via: 'relay',
+        state_sha256: incoming.body?.state_sha256 ?? null,
+        final_plan_sha256: incoming.body?.final_plan_sha256 ?? null,
+        verdict: applied.round.relay_close_outcome.verdict,
+        missing_machines: applied.round.relay_close_outcome.missing_machines,
+      });
+      return {
+        ok: true,
+        round: publicRound(applied.round),
+        accepted: true,
+        close_outcome: applied.round.relay_close_outcome,
+      };
+    }
+    if (incoming.type === 'round_state_manifest') {
+      // The projection is advisory metadata; the local round remains authoritative for content and
+      // approval state. Only a terminal status is adopted. v3.9.8: the field is `round_status` --
+      // the publisher never wrote `status`, so the old consumer never saw a terminal projection.
+      const projection = incoming.body ?? {};
+      const terminal = projection.round_status === ROUND_STATUS.CLOSED || projection.round_status === ROUND_STATUS.RELEASE_READY;
+      if (terminal && round.status !== ROUND_STATUS.CLOSED && round.status !== ROUND_STATUS.RELEASE_READY) {
+        // Recompute the projection for the DECLARED status: the publisher is already terminal and
+        // this machine is not, so hashing the local status would never match by construction. A
+        // mismatch only means the projection is not adopted -- it is advisory metadata, and the
+        // close frame is the frame that actually gates a close on both hashes. Refusing the frame
+        // here would stall the whole pull loop on metadata.
+        const expected = stateSha256For(round, { status: projection.round_status });
+        if (typeof projection.state_sha256 === 'string' && projection.state_sha256 !== expected) {
+          this.audit('relay.projection_mismatch', round, { round_status: projection.round_status, round_id: round.round_id });
+          return { ok: true, ignored: true, reason: 'projection_state_mismatch' };
+        }
+        const next = { ...round, status: projection.round_status, closed_at: this.now(), updated_at: this.now() };
+        const saved = this.save(next);
+        if (saved.ok !== true) return saved;
+        return { ok: true, round: publicRound(next), accepted: true };
+      }
+      return { ok: true, ignored: true, reason: 'projection_only' };
+    }
+    return { ok: true, ignored: true, reason: 'unsupported_control_frame', type: incoming.type };
+  }
+
+  async ingestRelayRoundOpen(incoming) {
+    const existing = this.requireRound(incoming.round_id);
+    if (existing.ok === true) return { ok: true, ignored: true, reason: 'round_exists' };
+    if (existing.code !== 'JOINT_ROUND_NOT_FOUND') return existing;
+    const body = incoming.body ?? {};
+    if (body.content_plane !== 'git') return { ok: false, code: 'JOINT_CONTENT_PLANE_UNAVAILABLE' };
+    if (!Array.isArray(body.participants) || !body.participants.some((machine) => machine?.machine_id === this.machineId))
+      return { ok: false, code: 'JOINT_INVITE_NOT_FOR_ME' };
+    const policyContent = await this.relayControl.readContent(incoming, { kind: 'policy', id: 'policy' });
+    if (policyContent.ok !== true) return policyContent;
+    const policy = policyContent.content.payload ?? {};
+    const created = createRound({
+      mode: 'planB',
+      task: policy.task,
+      initiator: { machine_id: incoming.from, name: incoming.from.slice(0, 24) },
+      participants: body.participants,
+      now: incoming.ts,
+      collab_mode: policy.collab?.mode,
+      importance: policy.collab?.importance,
+      strategy: policy.collab?.strategy,
+      scope: policy.collab?.sync?.scope,
+      server: policy.collab?.sync?.server,
+      project_id: policy.collab?.sync?.project_id ?? body.project_id,
+      sync_url: policy.collab?.sync?.sync_url,
+      proposal_window_ms: policy.proposal_window_ms,
+      score_window_ms: policy.score_window_ms,
+      judge_machine_id: body.judge_machine_id ?? null,
+      merge_policy: policy.merge_policy ?? null,
+    });
+    if (created.ok !== true) return created;
+    if (created.round.round_id !== incoming.round_id)
+      return { ok: false, code: 'JOINT_INVITE_ROUND_MISMATCH' };
+    created.round.transport = 'relay-control';
+    created.round.relay_id = body.relay_id ?? this.relayControl.relayId;
+    created.round.relay_seq = 0;
+    created.round.relay_prev_sha256 = null;
+    created.round.content_repo = body.content_repo ?? null;
+    if (Number.isFinite(body.proposal_deadline_at))
+      created.round.proposal_deadline_at = body.proposal_deadline_at;
+    const saved = this.save(created.round);
+    if (saved.ok !== true) return saved;
+    this.audit('round.invited.relay', created.round, { initiator: incoming.from });
+    return { ok: true, round: publicRound(created.round), accepted: true };
+  }
+
+  /**
+   * Pull every relay-visible PlanB round and ingest frames newer than the local cursor.
+   *
+   * v3.9.7 semantics:
+   * - `since` is exclusive and lives in the round's own offset base; the base comes from `/head`
+   *   and is stored next to the cursor. A cursor whose base cannot be established is never guessed:
+   *   the round stops instead of reading a 0-based watermark against a 1-based log.
+   * - the loop pages until `has_more === false`, so no frame is left behind a page boundary.
+   * - a frame that fails the per-sender chain check or the ingest stops the round at that offset.
+   *   The cursor never advances past a failed frame, so the next tick retries the same offset.
+   */
+  async syncRelayRounds({ roundId = null } = {}) {
+    if (this.relayControl === null || this.relayControl.available !== true)
+      return { ok: true, skipped: true, reason: 'relay_unavailable' };
+    const bus = this.relayControl.bus;
+    let ids = [];
+    if (roundId !== null) ids = [String(roundId)];
+    else {
+      const listed = await bus.listRounds();
+      if (listed.ok !== true) return listed;
+      ids = (Array.isArray(listed.rounds) ? listed.rounds : []).map((round) => round.round_id).filter(Boolean);
+    }
+    const applied = [];
+    const stopped = [];
+    for (const id of ids) {
+      let local = this.requireRound(id);
+      if (local.ok !== true) {
+        const head = await bus.head(id);
+        if (head.ok !== true) continue;
+        this.rememberRelayMemberKeys(head);
+        const base = Number.isSafeInteger(head.offset_base) ? head.offset_base : 0;
+        // The first frame is the opening manifest; ingest it before anything else.
+        const first = await bus.read(id, { since: base - 1, limit: 1 });
+        if (first.ok !== true) continue;
+        const opening = Array.isArray(first.frames) ? first.frames[0] : null;
+        if (opening === null) continue;
+        const ingested = await this.ingestRelayFrame(opening.frame);
+        if (ingested.ok !== true) continue;
+        local = this.requireRound(id);
+        if (local.ok !== true) continue;
+        local.round.relay_cursor_base = base;
+        this.save(local.round);
+      }
+      const head = await bus.head(id);
+      if (head.ok !== true) continue;
+      this.rememberRelayMemberKeys(head);
+      const base = Number.isSafeInteger(head.offset_base) ? head.offset_base : 0;
+      const storedBase = Number.isSafeInteger(local.round.relay_cursor_base) ? local.round.relay_cursor_base : null;
+      const hasCursor = Number.isSafeInteger(local.round.relay_cursor);
+      if (storedBase === null && hasCursor && base !== 0) {
+        this.audit('relay.cursor_base_unknown', local.round, { cursor: local.round.relay_cursor, offset_base: base });
+        stopped.push({ round_id: id, code: 'JOINT_RELAY_CURSOR_BASE_UNKNOWN' });
+        continue;
+      }
+      if (storedBase !== null && storedBase !== base) {
+        this.audit('relay.cursor_base_mismatch', local.round, { stored: storedBase, offset_base: base });
+        stopped.push({ round_id: id, code: 'JOINT_RELAY_CURSOR_BASE_MISMATCH' });
+        continue;
+      }
+      const fromStart = hasCursor !== true || local.round.relay_cursor < base;
+      let cursor = hasCursor ? Math.max(local.round.relay_cursor, base - 1) : base - 1;
+      const senderHeads = { ...(local.round.relay_sender_heads ?? {}) };
+      let ackFrame = null;
+      let stop = null;
+      for (let page = 0; page < 64; page += 1) {
+        const pageSince = cursor;
+        const read = await bus.read(id, { since: pageSince, limit: 128 });
+        if (read.ok !== true) {
+          stop = { code: read.code ?? 'JOINT_RELAY_READ_FAILED', offset: cursor };
+          break;
+        }
+        this.rememberRelayMemberKeys(read);
+        const frames = Array.isArray(read.frames) ? read.frames : [];
+        if (frames.length === 0) break;
+        for (const entry of frames) {
+          if (!Number.isSafeInteger(entry?.offset) || entry.offset <= cursor) {
+            stop = { code: 'JOINT_RELAY_FRAME_INVALID', offset: entry?.offset ?? null };
+            break;
+          }
+          const frame = entry.frame;
+          const chain = this.checkRelayChain(senderHeads, frame, { fromStart });
+          if (chain.ok !== true) {
+            this.audit('relay.chain_gap', local.round, {
+              offset: entry.offset,
+              from: frame?.from ?? null,
+              code: chain.code,
+              detail: chain.detail ?? null,
+            });
+            stop = { code: chain.code, offset: entry.offset, detail: chain.detail ?? null };
+            break;
+          }
+          const ingested = await this.ingestRelayFrame(frame);
+          if (ingested.ok !== true) {
+            this.audit('relay.frame_rejected', local.round, {
+              offset: entry.offset,
+              type: frame?.type ?? null,
+              code: ingested.code ?? null,
+            });
+            stop = { code: ingested.code ?? 'JOINT_RELAY_FRAME_REJECTED', offset: entry.offset };
+            break;
+          }
+          if (frame?.from !== this.machineId) {
+            senderHeads[frame.from] = { seq: frame.seq, sha256: frameSha256(frame) };
+          }
+          cursor = entry.offset;
+          ackFrame = frame;
+          applied.push({ round_id: id, offset: entry.offset, type: frame?.type ?? null });
+        }
+        if (stop !== null) break;
+        if (read.has_more !== true) break;
+        // Progress is measured against the watermark this page was requested with: a page that
+        // returns nothing new is a history gap, not a reason to spin.
+        const nextOffset = Number.isSafeInteger(read.next_offset) ? read.next_offset : cursor;
+        if (nextOffset <= pageSince) {
+          stop = { code: 'JOINT_RELAY_HISTORY_GAP', offset: pageSince };
+          break;
+        }
+      }
+      const current = this.requireRound(id);
+      if (current.ok === true) {
+        current.round.relay_cursor = cursor;
+        current.round.relay_cursor_base = base;
+        current.round.relay_sender_heads = senderHeads;
+        this.save(current.round);
+      }
+      if (ackFrame !== null && cursor >= base) await bus.ack(id, cursor, frameSha256(ackFrame));
+      // v3.9.9: a lease per round, not per tick. Peers use it to tell "still pulling" from "gone";
+      // it is throttled because a heartbeat on every supervisor tick would fill the round's log
+      // faster than the work it describes.
+      if (current.ok === true) await this.leaseIfDue(current.round);
+      if (stop !== null) {
+        this.audit('relay.sync_stopped', local.round, { code: stop.code, offset: stop.offset ?? null });
+        stopped.push({ round_id: id, ...stop });
+      }
+    }
+    return { ok: true, applied, stopped };
+  }
+
+  /**
+   * v3.9.8: re-derive the proposal text the manifest committed to and compare hashes. The manifest
+   * hash covers `## title\ncontent` sections joined by a blank line, so a blob that does not match
+   * its own manifest is rejected before it can become a local proposal. A manifest that declares no
+   * hash is left to the ordinary proposal validation below.
+   */
+  checkRelayContentManifest(frame, content) {
+    const declared = frame?.body?.content_sha256;
+    if (typeof declared !== 'string' || declared === '') return { ok: true };
+    const payload = content?.payload ?? {};
+    const text = (Array.isArray(payload.sections) ? payload.sections : [])
+      .map((section) => `## ${String(section?.title ?? '')}\n${String(section?.content ?? '')}`)
+      .join('\n\n');
+    const actual = createHash('sha256').update(text, 'utf8').digest('hex');
+    if (actual !== declared) {
+      return {
+        ok: false,
+        code: 'JOINT_RELAY_CONTENT_HASH_MISMATCH',
+        detail: { proposal_id: frame?.body?.proposal_id ?? null, declared, actual },
+      };
+    }
+    return { ok: true };
+  }
+
+  /**
+   * v3.9.8: learn the participants' registered public keys from a relay response. Keys are pinned
+   * on first sight; a relay that later serves a DIFFERENT key for the same machine is recorded as a
+   * conflict and every subsequent frame from that machine is refused.
+   */
+  rememberRelayMemberKeys(payload) {
+    const keys = Array.isArray(payload?.member_keys) ? payload.member_keys : [];
+    for (const entry of keys) {
+      if (typeof entry?.device_id !== 'string' || entry.device_id === '') continue;
+      if (typeof entry?.public_key !== 'string' || entry.public_key === '') continue;
+      const known = this.relayMemberKeys.get(entry.device_id);
+      if (known !== undefined && known !== entry.public_key) {
+        this.relayKeyConflicts.add(entry.device_id);
+        continue;
+      }
+      this.relayMemberKeys.set(entry.device_id, entry.public_key);
+    }
+  }
+
+  /**
+   * v3.9.9: carry a publish's chain progress back onto the round.
+   *
+   * Every relay frame advances the author's per-machine chain. A publisher that does not persist
+   * the new `relay_seq` would reuse a sequence number on the next frame, and the relay would reject
+   * the chain. Centralising it keeps the newly added control frames from drifting apart.
+   */
+  applyRelayPublish(round, published) {
+    if (published?.ok !== true) return round;
+    if (Number.isSafeInteger(published.relay_seq)) round.relay_seq = published.relay_seq;
+    if (typeof published.relay_prev_sha256 === 'string') round.relay_prev_sha256 = published.relay_prev_sha256;
+    if (Number.isSafeInteger(published.offset)) round.relay_offset = published.offset;
+    return round;
+  }
+
+  /**
+   * v3.9.9: acknowledge a report manifest, once.
+   *
+   * The ack is deduplicated against `relay_report_ack_sent`, because the pull loop re-reads a frame
+   * whenever a later frame in the same page fails, and re-publishing the same ack every retry would
+   * fill the round's log with noise. A failed ack never fails the report ingestion: the report is
+   * already durable, and the author can see the report landed by its own tally.
+   */
+  async ackReport(round, frame, ack) {
+    if (this.relayControl === null || this.relayControl.available !== true) return { ok: true, skipped: 'relay_unavailable' };
+    const reportId = frame?.body?.report_id;
+    if (typeof reportId !== 'string' || reportId === '') return { ok: true, skipped: 'no_report_id' };
+    try {
+      const current = this.requireRound(frame.round_id);
+      if (current.ok !== true) return { ok: true, skipped: 'round_missing' };
+      const sent = (current.round.relay_report_ack_sent ?? {})[reportId] ?? null;
+      if (sent === ack) return { ok: true, reused: true, ack };
+      const published = await this.relayControl.publishReportAck(current.round, {
+        reportId,
+        ack,
+        offset: Number.isSafeInteger(current.round.relay_offset) ? current.round.relay_offset : 0,
+      });
+      if (published.ok !== true) {
+        this.audit('report.ack.relay_failed', current.round, { report_id: reportId, ack, code: published.code ?? null });
+        return { ok: false, code: published.code ?? 'JOINT_RELAY_UNAVAILABLE', detail: published.detail ?? null };
+      }
+      this.applyRelayPublish(current.round, published);
+      current.round.relay_report_ack_sent = { ...(current.round.relay_report_ack_sent ?? {}), [reportId]: ack };
+      this.save(current.round);
+      return { ok: true, ack };
+    } catch (error) {
+      this.log(`fleet-joint: report ack failed: ${String(error?.message ?? error)}`);
+      return { ok: false, code: 'JOINT_REPORT_ACK_FAILED' };
+    }
+  }
+
+  /**
+   * v3.9.9: this machine's approval for the round's plan, as the merge gate needs it.
+   *
+   * The merge gate compares the hash a peer announced with the hash of the record this machine
+   * actually holds, so the record has to be loaded through the same store the dispatch gate uses.
+   * A missing or expired record degrades to a specific refusal rather than to `null` with no reason.
+   */
+  localMergeApproval(round) {
+    if (typeof round?.plan_sha256 !== 'string' || round.plan_sha256 === '') {
+      return { ok: false, code: 'JOINT_MERGE_APPROVAL_MISSING', detail: { reason: 'no_plan' } };
+    }
+    try {
+      const loaded = this.loadApprovalFn({
+        stateDir: this.planStateDir(),
+        planSha: round.plan_sha256,
+        now: this.now(),
+      });
+      if (loaded.ok === true) return { ok: true, approval: loaded.approval ?? null, stage: loaded.stage ?? null };
+      return {
+        ok: false,
+        code: loaded.code === 'APPROVAL_EXPIRED' ? 'JOINT_MERGE_APPROVAL_EXPIRED' : 'JOINT_MERGE_APPROVAL_MISSING',
+        detail: { reason: loaded.code ?? null, expires_at: loaded.detail?.expires_at ?? null },
+      };
+    } catch (error) {
+      return { ok: false, code: 'JOINT_MERGE_APPROVAL_MISSING', detail: { reason: String(error?.message ?? error) } };
+    }
+  }
+
+  /**
+   * v3.9.9: announce, from the initiator, that the final plan is about to be merged under a specific
+   * approval. This is the frame that lets every other machine verify the merge was authorised; it is
+   * refused here when this machine cannot back the claim with its own approval record.
+   */
+  async announceMerge(roundId, { mergeId, baseCommit, patchCommit } = {}) {
+    const loaded = this.requireRound(roundId);
+    if (loaded.ok !== true) return loaded;
+    if (loaded.round.initiator?.machine_id !== this.machineId) {
+      return { ok: false, code: 'JOINT_MERGE_NOT_INITIATOR', detail: { machine_id: this.machineId } };
+    }
+    if (this.relayControl === null || this.relayControl.available !== true) {
+      return { ok: false, code: 'JOINT_RELAY_UNAVAILABLE' };
+    }
+    if (loaded.round.final_plan === null || loaded.round.final_plan === undefined) {
+      return { ok: false, code: 'JOINT_MERGE_PLAN_MISSING', detail: { round_id: roundId } };
+    }
+    const local = this.localMergeApproval(loaded.round);
+    if (local.ok !== true) return local;
+    if (String(local.approval?.stage ?? 'plan') !== 'final') {
+      return { ok: false, code: 'JOINT_MERGE_APPROVAL_STAGE', detail: { expected: 'final', got: local.approval?.stage ?? 'plan' } };
+    }
+    const id = String(mergeId ?? `mg_${String(loaded.round.plan_sha256 ?? '').slice(0, 16)}`).slice(0, 80);
+    const published = await this.relayControl.publishMergeReady(loaded.round, {
+      mergeId: id,
+      approval: local.approval,
+      baseCommit,
+      patchCommit,
+    });
+    if (published.ok !== true) return published;
+    this.applyRelayPublish(loaded.round, published);
+    loaded.round.relay_merge_announced = {
+      merge_id: id,
+      approval_sha256: local.approval.approval_sha256,
+      base_commit: String(baseCommit),
+      patch_commit: String(patchCommit),
+      at: Math.floor(this.now()),
+    };
+    const saved = this.save(loaded.round);
+    if (saved.ok !== true) return saved;
+    this.audit('merge.ready.published', loaded.round, {
+      merge_id: id,
+      approval_sha256: local.approval.approval_sha256,
+      via: 'relay',
+    });
+    return { ok: true, merge_id: id, approval_sha256: local.approval.approval_sha256, relay_seq: published.relay_seq };
+  }
+
+  /**
+   * v3.9.9: report the outcome of an announced merge. The frame must name the merge this machine
+   * announced and the approval hash it announced with; anything else is a result filed under work
+   * that was never authorised.
+   */
+  async reportMergeResult(roundId, {
+    mergeId, status, resultCommit = null, tests = null, errorCode = null, artifactHashes = [],
+  } = {}) {
+    const loaded = this.requireRound(roundId);
+    if (loaded.ok !== true) return loaded;
+    if (loaded.round.initiator?.machine_id !== this.machineId) {
+      return { ok: false, code: 'JOINT_MERGE_NOT_INITIATOR', detail: { machine_id: this.machineId } };
+    }
+    if (this.relayControl === null || this.relayControl.available !== true) {
+      return { ok: false, code: 'JOINT_RELAY_UNAVAILABLE' };
+    }
+    const announced = loaded.round.relay_merge_announced ?? null;
+    if (announced === null || announced.merge_id !== mergeId) {
+      return { ok: false, code: 'JOINT_MERGE_UNKNOWN', detail: { merge_id: mergeId ?? null, known: announced?.merge_id ?? null } };
+    }
+    const remote = loaded.round.relay_merge_ready ?? null;
+    if (remote !== null && remote.merge_id !== mergeId) {
+      return { ok: false, code: 'JOINT_MERGE_UNKNOWN', detail: { merge_id: mergeId, ready: remote.merge_id } };
+    }
+    const local = this.localMergeApproval(loaded.round);
+    if (local.ok !== true && local.code !== 'JOINT_MERGE_APPROVAL_EXPIRED') return local;
+    const approval = local.ok === true ? local.approval : null;
+    const approvalSha = approval?.approval_sha256 ?? announced.approval_sha256;
+    if (approvalSha !== announced.approval_sha256) {
+      return { ok: false, code: 'JOINT_MERGE_APPROVAL_MISMATCH', detail: { expected: announced.approval_sha256, got: approvalSha } };
+    }
+    const published = await this.relayControl.publishMergeResult(loaded.round, {
+      mergeId,
+      approval: { approval_sha256: approvalSha },
+      status,
+      resultCommit,
+      tests,
+      errorCode,
+      artifactHashes,
+    });
+    if (published.ok !== true) return published;
+    this.applyRelayPublish(loaded.round, published);
+    loaded.round.relay_merge_announced = {
+      ...announced,
+      result_status: String(status ?? ''),
+      result_commit: resultCommit ?? null,
+      reported_at: Math.floor(this.now()),
+    };
+    const saved = this.save(loaded.round);
+    if (saved.ok !== true) return saved;
+    this.audit('merge.result.published', loaded.round, { merge_id: mergeId, status: String(status ?? ''), via: 'relay' });
+    return { ok: true, merge_id: mergeId, status: String(status ?? ''), relay_seq: published.relay_seq };
+  }
+
+  /**
+   * v3.9.9: publish a lease when this round's last one is old enough. A terminal round has no live
+   * peers to reassure, and a relay-control round is the only kind whose peers can read the frame.
+   */
+  async leaseIfDue(round) {
+    try {
+      if (round?.transport !== 'relay-control') return { ok: true, skipped: true, reason: 'not_relay_control' };
+      if ([ROUND_STATUS.CLOSED, ROUND_STATUS.CANCELLED, ROUND_STATUS.RELEASE_READY].includes(round.status)) {
+        return { ok: true, skipped: true, reason: 'terminal' };
+      }
+      const last = Number.isSafeInteger(round.relay_heartbeat_sent_at) ? round.relay_heartbeat_sent_at : 0;
+      if (this.now() - last < JOINT_RELAY_HEARTBEAT_INTERVAL_MS) return { ok: true, skipped: true, reason: 'not_due' };
+      return await this.beatRelay(round.round_id, { transportState: 'pulling' });
+    } catch (error) {
+      this.log(`fleet-joint: relay heartbeat failed: ${String(error?.message ?? error)}`);
+      return { ok: false, code: 'JOINT_HEARTBEAT_FAILED' };
+    }
+  }
+
+  /**
+   * v3.9.9: publish one transport lease. Only `transport_state`/`stage`/`offset` leave this machine;
+   * a heartbeat never claims progress, and a peer that stops sending one is unreachable, not failed.
+   */
+  async beatRelay(roundId, { transportState = 'pulling', leaseMs = 30_000 } = {}) {
+    const loaded = this.requireRound(roundId);
+    if (loaded.ok !== true) return loaded;
+    if (this.relayControl === null || this.relayControl.available !== true) {
+      return { ok: true, skipped: true, reason: 'relay_unavailable' };
+    }
+    const published = await this.relayControl.publishHeartbeat(loaded.round, {
+      transportState,
+      offset: Number.isSafeInteger(loaded.round.relay_cursor) ? loaded.round.relay_cursor : 0,
+      leaseMs,
+    });
+    if (published.ok !== true) return published;
+    this.applyRelayPublish(loaded.round, published);
+    loaded.round.relay_heartbeat_sent_at = Math.floor(this.now());
+    this.save(loaded.round);
+    return { ok: true, offset: published.offset, lease_ms: leaseMs };
+  }
+
+  /**
+   * v3.9.8: independent receiver-side verification. The relay already verifies writes, but a
+   * receiver that only trusts the store result cannot detect a relay that rewrote a stored frame.
+   * Every frame is therefore checked against its AUTHOR's registered key, and `frame_id` is
+   * recomputed from the frame bytes. Own frames are exempt: this machine signed them itself.
+   */
+  verifyIncomingRelayFrame(frame) {
+    if (frame === null || typeof frame !== 'object') return { ok: false, code: 'JOINT_RELAY_FRAME_INVALID' };
+    if (frame.from === this.machineId) return { ok: true };
+    const machineId = typeof frame.from === 'string' ? frame.from : null;
+    if (this.relayKeyConflicts.has(machineId)) {
+      return { ok: false, code: 'JOINT_RELAY_KEY_CONFLICT', detail: { machine_id: machineId } };
+    }
+    const key = this.relayMemberKeys.get(machineId);
+    if (typeof key !== 'string' || key === '') {
+      return { ok: false, code: 'JOINT_RELAY_KEY_UNREGISTERED', detail: { machine_id: machineId } };
+    }
+    if (frameIdFor(frame) !== frame.frame_id) {
+      return { ok: false, code: 'JOINT_RELAY_FRAME_ID_MISMATCH', detail: { machine_id: machineId, frame_id: frame.frame_id ?? null } };
+    }
+    if (verifyRelayFrame(frame, key) !== true) {
+      return { ok: false, code: 'JOINT_RELAY_SIGNATURE_INVALID', detail: { machine_id: machineId, frame_id: frame.frame_id ?? null } };
+    }
+    return { ok: true };
+  }
+
+  /**
+   * v3.9.7: per-sender chain continuity on the receiving side. The relay enforces the chain, but a
+   * receiver that trusts it blindly cannot tell a dropped frame from a reordered one. Own frames are
+   * skipped: this machine wrote them and already tracks its chain in `relay_prev_sha256`.
+   *
+   * When the pull resumes mid-log without a remembered head for that sender, the first frame seen is
+   * accepted as the anchor -- the prefix is not verifiable from here -- and continuity is enforced
+   * from that point on.
+   */
+  checkRelayChain(senderHeads, frame, { fromStart = false } = {}) {
+    if (frame === null || typeof frame !== 'object') return { ok: false, code: 'JOINT_RELAY_FRAME_INVALID' };
+    if (frame.from === this.machineId) return { ok: true };
+    const head = senderHeads[frame.from] ?? null;
+    if (head === null && fromStart !== true) return { ok: true };
+    const expectedPrev = head === null ? null : head.sha256;
+    if ((frame.prev_sha256 ?? null) !== expectedPrev) {
+      return {
+        ok: false,
+        code: 'JOINT_RELAY_CHAIN_GAP',
+        detail: { from: frame.from, expected_prev: expectedPrev, actual_prev: frame.prev_sha256 ?? null },
+      };
+    }
+    const expectedSeq = head === null ? 1 : head.seq + 1;
+    if (frame.seq !== expectedSeq) {
+      return {
+        ok: false,
+        code: 'JOINT_RELAY_SEQ_GAP',
+        detail: { from: frame.from, expected_seq: expectedSeq, actual_seq: frame.seq },
+      };
+    }
+    return { ok: true };
+  }
+
+  async publishRelayClose(round) {
+    if (this.relayControl === null || this.relayControl.available !== true) return { ok: true, skipped: true };
+    if (round?.transport !== 'relay-control') return { ok: true, skipped: true };
+    const published = await this.relayControl.publishClose(round, {
+      status: round.status,
+      finalPlan: round.final_plan ?? null,
+      winnerProposalId: round.winner_proposal_id ?? null,
+    });
+    if (published.ok !== true) return published;
+    round.relay_seq = published.relay_seq;
+    round.relay_prev_sha256 = published.relay_prev_sha256;
+    round.relay_offset = published.offset ?? round.relay_offset ?? 0;
+    return this.save(round);
   }
 
   ingestFrame(frame, peer = null) {
@@ -1950,6 +3139,34 @@ export class FleetJointService {
     if (saved.ok !== true) return saved;
     this.audit('proposal.window_closed', next, { proposals: next.proposals.length });
     let notify = null;
+    if (next.transport === 'relay-control') {
+      const published = scoringSkipped
+        ? await this.relayControl.publishTally(next, next.tally, { stage: 'initial' })
+        : await this.relayControl.publishScoringOpen(next, { gate });
+      if (published.ok !== true) {
+        return {
+          ...published,
+          round: publicRound(next),
+          gate,
+          scoring_skipped: scoringSkipped,
+          notify: null,
+        };
+      }
+      next.relay_seq = published.relay_seq;
+      next.relay_prev_sha256 = published.relay_prev_sha256;
+      next.relay_offset = published.offset ?? next.relay_offset ?? 0;
+      const savedRelay = this.save(next);
+      if (savedRelay.ok !== true) return savedRelay;
+      notify = { ok: true, transport: 'relay-control', offset: next.relay_offset };
+      return {
+        ok: true,
+        round: publicRound(next),
+        gate,
+        scoring_skipped: scoringSkipped,
+        already_closed: closed.already_closed === true,
+        notify,
+      };
+    }
     if (this.bus !== null) {
       const built = buildFrame({
         round_id: next.round_id,
@@ -1992,7 +3209,7 @@ export class FleetJointService {
   async score({ roundId, scores, stage = 'initial' }) {
     const loaded = this.requireRound(roundId);
     if (loaded.ok !== true) return loaded;
-    if (loaded.round.initiator.machine_id !== this.machineId && this.bus === null)
+    if (loaded.round.initiator.machine_id !== this.machineId && this.bus === null && loaded.round.transport !== 'relay-control')
       return { ok: false, code: 'JOINT_P2P_UNAVAILABLE' };
     const refineStage = stage === 'refine';
     const activeCandidates = refineStage
@@ -2075,6 +3292,46 @@ export class FleetJointService {
     // Peers may miss a partial broadcast, but the scorer's own round must not lose its vote.
     const saved = this.save(added.round);
     if (saved.ok !== true) return saved;
+    if (added.round.transport === 'relay-control') {
+      const published = await this.relayControl.publishBallot(added.round, added.ballot, {
+        stage: refineStage ? 'refine' : 'initial',
+      });
+      if (published.ok !== true) {
+        // v3.9.9: a paged ballot that failed on page k already advanced the chain for pages 1..k-1.
+        // Persisting that progress is what stops the retry from reusing a sequence the relay rejected.
+        if (Number.isSafeInteger(published.relay_seq)) {
+          this.applyRelayPublish(added.round, published);
+          this.save(added.round);
+        }
+        this.audit('ballot.relay_failed', added.round, {
+          code: published.code ?? null,
+          pages_total: published.pages_total ?? null,
+          page_failed: published.page_failed ?? null,
+        });
+        return {
+          ...published,
+          saved: true,
+          round: publicRound(added.round),
+        };
+      }
+      this.applyRelayPublish(added.round, published);
+      const savedRelay = this.save(added.round);
+      if (savedRelay.ok !== true) return savedRelay;
+      this.audit('ballot.received', added.round, { machine_id: this.machineId });
+      return {
+        ok: true,
+        round: publicRound(added.round),
+        reused: false,
+        advisory: added.advisory === true,
+        judge: loaded.round.judge_machine_id === this.machineId,
+        transport: 'relay-control',
+        relay: {
+          seq: added.round.relay_seq,
+          offset: added.round.relay_offset,
+          pages: published.pages ?? 1,
+        },
+      };
+    }
     if (this.bus === null || typeof this.bus.broadcast !== 'function')
       return {
         ok: false,
@@ -2137,8 +3394,29 @@ export class FleetJointService {
       if (saved.ok !== true) return saved;
       this.audit('refine.open', next, { candidates: next.refine_candidates.length });
     }
-    if (this.bus === null || typeof this.bus.broadcast !== 'function')
-      return { ok: false, code: 'JOINT_P2P_UNAVAILABLE', round: publicRound(next) };
+    if (next.transport === 'relay-control') {
+      const published = await this.relayControl.publishRefineOpen(next);
+      if (published.ok !== true) return { ...published, round: publicRound(next), candidates: next.refine_candidates, reused };
+      next.relay_seq = published.relay_seq;
+      next.relay_prev_sha256 = published.relay_prev_sha256;
+      next.relay_offset = published.offset ?? next.relay_offset ?? 0;
+      const savedRelay = this.save(next);
+      if (savedRelay.ok !== true) return savedRelay;
+      return {
+        ok: true,
+        round: publicRound(next),
+        candidates: next.refine_candidates,
+        n_plus_one: usesNPlusOneRefine(next) && next.refine_audit?.truncated !== true,
+        local_n_plus_one: next.refine_audit?.local_n_plus_one ?? usesNPlusOneRefine(next),
+        transport_truncated: next.refine_audit?.truncated ?? false,
+        local_original_count:
+          next.refine_audit?.local_original_count ??
+          next.refine_candidates.filter((candidate) => candidate.kind === 'original').length,
+        reused,
+        transport: 'relay-control',
+        relay: { seq: next.relay_seq, offset: next.relay_offset },
+      };
+    }
     const built = buildFrame({
       round_id: next.round_id,
       from: this.machineId,
@@ -2147,6 +3425,8 @@ export class FleetJointService {
       now: this.now(),
     });
     if (built.ok !== true) return built;
+    if (this.bus === null || typeof this.bus.broadcast !== 'function')
+      return { ok: false, code: 'JOINT_P2P_UNAVAILABLE', round: publicRound(next) };
     const peers = next.participants.map((machine) => machine.machine_id);
     const sent = await this.bus.broadcast({ peers, frame: built.frame });
     if (sent.ok !== true)
@@ -2182,6 +3462,23 @@ export class FleetJointService {
     const saved = this.save(refined.round);
     if (saved.ok !== true) return saved;
     this.audit('refine.tally', refined.round, { candidate_id: refined.refine_tally.winner_candidate_id });
+    if (refined.round.transport === 'relay-control') {
+      const published = await this.relayControl.publishTally(refined.round, refined.refine_tally, { stage: 'refine' });
+      if (published.ok !== true) return { ...published, saved: true, ...refined };
+      refined.round.relay_seq = published.relay_seq;
+      refined.round.relay_prev_sha256 = published.relay_prev_sha256;
+      refined.round.relay_offset = published.offset ?? refined.round.relay_offset ?? 0;
+      const savedRelay = this.save(refined.round);
+      if (savedRelay.ok !== true) return savedRelay;
+      return {
+        ok: true,
+        round: publicRound(refined.round),
+        refine_tally: refined.refine_tally,
+        refined_final_plan: refined.refined_final_plan,
+        transport: 'relay-control',
+        relay: { seq: refined.round.relay_seq, offset: refined.round.relay_offset },
+      };
+    }
     if (this.bus === null || typeof this.bus.broadcast !== 'function')
       return { ok: false, code: 'JOINT_P2P_UNAVAILABLE', saved: true, ...refined };
     const built = buildFrame({
@@ -2224,7 +3521,7 @@ export class FleetJointService {
     if (loaded.ok !== true) return loaded;
     if (loaded.round.initiator.machine_id !== this.machineId)
       return { ok: false, code: 'JOINT_ONLY_INITIATOR_CAN_TALLY' };
-    if (this.bus === null || typeof this.bus.broadcast !== 'function')
+    if (loaded.round.transport !== 'relay-control' && (this.bus === null || typeof this.bus.broadcast !== 'function'))
       return { ok: false, code: 'JOINT_P2P_UNAVAILABLE' };
     const gate = evaluateSixStateGate({
       round: loaded.round,
@@ -2258,6 +3555,32 @@ export class FleetJointService {
       partial: result.tally.partial,
       count: result.tally.grouped ? (result.tally.groups?.length ?? 0) : 1,
     });
+    if (result.round.transport === 'relay-control') {
+      const published = await this.relayControl.publishTally(result.round, result.tally, { stage: 'initial' });
+      if (published.ok !== true) {
+        this.audit('tally.relay_failed', result.round, { code: published.code ?? null });
+        return {
+          ...published,
+          saved: true,
+          round: publicRound(result.round),
+          tally: result.tally,
+          final_plan: result.final_plan,
+        };
+      }
+      result.round.relay_seq = published.relay_seq;
+      result.round.relay_prev_sha256 = published.relay_prev_sha256;
+      result.round.relay_offset = published.offset ?? result.round.relay_offset ?? 0;
+      const savedRelay = this.save(result.round);
+      if (savedRelay.ok !== true) return savedRelay;
+      return {
+        ok: true,
+        round: publicRound(result.round),
+        tally: result.tally,
+        final_plan: result.final_plan,
+        transport: 'relay-control',
+        relay: { seq: result.round.relay_seq, offset: result.round.relay_offset },
+      };
+    }
     const built = buildFrame({
       round_id: result.round.round_id,
       from: this.machineId,
@@ -2406,6 +3729,35 @@ export class FleetJointService {
     const saved = this.save(added.round);
     if (saved.ok !== true) return saved;
     this.audit('progress.report', added.round, { machine_id: this.machineId, step_id: stepId });
+    if (added.round.transport === 'relay-control' && loaded.round.initiator.machine_id !== this.machineId) {
+      const reportId = 'rp_' + createHash('sha256')
+        .update(`${this.machineId}\n${stepId ?? ''}\n${added.report?.at ?? this.now()}`)
+        .digest('hex')
+        .slice(0, 16);
+      const published = await this.relayControl.publishReport(added.round, {
+        report_id: reportId,
+        step_id: stepId ?? 'round',
+        status,
+        percent,
+        summary: summary ?? '',
+        steps: Array.isArray(added.round.plan_steps)
+          ? added.round.plan_steps.map((step) => ({ step_id: step.step_id, status: 'pending' }))
+          : [],
+      });
+      if (published.ok !== true) {
+        return { ok: false, code: published.code, detail: published.detail ?? null, round: publicRound(added.round), saved: true };
+      }
+      added.round.relay_seq = published.relay_seq;
+      added.round.relay_prev_sha256 = published.relay_prev_sha256;
+      added.round.relay_offset = published.offset ?? added.round.relay_offset ?? 0;
+      const savedRelay = this.save(added.round);
+      if (savedRelay.ok !== true) return savedRelay;
+      return {
+        ok: true,
+        round: publicRound(added.round),
+        delivered: { ok: true, delivered: true, transport: 'relay-control', offset: added.round.relay_offset },
+      };
+    }
     let delivered = { ok: true, delivered: false, reason: 'initiator_is_self' };
     if (loaded.round.initiator.machine_id !== this.machineId) {
       if (this.bus === null) delivered = { ok: false, code: 'JOINT_P2P_UNAVAILABLE', delivered: false };
@@ -2505,6 +3857,11 @@ export class FleetJointService {
     this.audit('closeout.recorded', recorded.round, {
       release_ready: recorded.closeout.checks.release === true,
     });
+    if (recorded.round.transport === 'relay-control') {
+      void this.publishRelayClose(recorded.round).catch((error) =>
+        this.log(`fleet-joint: relay close failed: ${String(error?.message ?? error)}`),
+      );
+    }
     // `closed` is a participant-visible state. Only `markDispatched` (running) and `tally`
     // (tallied) pushed state before, so a participant stayed on `tallied` forever after the
     // initiator closed the round. Push the closed snapshot the same fire-and-forget way.
@@ -2619,3 +3976,4 @@ export class FleetJointService {
 export function createFleetJointService(options) {
   return new FleetJointService(options);
 }
+

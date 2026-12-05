@@ -297,7 +297,6 @@ function envelopeForTask(taskId, machineId, over = {}) {
     fingerprint_error: null,
     head_commit: BASE_COMMIT,
     dirty_before: false,
-    command_argv: ARGV,
     command_hash: CMD_HASH,
     shell_id: 'direct-exec',
     started_at: '2026-10-07T12:00:00Z',

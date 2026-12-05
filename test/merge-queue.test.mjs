@@ -85,8 +85,10 @@ describe('merge queue', () => {
     assert.equal(conflict.code, 'MERGE_CONFLICT');
     assert.deepEqual(conflict.files, ['a.txt']);
     assert.ok(conflict.conflictArtifact, 'the conflict itself is captured as an artifact');
-    assert.match(conflict.conflictArtifact.text, /<<<<<<<|=======|>>>>>>>/);
+    // Red line: the conflict diff fragment is data-plane content; the relay keeps digest and size only.
+    assert.equal(Object.prototype.hasOwnProperty.call(conflict.conflictArtifact, 'text'), false);
     assert.match(conflict.conflictArtifact.sha256, /^[0-9a-f]{64}$/);
+    assert.equal(typeof conflict.conflictArtifact.bytes, 'number');
     assert.equal(git(dir, 'rev-parse', 'HEAD'), mergedA.headCommit, 'a conflict never advances the head');
   });
 

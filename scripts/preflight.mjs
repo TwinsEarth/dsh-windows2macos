@@ -1030,46 +1030,13 @@ export const ACCEPTED_SKIPS = [
     key: 'harness-assertions-need-an-installation',
     suite: /.*/,
     match: /^no DeepSeek Harness installation on this machine$/,
-    maxCount: 12,
+    maxCount: 3,
     platforms: ['linux', 'darwin'],
     why:
-      'twelve assertions in backup-engine, backup-runtime, backup-verify and fix-renumber ask an installed ' +
-      'DeepSeek Harness about a log; a host without one cannot answer, so each skips by this exact reason. ' +
-      'The static halves of the same files run everywhere; the release workflow runs these against the pinned ' +
-      'compatibility host',
-  },
-  {
-    key: 'dpapi-transport-is-windows-only',
-    suite: /.*/,
-    match: /^DPAPI is Windows-only$/,
-    maxCount: 8,
-    platforms: ['linux', 'darwin'],
-    why:
-      'eight assertions drive the real DPAPI transport (three in backup-machine-key, one in backup-access, four ' +
-      'in backup-run); DPAPI exists only on Windows. The file-lifecycle paths run everywhere with an ' +
-      'injected runner, and the real transport runs on Windows in the compatibility job. The count was 7 ' +
-      'while a failing backup-subplugin-e2e suite short-circuited the skip tally; with that suite fixed the ' +
-      'three existing backup-machine-key skips are all visible.',
-  },
-  {
-    key: 'drive-letters-are-windows-only',
-    suite: /.*/,
-    match: /^drive letters are Windows-only$/,
-    maxCount: 2,
-    platforms: ['linux', 'darwin'],
-    why:
-      'two assertions reason about another drive letter (a missing drive in ensureLayout, an off-drive path ' +
-      'in the mirror resolver); only Windows has drive letters, so a POSIX host skips them by name',
-  },
-{
-    key: 'surfaces-probe-archive-tab-opt-in',
-    suite: /^loader entry: the packed artifact/,
-    match: /^W2M_SURFACES_PROBE=1 enables the archive row in the throwaway profile and drives this probe$/,
-    maxCount: 1,
-    why:
-      'the archive-tab probe deliberately requires W2M_SURFACES_PROBE=1, which enables the dsh-backup-plugin row in a ' +
-      'throwaway profile; the release gate runs the loader suite without that opt-in because the other probes assert the ' +
-      'shipped disabled state. The probe runs when the variable is set, and the skip names the exact switch',
+      'three assertions in fix-renumber (the renumbered log, the refused log, and the dense plan result) ' +
+      'ask an installed DeepSeek Harness about a log; a host without one cannot answer, so each skips by ' +
+      'this exact reason. The static half of the same file runs everywhere; the release workflow runs it ' +
+      'against the pinned compatibility host',
   },
   {
     key: 'windows-only-sharing-violation',

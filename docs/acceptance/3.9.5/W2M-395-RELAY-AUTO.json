@@ -1,0 +1,41 @@
+{
+  "version": "3.9.5",
+  "case": "W2M-395-RELAY-AUTO",
+  "task_id": "W2M-395-RELAY-AUTO-2026-12-05",
+  "requirement": "v3.9.5 ships the 3.9.3 Release blockers and the PlanB relay control-plane fallback under the user's D1-D6 decisions: D1=A git-only content plane; D2=A project-private git remote; D3=A relay verifies member public keys; D4=B version 3.9.5; D5=B CLI default auto (P2P first, relay only when P2P is not ready); D6=A local approval chain unchanged. Relay carries control metadata only; proposal/report/final-plan bodies stay in git.",
+  "commands": [
+    ["node", "--test", "--test-force-exit", "test/joint-relay.test.mjs"],
+    ["node", "tmp/2026-12-04/relay-real-smoke.mjs"],
+    ["node", "--test", "--test-force-exit", "test/e2e.test.mjs"],
+    ["node", "--test", "--test-force-exit", "test/pipeline-e2e.test.mjs"],
+    ["node", "--test", "--test-force-exit", "test/p2p-agent.test.mjs"],
+    ["node", "--test", "--test-force-exit", "test/agent.test.mjs"],
+    ["npx", "eslint", "."]
+  ],
+  "version_face": "package.json, plugin.json, .claude-plugin/plugin.json, .claude-plugin/marketplace.json and codex/mcp-servers.toml all report 3.9.5",
+  "executor": "agent",
+  "kind": "positive",
+  "executed_at": "2026-12-05T00:30:00+08:00",
+  "reproduce": "node --test --test-force-exit test/joint-relay.test.mjs && node tmp/2026-12-04/relay-real-smoke.mjs && npx eslint .",
+  "machines": ["TOFUTURE"],
+  "result": {
+    "outcome": "pass",
+    "assertions": {
+      "decisions": { "D1": "A", "D2": "A", "D3": "A", "D4": "3.9.5", "D5": "B-auto", "D6": "A" },
+      "joint_relay_tests": { "tests": 11, "pass": 11, "fail": 0 },
+      "real_relay_git_smoke": {
+        "frames": 7,
+        "types": ["round_open", "proposal_manifest", "scoring_open", "ballot", "tally", "report_manifest", "close"],
+        "offsets_monotonic": true,
+        "forbidden_content_seen_on_relay": false,
+        "open_round_uses_direct_create": true
+      },
+      "e2e_standalone": { "tests": 11, "pass": 11, "fail": 0 },
+      "pipeline_e2e_standalone": { "tests": 3, "pass": 3, "fail": 0 },
+      "p2p_agent_standalone": { "tests": 21, "pass": 21, "fail": 0 },
+      "agent_suite": { "tests": 163, "pass": 161, "fail": 0, "skip": 2 },
+      "lint": { "errors": 0, "warnings": 332 },
+      "cli_default": "auto"
+    }
+  }
+}

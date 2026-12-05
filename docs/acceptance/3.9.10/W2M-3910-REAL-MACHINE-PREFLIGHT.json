@@ -1,0 +1,49 @@
+{
+  "version": "3.9.10",
+  "case": "W2M-3910-REAL-MACHINE-PREFLIGHT",
+  "kind": "negative",
+  "requirement": "A two-machine relay-only PlanB and five-machine quorum/partial matrix may start only after every target machine runs the same admissible plugin with relay-control and private-git content capability. Read-only preflight must fail closed when those prerequisites are absent.",
+  "commands": [
+    ["node", "scripts/check-install.mjs", "-p", "desktop"]
+  ],
+  "executor": "agent",
+  "executed_at": "2026-12-05T16:17:28+08:00",
+  "reproduce": "Run the w2m-fleet check-install script read-only on each named machine. Do not edit desktop profiles or hot-reload DSH.",
+  "machines": ["TOFUTURE", "MacMini", "HSD", "IM2A", "cloud-host"],
+  "result": {
+    "outcome": "blocked_client_and_relay_prerequisites",
+    "assertions": {
+      "TOFUTURE": { "installed_version": "3.9.5", "verdict": "degraded", "plugin_disabled": true },
+      "MacMini": { "installed_version": "3.9.5", "verdict": "healthy", "plugin_disabled": false },
+      "HSD": { "installed_version": "3.9.5", "verdict": "degraded", "plugin_disabled": true },
+      "IM2A": { "installed_version": "3.9.5", "verdict": "degraded", "plugin_disabled": true },
+      "cloud-host": { "installed_version": null, "verdict": "not-installed", "profile_exists": false },
+      "relay_observation": { "url_host": "43.142.74.71", "reachable": true, "ok": true, "version": "3.9.9", "required_version": "3.9.10", "deployment_required": true, "deployment_approved": false },
+      "safety": "No desktop profile was modified, no DSH hot reload was attempted, and no credential was read into evidence.",
+      "two_machine_planB": "not_run",
+      "five_machine_quorum_partial": "not_run",
+      "private_git_five_machine_acl": "not_run",
+      "unblock": "Install and enable the final 3.9.10 local package through each machine's desktop UI, restart the client, and repeat check-install. Obtain separate approval and deploy the 3.9.10 relay through the existing rolling-upgrade runbook; then verify its live version/minimum-plugin metadata and execute docs/acceptance/3.9.10/REAL-MACHINE-MATRIX.md in each machine's dedicated session."
+    }
+  },
+  "latest_readonly_recheck": {
+    "executed_at": "2026-12-05T17:57:03+08:00",
+    "scope": "Fresh check-install on TOFUTURE, MacMini, HSD, IM2A and cloud-host; cloud DSH runtime discovery; GitHub Remote live-tool discovery. No write, install, restart, deployment or external repository operation was performed.",
+    "clients": {
+      "TOFUTURE": { "installed_version": "3.9.5", "verdict": "degraded", "plugin_disabled": true },
+      "MacMini": { "installed_version": "3.9.5", "verdict": "healthy", "plugin_disabled": false },
+      "HSD": { "installed_version": "3.9.5", "verdict": "degraded", "plugin_disabled": true },
+      "IM2A": { "installed_version": "3.9.5", "verdict": "degraded", "plugin_disabled": true },
+      "cloud-host": { "installed_version": null, "verdict": "not-installed", "profile_exists": false, "dsh_command": false, "dsh_process": false }
+    },
+    "relay_observation": { "url_host": "43.142.74.71", "reachable": true, "ok": true, "version": "3.9.9", "required_version": "3.9.10", "deployment_required": true },
+    "github_remote": { "live_callable_provider": false, "private_repository_visibility_and_acl": "unverified", "shell_or_direct_http_substitution": "not_used" },
+    "authorization": { "explicit_response_received": false, "deployment_install_restart_or_external_write_performed": false },
+    "matrix_status": {
+      "two_machine_relay_only_planB": "not_run",
+      "five_machine_quorum_partial": "not_run",
+      "private_git_five_machine_acl": "not_run",
+      "full_stage_tally_refine_close_abort_report_merge": "not_run"
+    }
+  }
+}

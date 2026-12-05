@@ -392,7 +392,7 @@ describe('version gate: the drift dashboard block', () => {
 
 describe('version gate: w2m_run refuses by name', () => {
   it('refuses a dispatch to a below-minimum machine, names it, and sends nothing', async () => {
-    const outcome = await dispatchWithRoster([OLD]);
+    const outcome = await dispatchWithRoster([OLD], { args: { ...RUN_ARGS, target_machines: ['m-old'] } });
     assert.equal(outcome.ok, false, 'the dispatch must be refused');
     assert.equal(outcome.error.code, VERSION_GATE_CODES.MACHINE_VERSION_UNSUPPORTED);
     assert.match(outcome.error.message, /MACHINE_VERSION_UNSUPPORTED/u);
@@ -408,7 +408,7 @@ describe('version gate: w2m_run refuses by name', () => {
   });
 
   it('refuses a mixed fleet and names only the machine behind the minimum', async () => {
-    const outcome = await dispatchWithRoster([CURRENT, OLD]);
+    const outcome = await dispatchWithRoster([CURRENT, OLD], { args: { ...RUN_ARGS, target_machines: ['m-current', 'm-old'] } });
     assert.equal(outcome.ok, false);
     assert.equal(outcome.error.code, VERSION_GATE_CODES.MACHINE_VERSION_UNSUPPORTED);
     assert.deepEqual(outcome.error.detail.machines.map((machine) => machine.machine_id), ['m-old']);
@@ -418,7 +418,7 @@ describe('version gate: w2m_run refuses by name', () => {
   });
 
   it('refuses a machine whose version cannot be read, with the unknown reason code', async () => {
-    const outcome = await dispatchWithRoster([UNKNOWN]);
+    const outcome = await dispatchWithRoster([UNKNOWN], { args: { ...RUN_ARGS, target_machines: ['m-silent'] } });
     assert.equal(outcome.ok, false);
     assert.equal(outcome.error.code, VERSION_GATE_CODES.MACHINE_VERSION_UNSUPPORTED);
     assert.equal(outcome.error.detail.machines[0].reason_code, VERSION_GATE_CODES.MACHINE_VERSION_UNKNOWN);
@@ -428,7 +428,7 @@ describe('version gate: w2m_run refuses by name', () => {
   });
 
   it('dispatches normally when every target is at or above the minimum, and reports what it checked', async () => {
-    const outcome = await dispatchWithRoster([CURRENT]);
+    const outcome = await dispatchWithRoster([CURRENT], { args: { ...RUN_ARGS, target_machines: ['m-current'] } });
     assert.equal(outcome.ok, true, JSON.stringify(outcome.error ?? {}));
     assert.equal(outcome.value.ok, true);
     assert.equal(outcome.value.version_gate.active, true);
@@ -439,7 +439,7 @@ describe('version gate: w2m_run refuses by name', () => {
   });
 
   it('allowOutdated:true dispatches, lists the machines it waved through, and audits the override', async () => {
-    const outcome = await dispatchWithRoster([CURRENT, OLD], { args: { ...RUN_ARGS, allowOutdated: true } });
+    const outcome = await dispatchWithRoster([CURRENT, OLD], { args: { ...RUN_ARGS, allowOutdated: true, target_machines: ['m-current', 'm-old'] } });
     assert.equal(outcome.ok, true, JSON.stringify(outcome.error ?? {}));
     assert.equal(outcome.value.ok, true);
     assert.equal(outcome.value.outdated_allowed.length, 1);
@@ -476,7 +476,7 @@ describe('version gate: w2m_run refuses by name', () => {
   it('stays inert on a build that predates the minimum, so a 3.4.x dispatcher is not refused by its own gate', async () => {
     // The source checkout reports no version, so even a below-minimum target dispatches: a build that
     // predates the minimum cannot enforce it, and pretending otherwise would break rollbacks.
-    const outcome = await dispatchWithRoster([OLD], { buildVersion: null });
+    const outcome = await dispatchWithRoster([OLD], { buildVersion: null, args: { ...RUN_ARGS, target_machines: ['m-old'] } });
     assert.equal(outcome.ok, true, JSON.stringify(outcome.error ?? {}));
     assert.equal(outcome.value.version_gate, undefined);
     assert.equal(outcome.calls.filter((call) => call.path === '/v1/task').length, 1);
@@ -489,7 +489,7 @@ describe('version gate: w2m_run refuses by name', () => {
     try {
       const value = await withRunningVersion('3.5.0', async () => {
         const { tools } = await register();
-        return JSON.parse(await tools.get('w2m_run').execute(RUN_ARGS, {}));
+        return JSON.parse(await tools.get('w2m_run').execute({ ...RUN_ARGS, target_machines: ['m-current'] }, {}));
       });
       assert.equal(value.ok, true);
       assert.equal(value.version_gate.active, true);
@@ -638,7 +638,7 @@ describe('version gate: roster identity', () => {
     try {
       const value = await withRunningVersion('3.7.6', async () => {
         const { tools } = await register();
-        return JSON.parse(await tools.get('w2m_run').execute(RUN_ARGS, {}));
+        return JSON.parse(await tools.get('w2m_run').execute({ ...RUN_ARGS, target_machines: ['m-current'] }, {}));
       });
       assert.equal(value.ok, true, JSON.stringify(value.error ?? value));
       assert.equal(value.version_gate.checked, 1, 'the gate read one machine instead of degrading to UNVERIFIABLE');

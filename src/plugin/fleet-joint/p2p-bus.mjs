@@ -6,8 +6,20 @@
  * 返回 JOINT_P2P_UNAVAILABLE；部分 peer 失败返回 JOINT_P2P_PARTIAL 并列出失败机器。
  *
  * 帧不包含 token、argv 或本地路径，只有 round/方案/评分元数据和正文。
+ *
+ * ## 失败预算（有界，快速失败）
+ *
+ * - 明确不可用的路径立即返回，不等超时：pool 缺席、自机 peer、`pool.send` 同步抛错、
+ *   以及 pool 显式报告未就绪（`available === false` 或 `state().ready === false`，
+ *   例如 provider 未起 / 对端未入房）。
+ * - 只有承诺既不 resolve 也不 reject（建链挂起）时，才进入 `sendTimeoutMs` 硬上限等待；
+ *   该上限覆盖 WebRTC 30s 建链窗口，不被下调。
+ * - 一轮广播内所有 peer 并行投递（`Promise.all`），轮次级等待是一个 peer 上限窗口，
+ *   不是 N 个 peer 串行累加。
+ * - 本通道不做任何 relay/HTTP 兜底；正文任何情况下都不离开 P2P。
  */
 import { createHash } from 'node:crypto';
+import { classifyDeliveryRetryable } from './protocol.mjs';
 
 export const JOINT_FRAME_VERSION = 1;
 export const JOINT_FRAME_KIND = 'fleet-joint';
@@ -189,18 +201,38 @@ export class FleetJointP2PBus {
     }
   }
 
+  /** pool 显式报告未就绪（provider 未起 / 对端未入房等）时立即拒绝，不进超时等待。 */
+  _providerUnavailable(pool) {
+    if (pool === null || typeof pool !== 'object') return false;
+    if (pool.available === false) return true;
+    if (typeof pool.state === 'function') {
+      try {
+        const snapshot = pool.state();
+        if (snapshot !== null && typeof snapshot === 'object' && snapshot.ready === false) return true;
+      } catch {
+        /* 状态探针自身失败不影响发送路径 */
+      }
+    }
+    return false;
+  }
+
   async sendTo(peer, frame) {
     const pool = this.pool();
     if (pool === null || typeof pool.send !== 'function')
       return { ok: false, peer, code: 'JOINT_P2P_UNAVAILABLE' };
+    if (this._providerUnavailable(pool))
+      return {
+        ok: false,
+        peer,
+        code: 'JOINT_P2P_PROVIDER_UNAVAILABLE',
+        detail: 'pool reports provider/not-ready; refusing to wait the full send budget',
+      };
     const serialized = JSON.stringify(frame);
     if (Buffer.byteLength(serialized, 'utf8') > this.maxFrameBytes)
       return { ok: false, peer, code: 'JOINT_FRAME_TOO_LARGE' };
+    let pending;
     try {
-      const result = await this.waitForSend(pool.send(peer, serialized));
-      return result?.ok === true
-        ? { ok: true, peer, bytes: result.bytes ?? Buffer.byteLength(serialized, 'utf8') }
-        : { ok: false, peer, code: result?.code ?? 'JOINT_P2P_SEND_FAILED', detail: result?.detail ?? null };
+      pending = pool.send(peer, serialized);
     } catch (error) {
       return {
         ok: false,
@@ -209,6 +241,10 @@ export class FleetJointP2PBus {
         detail: String(error?.message ?? error).slice(0, 160),
       };
     }
+    const result = await this.waitForSend(pending);
+    return result?.ok === true
+      ? { ok: true, peer, bytes: result.bytes ?? Buffer.byteLength(serialized, 'utf8') }
+      : { ok: false, peer, code: result?.code ?? 'JOINT_P2P_SEND_FAILED', detail: result?.detail ?? null };
   }
 
   /**
@@ -232,6 +268,7 @@ export class FleetJointP2PBus {
       code: entry.ok === true ? null : (entry.code ?? 'JOINT_P2P_SEND_FAILED'),
       detail: entry.ok === true ? null : (entry.detail ?? null),
       bytes: entry.ok === true ? (entry.bytes ?? null) : null,
+      retryable: entry.ok === true ? true : classifyDeliveryRetryable(entry.code ?? 'JOINT_P2P_SEND_FAILED'),
     }));
     const sent = results.filter((result) => result.ok === true);
     const failed = results.filter((result) => result.ok !== true);

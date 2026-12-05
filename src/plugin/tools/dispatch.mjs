@@ -22,14 +22,18 @@ import { gateDispatch, approvalRequestFor, raiseApproval } from '../../agent/per
 // character would turn "delivered twice, executed once" into "executed twice" -- the exact failure
 // the dedupe key exists to prevent.
 import { SHELL_ID_DIRECT, computeCommandHash, computeDedupeKey } from '../../relay/state.mjs';
+import { projectSignatureStatus } from '../../relay/report.mjs';
 import { resolveCurrentVersion } from '../auto-update.mjs';
 import {
   broadcastExecutorFor,
+  collectExplicitTargetIds,
   defaultSelectionStore,
   dispatchSelectionFields,
   isSelectableDevice,
   readFleet,
+  resolveTargetSet,
   sessionKeyFor,
+  TARGET_SET_REFUSAL,
 } from '../fleet-target.mjs';
 import {
   evaluateVersionGate,
@@ -42,6 +46,11 @@ import { verifyEnvelopeSignature } from '../../util/envelope-signature.mjs';
 import { buildReducePlan } from '../../util/dataflow.mjs';
 import { suggestReduce } from '../../util/reduce-suggestion.mjs';
 import {
+  MAX_CONTROL_BYTES,
+  assertControlEnvelope,
+  assertPlane,
+} from '../../util/redline-core.mjs';
+import {
   COST_MODE,
   MERGE_POLICY,
   TASK_IMPORTANCE,
@@ -52,7 +61,6 @@ import {
   AGGREGATE_STATES,
   configError,
   inProcessWebRtcPool,
-  MAX_EXCERPT_BYTES,
   NON_TERMINAL_AGGREGATE,
   NON_TERMINAL_OUTCOME,
   offerP2PFor,
@@ -907,38 +915,71 @@ function checkAllowedCommand(allowedCommands, argv) {
 // ---------------------------------------------------------------------------------------------
 
 /**
- * Strip bulky fields out of an envelope, keeping the comparable ones and a bounded excerpt.
+ * Result-envelope fields that carry user body or file diffs. They never cross this plugin boundary
+ * toward the relay or back into the local answer: the relay stores control metadata only, and body
+ * travels over a data plane (p2p / ssh / git). See the v3.9.3 red-line: relay-only deployments
+ * report status, exit code, counts, hashes and lengths -- never the output text itself.
+ */
+const RESULT_BODY_FIELDS = Object.freeze([
+  'stdout_head',
+  'stdout_tail',
+  'stderr_head',
+  'stderr_tail',
+  'untracked',
+  'diff_numstat',
+]);
+
+/**
+ * Control metadata kept on the projected machine record. This mirrors the comparable verdict
+ * fields minus every body/diff field in {@link RESULT_BODY_FIELDS}.
+ */
+const RESULT_CONTROL_FIELDS = Object.freeze([
+  'task_id',
+  'index',
+  'index_total',
+  'mode',
+  'cwd_rel',
+  'base_commit',
+  'base_tree',
+  'pre_tree_fingerprint',
+  'fingerprint_algo',
+  'fingerprint_error',
+  'head_commit',
+  'command_hash',
+  'shell_id',
+  'exit_code',
+  'status',
+  'refusal_reason',
+  'stdout_sha256',
+  'stdout_bytes',
+  'stdout_normalized_sha256',
+  'stderr_sha256',
+  'stderr_bytes',
+  'artifacts',
+  'tests',
+  'semantic_counts',
+  'warnings',
+]);
+
+/**
+ * Project a raw relay envelope into the control-only copy handed to the local caller.
  *
- * Comparable fields are copied through in full: silently dropping one would turn a `divergent`
- * verdict into a mystery.
+ * Body and file-diff fields are dropped unconditionally; the comparable metadata above travels
+ * through in full. A body that only arrived over the relay, with no data-plane reference, is
+ * reported as unavailable rather than copied or silently emptied.
  *
  * @param {object} raw
- * @param {Set<string>} comparable
  * @returns {object}
  */
-function compactEnvelope(raw, comparable) {
+function compactEnvelope(raw) {
   if (raw === null || typeof raw !== 'object') return { value: raw };
 
   const compact = {};
-  for (const [key, value] of Object.entries(raw)) {
-    if (comparable.has(key) || key === 'status' || key === 'refusal_reason') compact[key] = value;
-  }
-  for (const key of ['stdout_head', 'stdout_tail', 'stderr_head', 'stderr_tail']) {
-    if (typeof raw[key] === 'string') compact[key] = excerpt(raw[key]);
+  for (const key of Object.keys(raw)) {
+    if (RESULT_BODY_FIELDS.includes(key)) continue;
+    if (RESULT_CONTROL_FIELDS.includes(key)) compact[key] = raw[key];
   }
   return compact;
-}
-
-/**
- * Keep only the first `MAX_EXCERPT_BYTES` bytes of a stream.
- *
- * @param {string} value
- * @returns {string}
- */
-function excerpt(value) {
-  const buffer = Buffer.from(value, 'utf8');
-  if (buffer.byteLength <= MAX_EXCERPT_BYTES) return value;
-  return `${buffer.subarray(0, MAX_EXCERPT_BYTES).toString('utf8')}\n - …[truncated at ${MAX_EXCERPT_BYTES} bytes]`;
 }
 
 /**
@@ -960,6 +1001,9 @@ function collectUnknownFields(body, known) {
     const envelope = machine?.envelope ?? machine?.result;
     if (envelope === null || typeof envelope !== 'object') continue;
     for (const key of Object.keys(envelope)) {
+      // Body/diff fields are deliberately dropped by the control-plane projection, not unknown
+      // protocol drift: do not list them as new rabbit fields.
+      if (RESULT_BODY_FIELDS.includes(key)) continue;
       if (!known.comparable.has(key) && !known.optional.has(key)) seen.add(key);
     }
   }
@@ -989,7 +1033,6 @@ const COMPARABLE_FIELDS = new Set([
   'stdout_normalized_sha256',
   'stderr_sha256',
   'artifacts',
-  'diff_numstat',
   'tests',
   'semantic_counts',
   'warnings',
@@ -1003,11 +1046,6 @@ const COMPARABLE_FIELDS = new Set([
  * names them.
  */
 const OPTIONAL_FIELDS = new Set([
-  'stdout_head',
-  'stdout_tail',
-  'stderr_head',
-  'stderr_tail',
-  'untracked',
   'toolchain',
   'lockfiles',
   'unpinned_deps',
@@ -1021,6 +1059,141 @@ const OPTIONAL_FIELDS = new Set([
   'transport',
   'p2p',
 ]);
+
+/**
+ * Describe where this machine's body lives, without carrying the body itself.
+ *
+ * A body that arrived over the relay with no data-plane reference (p2p/ssh/git) is neither shown
+ * nor silently emptied: the caller gets `RESULT_BODY_REQUIRES_DATA_PLANE` so it knows to fetch the
+ * content over a data plane, instead of reading an empty-looking success.
+ *
+ * @param {object|null} machine
+ * @param {object|null} envelope
+ * @returns {{available: boolean, refs: Array<unknown>, sha256: string|null, code?: string, reason?: string}}
+ */
+function projectBodyAvailability(machine, envelope) {
+  const stdoutRef = machine?.stdout_ref ?? envelope?.stdout_ref ?? null;
+  const stderrRef = machine?.stderr_ref ?? envelope?.stderr_ref ?? null;
+  const refs = [stdoutRef, stderrRef].filter((ref) => ref !== null && ref !== undefined);
+  const sha = machine?.stdout_sha256 ?? envelope?.stdout_sha256 ?? null;
+  const inlinePresent = RESULT_BODY_FIELDS.some((key) => {
+    const m = machine?.[key];
+    const e = envelope?.[key];
+    return (typeof m === 'string' && m !== '') || (typeof e === 'string' && e !== '');
+  });
+  if (refs.length > 0) {
+    return { available: true, refs, sha256: typeof sha === 'string' ? sha : null };
+  }
+  // No pointer to a sink: a digest or an inline relay-carried line proves a body existed, but the
+  // caller has no data-plane location to fetch it from. Report that explicitly, with the digest
+  // kept for later verification -- never an empty-looking success.
+  if (inlinePresent || typeof sha === 'string') {
+    return {
+      available: false,
+      code: 'RESULT_BODY_REQUIRES_DATA_PLANE',
+      reason:
+        'the result body has no p2p/ssh/git data-plane reference bound; fetch the content over a data plane',
+      sha256: typeof sha === 'string' ? sha : null,
+    };
+  }
+  return { available: true, refs: [], sha256: null };
+}
+
+const RESULT_BODY_KEY_SET = new Set(RESULT_BODY_FIELDS);
+
+/**
+ * Recursively collect result body/diff field names in an outbound control envelope. The core
+ * `assertControlEnvelope` already scans the shared forbidden data keys and large blocks; this
+ * supplements it with the relay-result body fields the core list does not enumerate.
+ *
+ * @param {unknown} value
+ * @param {string} path
+ * @param {string[]} hits
+ */
+function walkForbiddenControlKeys(value, path, hits) {
+  if (value === null || typeof value !== 'object') return;
+  if (Array.isArray(value)) {
+    value.forEach((entry, index) => walkForbiddenControlKeys(entry, `${path}[${index}]`, hits));
+    return;
+  }
+  for (const [key, child] of Object.entries(value)) {
+    const keyPath = path === '' ? key : `${path}.${key}`;
+    if (RESULT_BODY_KEY_SET.has(key.toLowerCase())) hits.push(keyPath);
+    walkForbiddenControlKeys(child, keyPath, hits);
+  }
+}
+
+/**
+ * v3.9.3 red-line: refuse a control envelope locally before it crosses to the relay.
+ *
+ * The relay must only carry control metadata. This checks the 16 KiB control bound, scans for
+ * data-plane content keys, and verifies any named data-plane plane/endpoint does not point back at
+ * the relay. A violation throws before the request is sent -- the server must not be the first
+ * line of defence.
+ *
+ * @param {object} envelope The outbound task/control body.
+ * @param {string} [relayBase] The relay base URL, so a data-plane endpoint cannot target it.
+ */
+export function guardControlEnvelope(envelope, relayBase) {
+  // Shared control-plane assertion: 16 KiB bound, forbidden data keys, and large-block
+  // (base64/hex/control-char) detection all come from redline-core, the single source of truth.
+  const scanned = assertControlEnvelope(envelope ?? {}, { maxBytes: MAX_CONTROL_BYTES });
+  if (scanned.ok !== true) {
+    if (scanned.code === 'CONTROL_ENVELOPE_TOO_LARGE') {
+      throw new W2MError(
+        'W2M_CONTROL_TOO_LARGE',
+        `W2M_CONTROL_TOO_LARGE: the control envelope is ${scanned.detail.bytes} bytes, over the ${MAX_CONTROL_BYTES}-byte control limit; body content must travel over a data plane, not the relay`,
+        { detail: scanned.detail },
+      );
+    }
+    throw new W2MError(
+      'W2M_DATA_PLANE_FORBIDDEN',
+      'W2M_DATA_PLANE_FORBIDDEN: the control envelope carries data-plane content or a suspect large block; the relay stores metadata only',
+      { detail: scanned.detail },
+    );
+  }
+  const bodyHits = [];
+  walkForbiddenControlKeys(envelope, '', bodyHits);
+  if (bodyHits.length > 0) {
+    throw new W2MError(
+      'W2M_DATA_PLANE_FORBIDDEN',
+      `W2M_DATA_PLANE_FORBIDDEN: the control envelope carries result body/diff fields (${bodyHits.slice(0, 8).join(', ')}); the relay stores metadata only`,
+      { detail: { fields: bodyHits.slice(0, 8) } },
+    );
+  }
+  for (const ref of collectDataPlaneRefs(envelope)) {
+    const planeCheck = assertPlane({ plane: ref.plane, endpoint: ref.endpoint, relayBase });
+    if (planeCheck.ok !== true) {
+      throw new W2MError(
+        `W2M_${planeCheck.code}`,
+        `W2M_${planeCheck.code}: a data-plane reference in the control envelope is invalid`,
+        { detail: planeCheck.detail },
+      );
+    }
+  }
+}
+
+/**
+ * Pull any `{ plane, endpoint }` data-plane references out of an outbound envelope for the plane
+ * assertion. Task offers do not carry body refs; this exists so a ref added later is still guarded
+ * before it reaches the relay.
+ *
+ * @param {unknown} value
+ * @param {Array<{plane: string, endpoint: string}>} [acc]
+ * @returns {Array<{plane: string, endpoint: string}>}
+ */
+function collectDataPlaneRefs(value, acc = []) {
+  if (value === null || typeof value !== 'object') return acc;
+  if (Array.isArray(value)) {
+    value.forEach((entry) => collectDataPlaneRefs(entry, acc));
+    return acc;
+  }
+  if (typeof value.plane === 'string' && typeof value.endpoint === 'string') {
+    acc.push({ plane: value.plane, endpoint: value.endpoint });
+  }
+  for (const child of Object.values(value)) collectDataPlaneRefs(child, acc);
+  return acc;
+}
 
 /**
  * Find the aggregate inside a task response.
@@ -1682,6 +1855,30 @@ export function registerRun(ctx, deps) {
           mode === 'broadcast' && broadcastExecutorMachineId !== null ? null : routedBy.applied_as;
 
         /**
+         * A broadcast with no named executor is not "send it to everyone": the relay turns every
+         * other device in the registry into an observer, which at fleet scale produced 280 leases
+         * for 4 machines (and 273/274 in earlier rounds). The missing field used to be filled by the
+         * relay's default target set, so the caller could not see the blast radius in the request.
+         * Refuse here, before POST /v1/task, and say exactly which field is missing.
+         */
+        if (
+          mode === 'broadcast' &&
+          broadcastExecutorMachineId === null &&
+          typeof selectionFields.executor_machine_id !== 'string'
+        ) {
+          throw new W2MError(
+            'W2M_BROADCAST_TARGET_REQUIRED',
+            'W2M_BROADCAST_TARGET_REQUIRED: mode=broadcast needs one named machine; pass `assignee` or ' +
+              '`executor_machine_id` (or select a machine in the composer), because a broadcast with no ' +
+              'target makes the relay treat every paired device as an observer',
+            {
+              hint: 'name the one machine: assignee=<machine_id> or executor_machine_id=<machine_id>',
+              detail: { mode, executor_machine_id: null, assignee: assignedTo },
+            },
+          );
+        }
+
+        /**
          * *Why* the selection did or did not route this task, as a code rather than a bare boolean.
          *
          * `applied` alone conflates three different situations an operator has to tell apart: nothing
@@ -1978,6 +2175,19 @@ export function registerRun(ctx, deps) {
          * reports the gap (`version_gate.checked: false`) instead of silently treating an unreadable
          * roster as "everything is current" -- an unreadable roster is not evidence of anything.
          */
+        // v3.9.3: collect the named target ids before the roster read, so the roster is fetched
+        // whenever the caller named a machine (the intersection needs it), and so the no-target
+        // refusal can run before POST /v1/task.
+        const explicitTargetIds = collectExplicitTargetIds({
+          targetMachines: Array.isArray(args?.target_machines) ? args.target_machines : null,
+          assignee: assignedTo,
+          executorMachineId: broadcastExecutorMachineId,
+          selectionMachineId: selectionAppliedAs !== null ? selection?.machine_id ?? null : null,
+        });
+        // Explicit, per-dispatch opt-in to the legacy fleet-wide default. Default OFF: a dispatch
+        // that names nobody is refused rather than fanned out to the whole relay table.
+        const allowFleetDefault = args?.allow_fleet_default === true;
+
         let roster = null;
         // D1: a default replicate/split/pipeline also needs the roster, to pin the online set.
         // Reading it only for a narrowed target or an active version gate left the 268-lease
@@ -1988,7 +2198,7 @@ export function registerRun(ctx, deps) {
           assignedTo === null &&
           mode !== 'broadcast' &&
           args?.include_offline !== true;
-        if (narrowedTo !== null || assignedTo !== null || versionGateActive || needsRosterForAutoTarget) {
+        if (narrowedTo !== null || assignedTo !== null || versionGateActive || explicitTargetIds.length > 0 || needsRosterForAutoTarget) {
           // F-4 (3.7.6): `GET /v1/devices` authenticates a *device*, not an operator. Reading the
           // roster with the operator token returned 401, so the gate degraded to UNVERIFIABLE on
           // every ordinary dispatch while joint-dev (which passes its device token) read the same
@@ -2031,23 +2241,49 @@ export function registerRun(ctx, deps) {
           }
         }
 
+        // v3.9.3: the lease set may come only from named dispatch fields, never from the whole relay
+        // device table. A machine named but absent from the roster (another fleet on a shared relay,
+        // e.g. tencent-relay / zzprobe) is refused by name before POST; a dispatch that named nobody
+        // is refused unless the caller explicitly opted back into the fleet-wide default.
+        const targetSet = resolveTargetSet({
+          explicitIds: explicitTargetIds,
+          rosterMachines: roster?.ok === true ? roster.machines : null,
+          rosterReadable: roster?.ok === true,
+          allowFleetDefault,
+        });
+        if (targetSet.ok === false) {
+          if (targetSet.code === TARGET_SET_REFUSAL.TARGET_NOT_IN_ROSTER) {
+            throw new W2MError(
+              TARGET_SET_REFUSAL.TARGET_NOT_IN_ROSTER,
+              `${TARGET_SET_REFUSAL.TARGET_NOT_IN_ROSTER}: the named machine(s) ${targetSet.unknownIds.join(', ')} are not in this fleet roster; they were not added to the target set`,
+              {
+                hint: 'pick a machine listed by w2m_devices, or clear the composer selection; a machine from another fleet on this shared relay cannot be targeted',
+                detail: { mode, named: explicitTargetIds, unknown: targetSet.unknownIds },
+              },
+            );
+          }
+          throw new W2MError(
+            TARGET_SET_REFUSAL.TARGET_SET_REQUIRED,
+            `${TARGET_SET_REFUSAL.TARGET_SET_REQUIRED}: this ${mode} dispatch named no target machine; leases are built only for an explicit target set, not the whole relay device table`,
+            {
+              hint: 'name a machine with assignee=<machine_id> or target_machines=[...], or select one in the composer; pass allow_fleet_default=true only as an explicit, audited fleet-wide override',
+              detail: { mode, named: explicitTargetIds, roster_readable: roster?.ok === true },
+            },
+          );
+        }
+
         /**
          * D1: an unqualified replicate/split/pipeline must not inherit every historical device.
          *
-         * The relay is the authority and should already filter by liveness, but a stale relay roster
-         * can still build a lease for a device that has not spoken for days. That is not a
-         * cosmetic count: one `w2m_run` against a 268-device registry produced 252 expired leases
-         * and diluted a four-machine success to `partial`. When the roster has a smaller online set
-         * than its total, pin the task to that online set. A fully online fleet is left to the relay
-         * so the wire stays byte-identical; an explicit `include_offline`, `assignee`, broadcast
-         * executor, or composer selection remains authoritative.
+         * The online-set pin only applies inside the explicit fleet-default opt-in: when the caller
+         * named nobody and did not opt in, the dispatch was already refused above. The relay is
+         * otherwise the authority on liveness for an explicit target set.
          */
         let autoTargetSummary = null;
         if (
+          targetSet.fleetDefaultUsed === true &&
           cfg.autoTargetOnline !== false &&
           roster?.ok === true &&
-          narrowedTo === null &&
-          assignedTo === null &&
           mode !== 'broadcast' &&
           args?.include_offline !== true
         ) {
@@ -2066,6 +2302,14 @@ export function registerRun(ctx, deps) {
               excluded: total - onlineIds.length,
             };
           }
+        }
+
+        // v3.9.3: the resolved explicit set wins over the roster-derived online pin. Once the caller
+        // named machines, the lease set cannot widen to devices they did not name; the relay builds
+        // leases only for the ids below (broadcast keeps its own executor/target split above).
+        if (targetSet.targetIds.length > 0 && mode !== 'broadcast') {
+          payload.target_machines = targetSet.targetIds;
+          autoTargetSummary = null;
         }
 
         /**
@@ -2150,6 +2394,10 @@ export function registerRun(ctx, deps) {
             };
           }
         }
+
+        // v3.9.3 red-line: the task offer is a control envelope. Refuse locally if it carries
+        // data-plane content, exceeds the 16 KiB control bound, or names a relay-pointing plane.
+        guardControlEnvelope(payload, base);
 
         const result = await request({
           rabbitUrl: base,
@@ -2431,6 +2679,16 @@ export function registerRun(ctx, deps) {
             seq: result.json?.seq ?? null,
             transport_policy: transportPolicy,
             ...(autoTargetSummary === null ? {} : { auto_targets: autoTargetSummary }),
+            // v3.9.3: where the lease set came from. `explicit` = caller/selection named machines and
+            // the set was intersected with the roster; `relay_default` = nobody was named and the relay
+            // fills its own fleet-wide default. The named machines travel in `machines`.
+            target_set: {
+              source: targetSet.relayDefault ? 'relay_default' : 'explicit',
+              sent: targetSet.targetIds.length,
+              machines: targetSet.targetIds,
+              ...(targetSet.rosterUnavailable ? { roster_unavailable: true } : {}),
+              ...(targetSet.fleetDefaultUsed === true ? { fleet_default_used: true } : {}),
+            },
             ...(taskTier === null ? {} : { task_tier: taskTier }),
             ...(jointBound === null ? {} : { joint_execution: jointBound }),
             leases: result.json?.leases ?? [],
@@ -2703,7 +2961,7 @@ export function registerWait(ctx, deps) {
                 typeof machine?.signature_status === 'string' && machine.signature_status !== ''
                   ? machine.signature_status
                   : null;
-              const signatureStatus =
+              const rawStatus =
                 relayVerdict ??
                 verifyEnvelopeSignature({
                   signature: envelope?.signature ?? null,
@@ -2711,6 +2969,11 @@ export function registerWait(ctx, deps) {
                   argv_hash: envelope?.command_hash,
                   machine_id: envelope?.machine_id ?? machine?.machine_id,
                 });
+              // v3.9.3: `unbound` (result arrived, but the relay holds no registered key) projects to
+              // `unverifiable` here, exactly as the report face does; it must never read as a verified
+              // or `ok` result. The raw verdict stays visible in `signature_raw`.
+              const signature = projectSignatureStatus(rawStatus);
+              const signatureStatus = signature?.signature_status ?? null;
               return {
                 machine_id: machine?.machine_id ?? null,
                 machine_name: machine?.machine_name ?? null,
@@ -2729,6 +2992,9 @@ export function registerWait(ctx, deps) {
                  */
                 transport: envelope?.transport ?? machine?.transport ?? null,
                 signature_status: signatureStatus,
+                signature_raw: signature?.signature_raw ?? null,
+                verified: signature?.verified === true,
+                public_key_present: machine?.public_key_present === true,
                 p2p: envelope?.p2p ?? machine?.p2p ?? null,
                 reasons: machine?.reasons ?? [],
                 // v3.8.0 execution chain: the task layer must expose the facts a binder needs
@@ -2744,7 +3010,8 @@ export function registerWait(ctx, deps) {
                     : null,
                 stdout_ref: machine?.stdout_ref ?? envelope?.stdout_ref ?? null,
                 stderr_ref: machine?.stderr_ref ?? envelope?.stderr_ref ?? null,
-                envelope: compactEnvelope(envelope, COMPARABLE_FIELDS),
+                body: projectBodyAvailability(machine, envelope),
+                envelope: compactEnvelope(envelope),
               };
             })
           : [];
@@ -2757,6 +3024,9 @@ export function registerWait(ctx, deps) {
         }, {});
         const unsigned = signatureCounts.unsigned ?? 0;
         const badSignature = signatureCounts.bad_signature ?? 0;
+        // v3.9.3: `unverifiable` is its own bucket, never folded into `ok`/`verified`.
+        const unverifiableSignature = signatureCounts.unverifiable ?? 0;
+        const verifiedSignatures = machines.filter((machine) => machine.verified === true).length;
 
         // v1.2.4: a task whose machines produced blobs is only complete when EVERY map result names one and a reducer was
         // declared. The plan is built from the RAW envelopes: the comparable copy intentionally drops the fields this needs,
@@ -2780,7 +3050,6 @@ export function registerWait(ctx, deps) {
           (machine) =>
             (machine?.envelope ?? machine?.result ?? null) !== null ||
             typeof machine?.blob_sha256 === 'string' ||
-            typeof machine?.stdout_head === 'string' ||
             Number.isFinite(machine?.stdout_bytes) ||
             (typeof machine?.status === 'string' &&
               machine.status !== '' &&
@@ -2794,13 +3063,11 @@ export function registerWait(ctx, deps) {
               : typeof machine?.blob_sha256 === 'string'
                 ? machine.blob_sha256
                 : null;
-          const inline =
-            typeof envelope?.stdout_head === 'string' && envelope.stdout_head !== ''
-              ? envelope.stdout_head
-              : typeof machine?.stdout_head === 'string' && machine.stdout_head !== ''
-                ? machine.stdout_head
-                : null;
-          return {
+          const stdoutRef = machine?.stdout_ref ?? envelope?.stdout_ref ?? null;
+          // v3.9.3: the reduce plan never carries inline stdout over the relay. A non-blob result
+          // that has no data-plane reference is flagged RESULT_BODY_REQUIRES_DATA_PLANE rather than
+          // having its body copied through the control channel.
+          const entry = {
             machine_id: machine?.machine_id ?? null,
             // v1.2.7: the shard this result belongs to, so the reduce plan can tell "complete" from "the rest never reported".
             index: Number.isInteger(machine?.index)
@@ -2809,9 +3076,13 @@ export function registerWait(ctx, deps) {
                 ? envelope.index
                 : null,
             mode: blobSha === null ? 'inline' : 'blob',
-            ...(inline === null ? {} : { stdout: inline }),
             ...(blobSha === null ? {} : { blob_sha256: blobSha }),
+            ...(stdoutRef === null ? {} : { stdout_ref: stdoutRef }),
           };
+          if (blobSha === null && stdoutRef === null) {
+            entry.body_code = 'RESULT_BODY_REQUIRES_DATA_PLANE';
+          }
+          return entry;
         });
         const anyBlob = mapResults.some((entry) => entry.mode === 'blob');
         const reduce =
@@ -2893,10 +3164,11 @@ export function registerWait(ctx, deps) {
             state_known: aggregate.known,
             states: aggregate.states,
             machines,
-            signatures: signatureCounts,
+            signatures: { ...signatureCounts, verified: verifiedSignatures, unverifiable: unverifiableSignature },
             ...(jointResults === null ? {} : { joint_results: jointResults }),
             ...(badSignature > 0 ? { signature_warning: 'bad_signature' } : {}),
-            ...(badSignature === 0 && unsigned > 0 ? { signature_warning: 'unsigned' } : {}),
+            ...(badSignature === 0 && unverifiableSignature > 0 ? { signature_warning: 'unverifiable' } : {}),
+            ...(badSignature === 0 && unverifiableSignature === 0 && unsigned > 0 ? { signature_warning: 'unsigned' } : {}),
             ...(reduce === null ? {} : { reduce }),
             /**
              * v1.2.9: complete-or-not, the candidate reducers, and the literal next step. This is a SUGGESTION: the tool does not
@@ -3283,30 +3555,33 @@ export function registerReduce(ctx, deps) {
           Math.max(Number.isFinite(args?.timeout_ms) ? Math.floor(args.timeout_ms) : 300_000, 1_000),
           3_600_000,
         );
+        const reducePayload = {
+          mode: 'broadcast',
+          executor_machine_id: reducerMachineId,
+          command_argv: reduceArgv,
+          cwd_rel: typeof args?.cwd_rel === 'string' && args.cwd_rel !== '' ? args.cwd_rel : '.',
+          index_total: 1,
+          timeout_ms: timeoutMs,
+          write: false,
+          requirements: { toolchain: {}, platform: [] },
+          compare_policy: {
+            strip_ansi: true,
+            normalize_crlf: true,
+            strip_trailing_blank_lines: true,
+            redact: [],
+          },
+          reduce_of: taskId,
+          reduce_inputs: inputs,
+        };
+        // v3.9.3 red-line: same local control-plane guard on the reduce offer.
+        guardControlEnvelope(reducePayload, base);
         const dispatched = await request({
           rabbitUrl: base,
           token: operatorToken,
           signal: exec?.signal,
           method: 'POST',
           pathname: '/v1/task',
-          body: {
-            mode: 'broadcast',
-            executor_machine_id: reducerMachineId,
-            command_argv: reduceArgv,
-            cwd_rel: typeof args?.cwd_rel === 'string' && args.cwd_rel !== '' ? args.cwd_rel : '.',
-            index_total: 1,
-            timeout_ms: timeoutMs,
-            write: false,
-            requirements: { toolchain: {}, platform: [] },
-            compare_policy: {
-              strip_ansi: true,
-              normalize_crlf: true,
-              strip_trailing_blank_lines: true,
-              redact: [],
-            },
-            reduce_of: taskId,
-            reduce_inputs: inputs,
-          },
+          body: reducePayload,
         });
         if (dispatched?.ok !== true) {
           const code = dispatched?.json?.error?.code ?? dispatched?.error?.code ?? 'W2M_REDUCE_DISPATCH';

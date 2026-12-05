@@ -24,7 +24,7 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { resolveDevicePath } from '../scripts/p2p-handshake-check.mjs';
-import { findHarnessInstallation } from '../src/backup/runtime-validate.mjs';
+import { findHarnessInstallation } from '../src/fix/runtime-validate.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 

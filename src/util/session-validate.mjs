@@ -48,9 +48,9 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import zlib from 'node:zlib';
 
 import { readWorkspaceRegistry, workspaceRegistryPath } from './dsh-workspace.mjs';
+import { decompressFrame } from './zstd.mjs';
 
 /** Stable finding codes. Greppable on purpose: a report cites a code, not a sentence. */
 export const CODES = Object.freeze({
@@ -110,7 +110,7 @@ export function splitFrames(buf) {
     const frameBuf = buf.subarray(start, next === -1 ? buf.length : next);
     let text = null;
     try {
-      text = zlib.zstdDecompressSync(frameBuf).toString('utf8');
+      text = decompressFrame(frameBuf);
     } catch {
       text = null;
     }
@@ -146,7 +146,7 @@ export function splitFrames(buf) {
  *   That is right when the question is "is this container the one the installed Harness writes?" -- the Harness's
  *   own `assertZstdHeaderFrame` requires exactly one header line, so such an artifact is refused before any event is
  *   read and the other findings about it would only be noise;
- * - the **append pre-filter** (`src/backup/future-append.mjs`) asks a different question: "is the event graph legal,
+ * - the **append pre-filter** (`src/fix/future-append.mjs`) asks a different question: "is the event graph legal,
  *   so that the next append will be read?". There the rows are durable events (the runtime validator decodes them
  *   exactly like any other frame's rows), and dropping them manufactures a `SEQ_GAP` at 0, a `PROTECTED_HEAD_MISSING`
  *   for a head that IS first, and `SEQ_REF_DANGLING` for references that DO resolve.

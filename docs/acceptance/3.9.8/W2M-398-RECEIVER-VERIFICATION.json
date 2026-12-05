@@ -1,0 +1,54 @@
+{
+  "version": "3.9.8",
+  "case": "W2M-398-RECEIVER-VERIFICATION",
+  "task_id": "W2M-398-RECEIVER-VERIFICATION-2026-12-05",
+  "requirement": "Make the relay a transport the receiver verifies rather than trusts: expose the participants' registered Ed25519 public keys on head/read, pin the first key seen per machine, and re-hash and signature-verify every incoming frame before local state moves. Replace the observed control projection with a canonical one (joint-state-v2) so proposal_set_sha256, stage, state_sha256 and final_plan_sha256 are derived identically on both ends. Consume tally, refine_tally, abort and close into local state, gate a close on both the final-plan canonical hash and the declared control-state hash, and fix the round_state_manifest field the publisher actually writes. Proposal text, rationale, report summaries, final plans, code, patches, artifacts and logs stay outside the relay.",
+  "commands": [
+    ["node", "--test", "test/joint-relay-receiver-398.test.mjs"],
+    ["node", "--test", "test/joint-relay.test.mjs"],
+    ["node", "--test", "test/agent-sse-watchdog.test.mjs", "test/agent.test.mjs", "test/e2e.test.mjs", "test/pipeline-e2e.test.mjs", "test/recovery.test.mjs", "test/p2p-agent.test.mjs", "--test-concurrency=1"],
+    ["npm", "run", "test:all"],
+    ["node", "scripts/check-entrypoints.mjs"],
+    ["git", "-c", "core.whitespace=cr-at-eol", "diff", "--check"],
+    ["npm", "run", "pack"],
+    ["npm", "run", "pack", "--", "--check", "dist/twinsearth-w2m-dsh-plugin-3.9.8.tgz"]
+  ],
+  "version_face": "package.json, plugin.json, .claude-plugin/plugin.json, .claude-plugin/marketplace.json, codex/mcp-servers.toml and src/relay/joint-relay.mjs JOINT_RELAY_MIN_PLUGIN_VERSION all report 3.9.8",
+  "executor": "agent",
+  "kind": "positive",
+  "executed_at": "2026-12-05T11:03:32+08:00",
+  "reproduce": "node --test test/joint-relay-receiver-398.test.mjs; node --test test/joint-relay.test.mjs; npm run test:all; npm run pack -- --check dist/twinsearth-w2m-dsh-plugin-3.9.8.tgz",
+  "machines": ["TOFUTURE"],
+  "result": {
+    "outcome": "pass_for_3.9.8_scope",
+    "assertions": {
+      "receiver_tests": { "file": "test/joint-relay-receiver-398.test.mjs", "cases": 19, "fail": 0 },
+      "joint_and_relay_suites": { "tests": 555, "pass": 554, "fail": 0, "skipped": 1 },
+      "full_local_regression": {
+        "files": 399,
+        "tests": 5041,
+        "suites": 1128,
+        "pass": 4988,
+        "fail": 24,
+        "skipped": 29,
+        "duration_ms": 1280538.9944,
+        "log": "tmp/2026-12-05/test-all-398-git.log",
+        "note": "run with D:\\Program Files\\Git\\cmd prepended to PATH; 4 of the 24 failures were the unsynced version surface and 6 suites were timing-sensitive end-to-end runs that passed when re-run serially (207 tests, 205 pass, 0 fail, 2 skipped, log tmp/2026-12-05/test-serial-398.log)"
+      },
+      "canonical_profile": "joint-state-v2: proposal_set_sha256 over the sorted de-duplicated id array, stage derived from round_status, state_sha256 covering round_status/stage/proposal_ids/ballot_counts/final_plan_sha256 with tally_sha256 excluded, final_plan_sha256 over the canonical plan payload with a canonical null when absent",
+      "receiver_codes": "JOINT_RELAY_KEY_UNREGISTERED, JOINT_RELAY_KEY_CONFLICT, JOINT_RELAY_FRAME_ID_MISMATCH, JOINT_RELAY_SIGNATURE_INVALID, JOINT_RELAY_CONTENT_HASH_MISMATCH, JOINT_RELAY_PLAN_HASH_MISMATCH, JOINT_RELAY_STATE_MISMATCH",
+      "trust_boundary": "detects a relay that rewrites stored frames; a relay that substitutes the member key list itself is out of scope and out-of-band key pinning is not implemented",
+      "state_machine": "tally and refine_tally are accepted from the initiator only and cross-check the local pool, winner, ranking, ballot count and quorum before writing relay_tally/relay_refine_tally; abort is initiator-only; close is a two-hash gate and never rebuilds a plan from the winner; round_state_manifest recomputes for the DECLARED status and treats a mismatch as advisory",
+      "min_plugin_version": "3.9.8",
+      "package": { "path": "dist/twinsearth-w2m-dsh-plugin-3.9.8.tgz", "files": 768, "bytes": 3455677, "sha256": "580a335ead412bd880bd0b1c0a119a2fe20fd8a7580823b03a6d166475ae03dc", "published": false },
+      "release_actions": "none: no push, tag, npm publish, GitHub Release, Packages publish or marketplace publication"
+    },
+    "not_yet_accepted": {
+      "real_run": "no real multi-machine relay-only PlanB run over all stages and no real private-git content-plane run",
+      "key_distribution": "no five-machine ACL or public-key coverage measurement, and no out-of-band member key pinning",
+      "ballot_report_merge": "ballot pagination, report acks, heartbeats and merge result consumption are deferred to 3.9.9",
+      "performance": "no large-scale performance measurement",
+      "unconfirmed_decisions": "the joint-state-v2 incompatibility with pre-3.9.8 state hashes, and the minimum plugin version bump, were decided in this round and have not been confirmed by the user"
+    }
+  }
+}

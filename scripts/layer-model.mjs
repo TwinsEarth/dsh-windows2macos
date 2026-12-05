@@ -46,22 +46,19 @@ export const LAYERS = Object.freeze([
   { name: 'p2p', rank: 3, kind: 'capability', note: 'P2P operator tooling: config sources, setup migration, fleet doctor' },
   { name: 'relay', rank: 3, kind: 'service', note: 'the relay server; depends on chatops' },
   { name: 'plugin', rank: 4, kind: 'surface', note: 'the DSH-facing tool surface; the only entry point' },
+  // v3.9.3: collaboration HTTP server (app/routes/handlers). It reaches down to the relay shared-object
+  // modules and the plugin skill registry; ranked beside `plugin` so all measured edges stay downward/equal.
+  { name: 'collab', rank: 4, kind: 'surface', note: 'collaboration HTTP server; relay shared objects + plugin skill registry' },
   // v3.0.0: the Fang decision center, ported as a subplugin; it reaches down to util only.
   { name: 'decision-center', rank: 1, kind: 'capability', note: 'ported Fang decision center (store, routes, kernel shim)' },
   // v3.1.0: the Fang composer queue journal, ported as a subplugin; it reaches down to util only.
   { name: 'queue-journal', rank: 1, kind: 'capability', note: 'ported Fang queue journal (store + composer routes)' },
   // v3.2.0: w2m interop contract layer (own method table over the vendored published SDK copy).
   { name: 'interop', rank: 1, kind: 'capability', note: 'w2m.* contract server/client over the versioned contract SDK' },
-  // v3.4.5: the self-repair subplugin. The host listener imports only Node builtins; the offline CLI imports the
-  // backup layer's renumber tool (v3.4.8 G4 补全), which is why this is no longer an edge-free leaf. The edge is
-  // same-rank (1 -> 1) and one-way at module level: `fix/cli -> backup/renumber -> fix/zstd`, and `backup/renumber`
-  // never imports `fix/cli`. Declared because the directory exists and because its row in cordis.patch.yml makes
-  // it a mountable component, not a helper library.
+  // v3.4.5: the self-repair subplugin. The host listener imports only Node builtins; the offline CLI owns the
+  // G4 seq renumber tool. Its shared frame/manifest helpers now live with `fix` and `util`, so the layer is a
+  // capability that reaches down to util, not a second backup layer.
   { name: 'fix', rank: 1, kind: 'capability', note: 'attachment self-repair (agent/request-error listener + offline CLI, which also exposes the G4 seq renumber command)' },
-  // v3.4.6: the backup substrate (layout, scan, manifest, crypto) and its read-only CLI/routes. It reaches DOWN
-  // to `fix` for the zstd frame reader and to `util` for the workspace registry parser -- deliberately reusing
-  // both rather than growing a second parser, which is the mistake the 2026-11-17 recovery drill made.
-  { name: 'backup', rank: 1, kind: 'capability', note: 'session-backup substrate: repository layout, scan, manifest protocol, crypto, read-only routes/CLI' },
   // v1.9.1: internal telemetry adapter. A leaf capability: it imports only Node builtins and itself, and it is
   // dormant unless the host supplies the relay/token environment contract. Declared because the directory exists;
   // leaving it unnamed is the silent cross-layer edge the checker exists to refuse.
@@ -105,23 +102,17 @@ export const ALLOWED_EDGES = Object.freeze([
   ['relay', 'shared'],
   // v3.2.7: GPW 智能分级复用决策中心的 OS 钥匙串/DPAPI 密钥存储来保存大模型 Token（向下：plugin 4 -> decision-center 1）。
   ['plugin', 'decision-center'],
-  // v3.4.6: the plugin mounts the read-only backup routes, and the backup substrate reuses the frame reader
-  // and the registry parser instead of duplicating them. Both edges are downward (4 -> 1 and 1 -> 0).
-  ['plugin', 'backup'],
-  // v3.5.x: the backup subplugin reads the host's account identifier through the ONE account-identity module
-  // (`chatops/account.mjs`), so the compare-only account unlock reuses the `getProfile(client)` path fixed in
-  // v3.4.7 instead of growing a second identity reader. Downward (plugin 4 -> chatops 1).
+  // v3.5.x: the plugin reads the host's account identifier through the ONE account-identity module
+  // (`chatops/account.mjs`). Downward (plugin 4 -> chatops 1).
   ['plugin', 'chatops'],
-  ['backup', 'fix'],
-  ['backup', 'util'],
-  // v3.4.8 G4 补全: the offline repair CLI exposes the seq renumber tool (`w2m-fix renumber`), which lives in
-  // `backup/` because it is gated by the backup validator (doctor + future append + installed Harness). The edge
-  // is same-rank (1 -> 1); it does not point upward, and there is no module-level cycle: backup/renumber imports
-  // fix/zstd, never fix/cli.
-  ['fix', 'backup'],
-  // v3.5.x `session-reframe`: the frame-shape repair's static pre-filter is the SAME doctor the backup gate uses
+  // v3.9.3: collab server reuses relay shared-object stores (locks/refs/reviews/room, signed auth) and
+  // the plugin teams skill registry; downward/equal edges (collab 4 -> relay 3 / plugin 4 / util 0).
+  ['collab', 'relay'],
+  ['collab', 'plugin'],
+  ['collab', 'util'],
+  // v3.5.x `session-reframe`: the frame-shape repair's static pre-filter is the SAME doctor the fix gate uses
   // (`src/util/session-validate.mjs`), so the fix layer reaches down to util instead of growing a second
-  // validator. Downward (fix 1 -> util 0), and it makes the fix layer's doctor evidence identical to restore's.
+  // validator. Downward (fix 1 -> util 0).
   ['fix', 'util'],
 ]);
 

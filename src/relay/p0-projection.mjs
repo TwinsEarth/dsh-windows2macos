@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 
 const sha256 = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
 const CONTENT_FIELDS = ['stdout_head', 'stdout_tail', 'stderr_head', 'stderr_tail', 'command_argv', 'pipeline_hash_material'];
-const REF_FIELDS = ['v', 'object_id', 'plan_sha256', 'approval_sha256', 'task_id', 'step_id', 'machine_id', 'kind', 'sink', 'cipher', 'plain', 'enc', 'zip', 'created_at', 'hmac'];
+const REF_FIELDS = ['v', 'object_id', 'plan_sha256', 'approval_sha256', 'task_id', 'step_id', 'machine_id', 'kind', 'sink', 'cipher', 'cipher_bytes', 'plain_bytes', 'enc', 'zip', 'created_at', 'hmac'];
 const HEX32 = /^[0-9a-f]{32}$/i;
 const HEX64 = /^[0-9a-f]{64}$/i;
 
@@ -26,10 +26,15 @@ function projectArtifactRef(ref, name, dropped) {
     dropped.push(name + '_invalid');
     return null;
   }
+  // Counts are numeric metadata. New refs carry `cipher_bytes` / `plain_bytes`; legacy persisted
+  // refs may still nest them as `cipher.bytes` / `plain.bytes` — read either, project only the new
+  // count keys.
+  const cipherBytes = ref?.cipher_bytes ?? ref?.cipher?.bytes;
+  const plainBytes = ref?.plain_bytes ?? ref?.plain?.bytes;
   if (ref.v !== 1
       || !['dir', 'lan-git', 'ssh'].includes(ref?.sink?.kind)
-      || !Number.isInteger(ref?.cipher?.bytes) || ref.cipher.bytes < 0
-      || !Number.isInteger(ref?.plain?.bytes) || ref.plain.bytes < 0
+      || !Number.isInteger(cipherBytes) || cipherBytes < 0
+      || !Number.isInteger(plainBytes) || plainBytes < 0
       || typeof ref?.task_id !== 'string' || ref.task_id === ''
       || typeof ref?.kind !== 'string' || ref.kind === '') {
     dropped.push(name + '_invalid');
@@ -46,16 +51,24 @@ function projectArtifactRef(ref, name, dropped) {
     }
     if (key === 'cipher') {
       if (ref.cipher !== null && typeof ref.cipher === 'object') {
-        out.cipher = { sha256: String(ref.cipher.sha256), bytes: ref.cipher.bytes };
+        out.cipher = { sha256: String(ref.cipher.sha256) };
       }
       continue;
     }
-    if (key === 'plain') {
-      if (ref.plain !== null && typeof ref.plain === 'object') out.plain = { bytes: ref.plain.bytes };
+    if (key === 'cipher_bytes') {
+      out.cipher_bytes = cipherBytes;
+      continue;
+    }
+    if (key === 'plain_bytes') {
+      out.plain_bytes = plainBytes;
       continue;
     }
     out[key] = ref[key];
   }
+  // Legacy read-back: a ref persisted under the old nested shape still resolves onto the new
+  // count keys; the nested `plain` object itself is never projected.
+  if (!('cipher_bytes' in out) && Number.isInteger(cipherBytes)) out.cipher_bytes = cipherBytes;
+  if (!('plain_bytes' in out) && Number.isInteger(plainBytes)) out.plain_bytes = plainBytes;
   for (const key of Object.keys(ref)) {
     if (!REF_FIELDS.includes(key)) dropped.push(name + '.' + key);
   }

@@ -41,7 +41,7 @@
  *
  * * **The source is never written by default.** `--out <path>` names a *new* file; writing is a
  *   temp sibling -> fsync -> atomic rename in the target's own directory
- *   (`src/backup/atomic.mjs#writeFileAtomic`). The source's sha256 and mtime are untouched, and the
+ *   (`src/util/atomic.mjs#writeFileAtomic`). The source's sha256 and mtime are untouched, and the
  *   real-log evidence run proves it.
  * * **In place is a separate, doubly explicit mode.** `--in-place` is accepted only together with
  *   `--force`; it refuses while DeepSeek Harness appears to be running (its live session holds its
@@ -94,7 +94,7 @@
  * | `PROTECTED_HEAD_MISSING` | false: the protected `system/message` head is `seq 0`, which lives in that same frame |
  * | `SEQ_REF_DANGLING` (e.g. `seq 61`, `seq 88`) | false: those references address the same dropped events |
  *
- * The full explanation lives in `src/backup/future-append.mjs` lines 19-42; the short form is "a
+ * The full explanation lives in `src/fix/future-append.mjs` lines 19-42; the short form is "a
  * frame boundary is a storage detail, rows are the log". The rebuilt log re-reads the rows from
  * ordinary frames, so the strict reading agrees with the append reading and all three disappear.
  *
@@ -136,13 +136,12 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import zlib from 'node:zlib';
 
-import { writeFileAtomic } from '../backup/atomic.mjs';
-import { futureAppendVerdict } from '../backup/future-append.mjs';
-import { buildArtifactFromBuffer, findHarnessInstallation, runtimeValidateBatch } from '../backup/runtime-validate.mjs';
+import { writeFileAtomic } from '../util/atomic.mjs';
+import { futureAppendVerdict } from './future-append.mjs';
+import { buildArtifactFromBuffer, findHarnessInstallation, runtimeValidateBatch } from './runtime-validate.mjs';
 import { diagnoseSessionBuffer } from '../util/session-validate.mjs';
-import { compressFrame, scanFrames, scanFramesFromFile } from './zstd.mjs';
+import { compressFrame, decompressFrame, scanFrames, scanFramesFromFile } from './zstd.mjs';
 
 /** Named refusals and the no-op marker. Greppable on purpose: a report cites a code, not a sentence. */
 export const REFRAME_CODES = Object.freeze({
@@ -279,7 +278,7 @@ function splitRows(plain) {
 
 /** Decompress one frame to BYTES (the repo helper decodes to a string; the split needs bytes). */
 function plainFrame(raw) {
-  return zlib.zstdDecompressSync(raw);
+  return Buffer.from(decompressFrame(raw));
 }
 
 /** The failure shape {@link scanContainer} returns (counts are partial: enough for a report). */

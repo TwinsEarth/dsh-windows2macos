@@ -53,6 +53,9 @@ describe('cross-platform provider Node launcher', () => {
     const root = tempRoot();
     const envNode = join(root, 'env', 'node');
     const explicitNode = join(root, 'explicit', 'node');
+    // A local absolute path the operator configured must exist on this machine to be kept.
+    mkdirSync(join(root, 'explicit'), { recursive: true });
+    writeFileSync(explicitNode, '');
     const candidates = providerNodeCandidates({
       env: { W2M_PROVIDER_NODE: envNode, PATH: '' },
       explicitCommand: explicitNode,
@@ -63,6 +66,18 @@ describe('cross-platform provider Node launcher', () => {
     assert.equal(candidates[1].command, explicitNode);
     assert.equal(candidates[1].source, 'provider_command');
     assert.equal(candidates.some((entry) => entry.command === join(root, 'extra', 'node')), true);
+  });
+
+  it('finds the Node bundled under a DSH desktop install root', () => {
+    const root = tempRoot('w2m-dsh-root-');
+    const executable = process.platform === 'win32' ? 'node.exe' : 'node';
+    const nodePath = join(root, 'resources', 'runtime', 'primary-runtime', 'dependencies', 'node', 'bin', executable);
+    mkdirSync(join(nodePath, '..'), { recursive: true });
+    writeFileSync(nodePath, '');
+    const candidates = providerNodeCandidates({
+      env: { W2M_DSH_ROOT: root, PATH: '', DSH_HOME: join(root, 'home') },
+    });
+    assert.equal(candidates.some((entry) => entry.command === nodePath), true);
   });
 
   it('selects the first Node that can actually load the addon', async () => {

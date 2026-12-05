@@ -1,4 +1,8 @@
-/** R8: the ledger never stores argv; the offer journal does, and it is what a restart recovers. */
+/**
+ * R8 offer journal v2: the ledger never stores argv; the journal keeps reference metadata only
+ * (count, byte length, SHA-256 digest). Command argv / stages / reduce argv are user instruction
+ * content and must NOT survive on disk; the actual command lives on the data plane.
+ */
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -37,13 +41,19 @@ async function post(base, path, token, body) {
 }
 
 describe('offer journal: unit', () => {
-  it('round-trips, deletes and prunes', () => {
+  it('round-trips metadata, keeps plaintext out, deletes and prunes', () => {
     const dir = mkdtempSync(join(tmpdir(), 'w2m-journal-'));
     const written = writeOfferJournal(dir, 'task-1', { argv: ['node', '-v'], stages: null, reduce_argv: null });
     assert.equal(written.ok, true, written.code);
     const read = readOfferJournal(dir, 'task-1');
-    assert.deepEqual(read.argv, ['node', '-v']);
+    // No plaintext command body may be present in the journal record.
+    for (const forbidden of ['argv', 'stages', 'reduce_argv']) {
+      assert.equal(Object.prototype.hasOwnProperty.call(read, forbidden), false, `journal must not store ${forbidden}`);
+    }
     assert.equal(read.task_id, 'task-1');
+    assert.equal(read.argv_count, 2);
+    assert.equal(typeof read.argv_bytes, 'number');
+    assert.match(read.argv_sha256, /^[0-9a-f]{64}$/);
     if (process.platform !== 'win32') assert.equal(statSync(written.path).mode & 0o777, 0o600);
     assert.equal(readOfferJournal(dir, 'missing'), null);
     assert.equal(deleteOfferJournal(dir, 'task-1'), true);
@@ -57,7 +67,7 @@ describe('offer journal: unit', () => {
 });
 
 describe('offer journal: relay restart', () => {
-  it('keeps argv out of the ledger and recovers it from the journal', async () => {
+  it('keeps argv out of the ledger and stores only digests/lengths in the journal', async () => {
     const stateDir = mkdtempSync(join(tmpdir(), 'w2m-relay-'));
     const first = await start(stateDir);
     const pairing = first.state.createPairingCode();
@@ -75,7 +85,9 @@ describe('offer journal: relay restart', () => {
     assert.equal(taskLine.includes('"command_argv"'), false, 'ledger must not carry argv');
     assert.match(taskLine, /"command_argv_len":2/);
     const journal = readOfferJournal(stateDir, taskId);
-    assert.deepEqual(journal.argv, ['node', '-v']);
+    for (const forbidden of ['argv', 'stages', 'reduce_argv']) {
+      assert.equal(Object.prototype.hasOwnProperty.call(journal, forbidden), false, `journal must not store ${forbidden}`);
+    }
     assert.equal(first.state.getTask(taskId).plan_sha256, PLAN_SHA);
     assert.equal(first.state.getTask(taskId).step_id, 's1');
     assert.equal(first.state.taskSummary(first.state.getTask(taskId)).plan_sha256, PLAN_SHA);
@@ -88,8 +100,9 @@ describe('offer journal: relay restart', () => {
     const second = await start(stateDir);
     const revived = second.state.getTask(taskId);
     assert.ok(revived, 'the task must be revived');
-    assert.deepEqual(revived.command_argv, ['node', '-v']);
-    assert.equal(revived.offer_unavailable ?? false, false);
+    // The control plane cannot recover the command body after a restart; the offer itself is data plane.
+    assert.deepEqual(revived.command_argv, []);
+    assert.equal(revived.offer_unavailable, true);
     // the device token survives the restart, so a re-offer can be delivered later
     assert.equal(typeof deviceToken, 'string');
   });

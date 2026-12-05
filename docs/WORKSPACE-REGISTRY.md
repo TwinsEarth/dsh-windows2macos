@@ -26,15 +26,15 @@
 | 2 | `tables.workspaces` 的每一行都被 `workspaceIds` 列出 | 该工作区在界面上不可见（不致命） |
 | 3 | `global.defaultWorkspaceId` 是"已列出且存在"的行 | 默认工作区无效，新建/打开可能异常 |
 
-## 3. 规则：所有写入必须走注册表协议
+## 3. 规则：唯一受支持的写入路径是 guard
 
-- **唯一写入者**：`src/backup/registry.mjs`（plan → 原子写 → 读回校验 → 回报 client-overwrite 警告）。
-- 备份/恢复路径只允许**复制**该文件（`src/backup/register.mjs`、`src/backup/restore.mjs` 的 pre-restore 副本）。
-- 体检/自愈：`src/backup/workspace-registry-guard.mjs`。
-- 其它脚本（drill、import、清理）**不得**自己拼 JSON 写回；需要增删工作区时调用 workspace 的 create/delete
-  接口，让注册表自己维护序号与表行的一致性。
+- **正常运行**：`workspace.json` 由 DSH 宿主自己维护；W2M 不代写、不参与创建/删除工作区。
+- **修复**：唯一受支持的写入者是 `src/util/workspace-registry-guard.mjs`（体检 → 备份 → 原子写 →
+  读回校验 → 幂等）。跨平台入口是 `scripts/workspace-registry-guard.mjs`。
+- 其它脚本（drill、import、清理）**不得**自己拼 JSON 写回；需要增删工作区时调用 workspace 的
+  create/delete 接口，让宿主维护序号与表行的一致性。
 - 该规则由 `test/registry-write-policy.test.mjs` 机械检查（扫描 `src/`、`scripts/`、`bin/`、`tools/`，
-  任何"写调用 + workspace.json 同行"且不在白名单内即失败）。
+  任何“写调用 + workspace.json 同行”且不在白名单内即失败）。
 
 ## 4. 体检 / 自愈
 
@@ -91,8 +91,7 @@ powershell -NoProfile -File tools\dsh-workspace-guard.ps1 -Fix -NoStop   # 客�
 
 | 文件 | 作用 |
 |---|---|
-| `src/backup/registry.mjs` | 注册表唯一写入者（读回协议） |
-| `src/backup/workspace-registry-guard.mjs` | 体检/自愈实现（不变量、备份、幂等） |
+| `src/util/workspace-registry-guard.mjs` | 体检/自愈实现（不变量、备份、幂等） |
 | `scripts/workspace-registry-guard.mjs` | 跨平台 CLI（`--check` 默认 / `--fix` / `--json`） |
 | `tools/dsh-workspace-guard.ps1` | Windows 包装：`-Fix` 会先停 DSH 再自愈 |
 | `test/workspace-registry-guard.test.mjs` | 悬空 id / 未列行 / 无效默认 / 幂等 / 备份 |

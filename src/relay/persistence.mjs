@@ -250,6 +250,11 @@ export class Persistence {
         caps: d.caps ?? {},
         user_id: d.user_id ?? null,
         device_token: d.device_token ?? null,
+        // v3.9.4: the result envelope is verified against the key the machine registered
+        // when it paired. A restart that drops that key turns every later result into
+        // `unverifiable`, so the public half is part of the device snapshot -- it is not a
+        // secret, and it is the only thing that makes per-device signatures meaningful.
+        public_key: d.public_key ?? null,
         paired_at: rfc3339(d.paired_at_ms ?? this._now()),
         re_paired: d.re_paired === true,
         /**

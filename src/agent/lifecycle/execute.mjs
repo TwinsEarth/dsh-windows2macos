@@ -526,12 +526,6 @@ export function createExecutePhase(deps) {
         duration_ms: ran.duration_ms,
         stdout_sha256: ran.stdout_sha256,
         stderr_sha256: ran.stderr_sha256,
-        ...(blobSha256 === null
-          ? {}
-          : {
-              blob_sha256: blobSha256,
-              output_mode: 'blob',
-            }),
       });
 
       if (ran.timed_out) log('warn', `${offer.task_id} stage ${stage.index} timed out`);

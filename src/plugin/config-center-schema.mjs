@@ -20,7 +20,6 @@ const s = (key, label, def = '', extra = {}) => f(key, label, 'string', def, ext
 const sec = (key, label, def = '', extra = {}) => f(key, label, 'secret', def, extra);
 const b = (key, label, def, extra = {}) => f(key, label, 'boolean', def, extra);
 const i = (key, label, def, min, max, extra = {}) => f(key, label, 'int', def, { min, max, ...extra });
-const n = (key, label, def, min, max, extra = {}) => f(key, label, 'number', def, { min, max, ...extra });
 const e = (key, label, def, values, extra = {}) => f(key, label, 'enum', def, { values, ...extra });
 const a = (key, label, def = [], extra = {}) => f(key, label, 'stringArray', def, extra);
 const j = (key, label, def, extra = {}) => f(key, label, 'json', def, extra);
@@ -82,7 +81,7 @@ export const CONFIG_GROUPS = Object.freeze([
       s('deviceKeyDir', '设备密钥目录', ''),
       s('deviceKeyFile', '设备密钥文件', ''),
       b('allowCreateDeviceKey', '允许创建设备密钥', false, { note: '默认不允许；无 key 时返回明确缺失码。' }),
-      s('providerCommand', 'Provider 命令', '', { danger: true, note: '会启动外部进程；只填写可信可执行文件。' }),
+      s('providerCommand', 'Provider 命令', '', { danger: true, note: '会启动外部进程；只填写本机存在的可信可执行文件。别机的绝对路径在写入时会被剥离并按本机重新解析，不会持久化。' }),
       a('providerArgs', 'Provider 参数', []),
       s('providerCwd', 'Provider 工作目录', ''),
       j('providerEnv', 'Provider 环境变量', {}, { note: 'JSON 对象。' }),
@@ -148,49 +147,6 @@ export const CONFIG_GROUPS = Object.freeze([
       i('maxRepairsPerTurn', '每轮最大修复', 3, 1, 100),
       s('objectsRoot', '对象根目录', '', { note: '空 = <DSH_HOME>/xclient/image-objects。' }),
       s('statePath', '状态文件', '', { note: '空 = <DSH_HOME>/xclient/dsh-fix-state.json。' }),
-    ],
-  },
-  {
-    id: 'dsh-backup',
-    title: '备份&还原 dsh-backup',
-    defaultDisabled: true,
-    note: '定时、内容寻址的备份仓库。row 默认停用；启用后才会按计划写盘。',
-    fields: [
-      s('backupDir', '备份目录', 'D:\\DeepSeekHarness\\BackUP', { note: '空 = 平台默认备份目录。' }),
-      a('backupTimes', '备份时间', ['22:00:00'], { note: '每项 HH:mm:ss；按 backupTimeZone 解释。' }),
-      s('backupTimeZone', '备份时区', 'Asia/Shanghai', { note: 'IANA 时区名。' }),
-      e('backupScope', '备份会话范围', 'all', ['all', 'active', 'archived', 'selected']),
-      i('keepOldPerSession', '每会话保留旧版本', 10, 0, 1000, { note: '0 = 不按数量保留。' }),
-      i('backupOldVersionDays', '旧版本保留天数', 0, 0, 3650, { note: '0 = 只按数量规则，不按天数清理。' }),
-      i('backupFullCopyMaxMb', '整文件副本上限 (MB)', 300, 0, 1000000, { note: '0 = 不设上限；仅 backupOldFormat=full 时使用。' }),
-      n('backupOldUsageReminderGb', 'old/ 增长提醒 (GB)', 10, 0, 1024, { note: '0 = 关闭提醒；不是容量上限。' }),
-      b('backupCatchUpOnStart', '挂载时补跑漏槽', false, { note: '默认 false：只记录 pending_catch_up，排下一槽。' }),
-      i('backupCatchUpMs', '漏槽补跑窗口 (ms)', 5400000, 0, 86400000, { note: '默认 90 分钟；只影响漏槽判定。' }),
-      i('backupMaxHeapMb', '备份堆上限 (MB)', 1536, 0, 32768, { note: '0 = 关闭内存护栏。' }),
-      i('backupWorkerTimeoutMs', '备份 worker 超时 (ms)', 1800000, 1, 86400000, { note: '超过即 BACKUP_WORKER_TIMEOUT，不会无限占用线程。' }),
-      e('backupRuntimeVerify', '运行时终审', 'nightly', ['off', 'nightly']),
-      a('backupScopes', '备份范围', ['sessions', 'attachments', 'registry', 'config', 'state', 'restore_copies'], { values: ['sessions', 'attachments', 'registry', 'config', 'state', 'restore_copies'], note: '只能是这些 scope；默认全部。' }),
-      b('backupIncludeSecrets', '包含凭据', false, { danger: true, note: 'P1 默认关闭；只在备份仓库可信时开启。' }),
-      e('backupOldFormat', '旧版本形态', 'full', ['records', 'full'], { note: 'records 只留去重记录；full 额外写整文件副本。' }),
-      e('backupEncryption', '仓库加密', 'none', ['none', 'sealed'], { note: '只影响新建仓库；sealed 需要账户/机器/PIN 信封。' }),
-      b('backupAccountBinding', '账户绑定解锁', true, { note: '只对 sealed 仓库生效。' }),
-      s('backupMirrorDir', '镜像目录', '', { note: '空 = 不做异地镜像；非空路径由引擎做包含性检查。' }),
-      b('backupMachineKey', '机器密钥绑定', true, { danger: true, note: '关闭会降低 sealed 仓库的机器绑定保护。' }),
-      b('backupFutureAppend', '未来追加模拟', true, { note: '关闭可换取速度，但少一项兼容性信号。' }),
-    ],
-  },
-  {
-    id: 'dsh-backup-plugin',
-    title: '备份工具 dsh-backup-plugin',
-    defaultDisabled: true,
-    note: '无定时器的独立 ZIP 归档工具面；与 dsh-backup 仓库可以共存。',
-    fields: [
-      s('backupRoot', '归档根目录', '', { note: '空 = <DSH_HOME>/backups/w2m-dsh-backup-plugin。' }),
-      b('includeProject', '包含项目', true),
-      b('includeSessions', '包含会话', true),
-      b('includeProfile', '包含 profile', false, { note: 'profile 含凭据风险；默认关闭。' }),
-      i('keepBackups', '保留归档数', 0, 0, 10000, { note: '0 = 保留全部；正整数才按数量清理。' }),
-      i('maxFileBytes', '单文件上限 (B)', 67108864, 1, Number.MAX_SAFE_INTEGER, { note: '超限文件跳过，不截断。' }),
     ],
   },
   {

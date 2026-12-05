@@ -2,6 +2,661 @@
 
 All notable changes to this project are documented here.
 
+## [3.9.10] — 2026-12-05
+
+> 本版是五版本计划的收官片：内容面韧性、持久记账、故障注入和可复现规模基线。当前仅为本地开发候选；
+> 两机 relay-only PlanB、五机 quorum/partial、真实私有 git 五机 ACL 和生产部署尚须以实际证据验收，
+> 不代表已获发布或部署审批。
+
+### 内容面重试与 64 MiB 持久记账
+
+- `JointContentStore` 的 publish push 与 fetch 共用三次指数退避：仅连接重置、超时、DNS、429 和部分 5xx
+  等瞬时错误重试，成功即停止；401/403、认证/权限拒绝、remote ref 缺失和 non-fast-forward 不重复。
+  成功与失败结果均带实际 `attempts`。
+- 每轮默认上限 `JOINT_CONTENT_ROUND_MAX_BYTES = 64 MiB`。`.w2m-joint-content-ledger.json` 按 round 与
+  对象 SHA-256 记录唯一直接字节数，原子替换并 fsync；新实例可恢复。同进程并发先预留、失败释放、成功才
+  持久化；重复对象不重复计数，失败发布、失败获取和篡改 blob 不计费。超限保持
+  `JOINT_CONTENT_TOO_LARGE`，账本异常使用 `JOINT_CONTENT_ACCOUNTING_FAILED`。
+- `repoAllowed()` 解析 HTTP/HTTPS、SSH 和 scp-like 的实际 remote host；`ensureRepo()` 还通过
+  `git remote get-url` 核对既有工作树，防止构造参数与已配置 remote 不一致时绕过。`tools.mjs` 将
+  `rabbitUrl` 的规范化 host 接入禁止列表，正文仍只走私有 git，绝不转由 relay 承载。
+
+### 持久化故障闭环
+
+- 修复一个真实恢复缺陷：`index.json` 存在而权威 `frames.jsonl` 丢失时，旧实现会信任物化索引并制造完整
+  轮次的假象；现在 `loadRound()` 以 `JOINT_RELAY_HISTORY_GAP{reason:'log_missing'}` fail-closed（HTTP 409）。
+- 新增独立子进程崩溃、fsync 异常、新实例重启、日志缺失/前缀缺口/损坏 JSONL、保留期 sweep 和真实本地
+  TCP 断连矩阵。重复 open 不重复写日志，传输失败不推进调用方水位。该矩阵不冒充生产 relay 崩溃、生产
+  fsync 故障或公网分区注入。
+
+### 可复现规模基线
+
+- 64 参与者、64 提案、64 选票和 4096 个评分值完整 tally：本机实测总耗时约 201 ms；只记录本次测量，
+  不宣称相对性能收益。
+- 4 个发送者各 128 帧达到整轮 512 帧，重启后第 513 帧仍按 `scope:'round_frames'` 拒绝；本机实测
+  append 约 12.85 s，canonical 249,562 字节，日志文件 279,150 字节。
+- JointStore 直注合法签名 sync page 触达 2 MiB 配额：接受 309 帧、2,094,111 字节，下一帧 6,808 字节
+  按 `scope:'round_bytes'` 拒绝，append 约 25.99 s。HTTP `round_open` 参与者上限 16、每发送者
+  64 KiB，因此合法 HTTP 流量无法触达 2 MiB；该基线明确是 store 配额探针，不冒充 HTTP 参与者验收。
+- 新增 `test/joint-content-store-3910.test.mjs` 10 项、`test/joint-fault-injection-3910.test.mjs` 7 项、
+  `test/joint-scale-3910.test.mjs` 3 项，并连同 3.9.8/3.9.9 消费端回归接入 `scripts.test` /
+  `scripts.test:all`，避免新增文件游离于声明式全量回归之外。
+
+### 版本与真机前置
+
+- 版本面同步至 `3.9.10`，`JOINT_RELAY_MIN_PLUGIN_VERSION` 同步提升：3.9.9 及更早客户端不执行本版
+  持久内容预算和 actual-remote host 禁止规则，混合编队应在建轮处以 `JOINT_RELAY_PEER_UNSUPPORTED`
+  拒绝，而不是进入轮次后产生不一致。
+- 真机只读预检（2026-12-05）：MacMini 为 3.9.5 且启用；TOFUTURE、HSD、IM2A 为 3.9.5 且 disabled；
+  云主机未安装。relay 可达且当时为 3.9.9。desktop profile 未修改、DSH 未热加载；两机/五机矩阵必须在
+  各机通过桌面 UI 安装并启用本版、重启后再执行，当前不得记为已完成。
+
+## [3.9.9] — 2026-12-05
+
+> 本版是五版本计划的第四片：选票分页、报告 ack、合并公告/结果与传输租约的收发闭环。仅完成开发候选，
+> 不代表已获发布审批。
+> relay 仍只传控制元数据，选票内容、理由、报告摘要、最终方案、代码、patch、产物和日志只走私有 git
+> 内容面或本机；内容面、审批、合并与协议失败路径一律 fail-closed。
+
+### 选票分页
+
+- 新增 `src/plugin/fleet-joint/relay-receipts.mjs`（接收侧纯函数全集）。一张选票按
+  `JOINT_BALLOT_PAGE_MAX_ITEMS = 16` 与 `JOINT_BALLOT_PAGE_MAX_BYTES = 4096` 切页；页数硬上限
+  `JOINT_BALLOT_MAX_PAGES = 256`（16 × 256 = 4096 项，远超 64 提案的实际规模，同时挡住伪造 `pages`
+  造无界页表）。空票不切页。
+- 摘要覆盖**整张**选票：`ballot_sha256 = sha256(canonicalJson({ballot_id, items}))`，各页共享同一值。
+  接收端只认这一个值，因此单页无法各自「声明」自己的哈希。为兼容 3.9.8 发送方，`pages === 1` 时额外
+  接受旧摘要 `sha256(JSON.stringify({ballot_id, page: 1, pages: 1, items}))`。
+- 收页规则：乱序页合法并挂起等待缺页；同页同字节为可重试；同页改一个分数即
+  `JOINT_BALLOT_PAGE_CONFLICT`；同一作者在同一阶段换 `pages` 或 `ballot_sha256` 也拒绝；收齐后重算整票
+  哈希，不符即 `JOINT_BALLOT_PAGE_HASH_MISMATCH` 并**丢弃整张票**（不保留半张，避免 tally 排名错池）。
+- `publishBallot` 逐页发布、每页推进一次 chain；中途失败返回 `pages_total` / `page_failed` 与已成功页
+  的 chain 进度，不谎报整票成功。`rationale` 只挂第 1 页。
+- `publishTally` 在本地存在未收齐的选票时前置拒绝 `JOINT_BALLOT_INCOMPLETE`——按缺页的池子排名再发出去
+  等于替别人补票。选票落库后 `clearBallotPages()` 清页，避免该票永久进不了 tally。
+
+### close 的真实缺票语义
+
+- 澄清协议事实并据此实现：`addBallot` 只把 **judge** 的票放进 `round.ballots`，其他参与者的票进
+  `advisory_ballots`；`tallyRound` 的 `required` 在有 judge 时仅为 judge、无 judge 时为全部未弃权参与者。
+- `missing_machines` 由硬编码 `[]` 改为真实计算：未弃权且既无 final 票也无 advisory 票的机器（真正没答过
+  的机器）。`publishClose` 最多带 16 个。
+- 接收端一方向校验 `checkCloseMissingMachines()`：本机持有某机的任何票（final 或 advisory）而 close 声明
+  该机 missing → `JOINT_CLOSE_MISSING_MACHINES_MISMATCH` 拒绝；反向差异只是投递滞后，记 `lagging` 放行。
+  该校验已前移到 close 分支**最前**，在取内容与改状态之前完成，矛盾关闭不留任何副作用。
+- close 记录 `relay_close_outcome`：`verdict`（`success` / `partial` / `blocked`）、`quorum_met`、
+  `final_ballots`、`required`、`missing_required`、`missing_machines`、`declared_missing`、`lagging`。
+  quorum 规则照抄 `tallyRound` 而不是自创：有 judge 只看 judge 的票；无 judge 时缺票池至少要 2 张决断票
+  （`JOINT_SCORE_QUORUM`）。`min_votes` 只作为已发布 tally 的交叉核对值报告，不是否决票。另有 partial tally
+  记录时才允许把缺票池判成 `partial`，否则缺 required 票一律 `blocked`。`ack_lag` 明确不参与裁决。
+- 帧 body 是严格 allowlist，故裁决不新增帧字段，只落在本地 round 上。
+
+### 报告回执与合并闭环
+
+- `report_ack`：仅参与者可回执，只对已收到的 `report_id` 生效（`JOINT_REPORT_ACK_UNKNOWN`）；同一机器重复
+  回执为 `reused`，改口为 `JOINT_REPORT_ACK_CONFLICT`。`reportAckState()` 三态输出 `pending` / `partial` /
+  `complete`，并把「全员答复但有人读不到内容」单列为 `content_missing`——answered ≠ complete。
+- `merge_ready`：仅发起者可公告；按「本机 final plan 哈希 + 本机审批记录」逐项绑定，拒绝码分别为
+  `JOINT_MERGE_PLAN_MISMATCH`、`JOINT_MERGE_APPROVAL_MISSING`、`JOINT_MERGE_APPROVAL_MISMATCH`、
+  `JOINT_MERGE_APPROVAL_STAGE`、`JOINT_MERGE_APPROVAL_EXPIRY_MISMATCH`、`JOINT_MERGE_APPROVAL_EXPIRED`、
+  `JOINT_MERGE_NOT_INITIATOR`。公告只记录，不触发合并。
+- `merge_result`：必须对应已公告的 `merge_id`（`JOINT_MERGE_UNKNOWN`）且审批哈希一致；
+  `merged` 强制要求 40 位 commit 且 `tests.failed === 0`，`conflict` / `blocked` 允许空 commit；重复结果
+  改口即 `JOINT_MERGE_RESULT_CONFLICT`。`assertMergeAllowed()` 在合并前复核公告 + 本机审批未过期。
+- 合并的实际执行仍在 relay 侧 `merge-worker`，插件侧新增的是公告与门禁，不假装自己执行合并。
+
+### 心跳与存活
+
+- `heartbeat` 只写 `relay_heartbeats`，**不改 round.status**；仅参与者可发；旧帧不覆盖更新水位（`reused`）。
+- `peerLiveness()` 三态：`alive` / `stale`（超过 `lease_ms × JOINT_LEASE_GRACE`）/ `terminal`（轮次已终态），
+  且不把读日志的本机列进 peers。`ackLag()` 以 head offset 为准，未回执机器的 lag 记为 head 并标
+  `never_acked`。
+- `syncRelayRounds()` 在保存 cursor 后调用 `leaseIfDue()`，每 `JOINT_RELAY_HEARTBEAT_INTERVAL_MS = 60_000`
+  发一次租约；租约发送失败不影响拉取循环。
+
+### 测试过程中查出并修掉的真实缺陷
+
+- **3.9.8 的 relay 选票从未落库**：接收侧把 `items` 映射成数组交给 `addBallot`，而 `validateScores` 只接受
+  按 id 索引的对象、且不允许 score 值里出现 `verdict` / `reason_code`，于是每一张 relay 选票都以
+  `JOINT_SCORES_INVALID` 被拒。本版改为构造 id 索引的 `{[id]: {total, dimensions?}}`，投票端点因此第一次
+  真正可用。
+- **发布器与线协议不一致**：`publishMergeReady` / `publishMergeResult` 接受 7–40 位 commit，而
+  `joint-frame` 的 `COMMIT_RE` 只接受 40 位，短 sha 会先上传内容再发出一个必被拒的帧；两处收紧为 40 位。
+- **close 校验顺序**：缺票矛盾校验原本在取内容与 apply 之后，改为分支最前，拒绝时零副作用。
+
+### 版本与测试
+
+- 版本面 5 处同步至 `3.9.9`（`package.json`、`plugin.json`、`marketplace.json` ×3、`mcp-servers.toml`）。
+- `JOINT_RELAY_MIN_PLUGIN_VERSION` 提到 `3.9.9`。这是线协议事实带来的后果，不是随手拔高：3.9.8 的接收
+  端无法应用任何 relay 选票（见上），放它进轮只会让第一张票就卡死；宁可在开轮处响亮拒绝
+  （`JOINT_RELAY_PEER_UNSUPPORTED`），也不要在投票处静默失败。⇒ **升级 3.9.9 时整队需一起到 3.9.9。**
+- 新增 `test/joint-relay-receipts-399.test.mjs` 38 项：分页与摘要 8 项、报告回执 4 项、合并门禁 6 项、
+  心跳/存活/lag 5 项、判决语义 5 项、发布器 6 项、service 入口 4 项（分页落库、ack+公告+租约、无审批
+  拒绝、矛盾 close 拒绝且随后合法 close 成功）。
+- 既有 `test/joint-relay.test.mjs` 夹具随版本门槛提升到 3.9.9。
+
+## [3.9.8] — 2026-12-05
+
+> 本版是五版本计划的第三片：接收端独立验签与 canonical 状态绑定。仅完成开发候选，不代表已获发布审批。
+> relay 仍只传控制元数据，提案正文、评分理由、报告摘要、最终方案、代码、patch、产物和日志只走
+> 私有 git 内容面或本机；内容面、审批与协议失败路径一律 fail-closed。
+
+### 接收端独立验签
+
+- relay 的 `GET /v1/joint/head` 与 `GET /v1/joint/frames` 响应新增 `member_keys`：本轮参与者在
+  设备注册时登记的 Ed25519 公钥（`{device_id, public_key}`），与 relay 自己验签写入时用的是同一来源。
+- 插件在 `syncRelayRounds()` 中收集并**固定首见公钥**：同一机器后续被下发不同公钥即记为冲突，
+  该机器的帧此后一律 `JOINT_RELAY_KEY_CONFLICT`，不跟随 relay 换钥。
+- `ingestRelayFrame()` 在触及任何本地状态之前复核：重算 `frame_id`（不符即
+  `JOINT_RELAY_FRAME_ID_MISMATCH`）、用作者公钥验签（不符即 `JOINT_RELAY_SIGNATURE_INVALID`）、
+  未注册公钥即 `JOINT_RELAY_KEY_UNREGISTERED`；本机自己签出的帧豁免。非参与者仍先判
+  `JOINT_FRAME_SENDER_NOT_PARTICIPANT`，拒绝理由不被验签错误掩盖。
+- 信任边界写死在注释与文档：这层防的是「relay 改写已存帧」，公钥若被 relay 整体替换则不在其内，
+  带外 pin 公钥仍是可选的更强形态。
+
+### canonical 控制投影（`joint-state-v2`）
+
+- 新增 `src/util/joint-canonical.mjs`，发送端与接收端共用同一套推导规则，任何一项都不再「观察」本机字段：
+  - `proposal_set_sha256` 改为字典序、去重后的 proposal id 数组的 canonical JSON 哈希；旧口径把
+    `{proposal_id, content_sha256}` 按到达顺序哈希，两台机器拉取进度不同就会算出不同值。
+  - `stage` 由 `round_status` 推导，不读本机 `stage`（一台 `verifying`、一台 `running` 是合法差异）。
+  - `state_sha256` 只覆盖 `round_status / stage / proposal_ids / ballot_counts / final_plan_sha256`；
+    `tally_sha256` 被刻意排除，否则 tally 携带 state hash 会构成循环依赖。
+  - `final_plan_sha256` 是 final-plan payload 的 canonical JSON 哈希，与 git blob 字节哈希分开；
+    无方案时取 canonical `null` 的哈希，「无方案关闭」因此也有确定值。
+- `proposal_manifest` 的 `content_sha256` / `content_bytes` 改为对接收端可重建的
+  `## title\ncontent` 拼接正文计算，不再对 JSON envelope 计算；接收端在写入本地提案前复核该哈希，
+  不符即 `JOINT_RELAY_CONTENT_HASH_MISMATCH`。
+
+### 状态机消费接线
+
+- `tally` / `refine_tally` 摘要真正落到本地：仅发起者可发布，复核本地提案池或候选集、winner、
+  ranking、ballot 数与 quorum 自洽性，再比对 `state_sha256`；写入 `relay_tally` /
+  `relay_refine_tally`，**不从 winner 擅自重建 final plan**。
+- `close` 改为双哈希门：`final_plan_sha256` 必须等于内容面取回方案的 canonical 哈希，否则
+  `JOINT_RELAY_PLAN_HASH_MISMATCH`；`state_sha256` 必须等于「声明状态 + 该方案哈希」下的本地投影，
+  否则 `JOINT_RELAY_STATE_MISMATCH`。winner 还须与已接收 tally 一致。
+- `close.final_plan_ref` 允许为 `null`，并修正 `validateRefIndexes()` 中 `null >= 0` 恒真的旧比较，
+  分组无胜者、无方案的关闭不再被误判为 `JOINT_RELAY_REF_INVALID`。
+- `abort` 仅发起者可终止，校验 reason/error code 后进入 `cancelled`。
+- 修复 `round_state_manifest` 误读 `body.status`：生产端写的是 `round_status`，旧消费端因此永远看不到
+  终态投影。终态投影按**声明状态**重算哈希（按本机当前状态算必然不等），不匹配时只忽略并审计
+  `relay.projection_mismatch`，不中断拉取循环——投影是 advisory，真正把关关闭的是 `close` 帧。
+
+### 版本与测试
+
+- `JOINT_RELAY_MIN_PLUGIN_VERSION` 提到 `3.9.8`，旧客户端无法进入新口径的轮次。
+- 新增 `test/joint-relay-receiver-398.test.mjs` 19 项：canonical 投影 4 项、tally 5 项、close 5 项、
+  abort 1 项、service 入口验签 4 项（篡改 body、伪造签名、未注册公钥、换钥冲突、终态投影采纳）。
+- 既有 `test/joint-relay.test.mjs` 夹具随版本门槛与验签要求更新（`plugin_version` 3.9.8、拉取循环
+  补 `member_keys`）。
+
+## [3.9.7] — 2026-12-05
+
+> 本版是五版本计划的第二片：水位规格化、分页读取与提案同步。仅完成开发候选，不代表已获发布审批。
+> relay 仍只传控制元数据，提案正文、评分理由、报告摘要、最终方案、代码、patch、产物和日志只走
+> 私有 git 内容面或本机；内容面、审批与协议失败路径一律 fail-closed。
+
+### 水位与分页
+
+- 新轮 offset 由 0 起始改为 1 起始（`JOINT_RELAY_OFFSET_BASE = 1`），日志每条 entry 写入显式
+  `offset`；`head()`、`summary()`、`appendFrame()`、`readFrames()` 与 ack 记录统一携带 `offset_base`。
+- 旧 3.9.5/3.9.6 日志保持 0 起始且不重写：`rebuild()` 由日志自身形状推导基点，缺显式 `offset`
+  即按 `JOINT_LEGACY_OFFSET_BASE = 0` 读取；混用两种形状、首条 `offset ≠ 1` 或显式 `offset`
+  不连续一律抛 `JOINT_RELAY_HISTORY_GAP`（HTTP 409），不做猜测式修复。
+- 读路径由 `after_offset` 排他改为 `since` 排他（`after_offset` 仅作 legacy 回落）：低于
+  `base - 1` 的水位夹到起点，高于 head 返回空页；响应新增 `offset_base / since / next_offset /
+  has_more`，默认 50 帧/页、硬上限 128 帧/页、响应上限 64 KiB。
+- 读路径不再静默跳过坏行：无法解析的日志行直接 `JOINT_RELAY_LOG_CORRUPT`，与 `rebuild()` 一致。
+- ack 基点感知：`offset < base` 判 `JOINT_RELAY_ACK_INVALID`，重算哈希使用 `lines[offset - base]`。
+- `JOINT_RELAY_MIN_PLUGIN_VERSION` 提到 `3.9.7`，0 基客户端无法进入 1 基新轮；
+  `GET /v1/meta` 的 `joint_relay` 增加 `min_plugin_version`、`offset_base` 与
+  `read:{since:'exclusive',default_limit,max_frames,max_bytes}`。
+
+### 提案同步（控制面）
+
+- `relay-control` 新增 `publishProposalSyncRequest` / `publishProposalSyncPage` / `readRef`，
+  `_publish` 支持 `to` 定向；单页最多 8 项，页内 `ref` 重编为索引。
+- `service` 新增 `requestRelayProposalSync`、`serveRelayProposalSync`、`rememberRelayManifest`；
+  `requestProposalSync` 在 `transport === 'relay-control'` 时改走 relay。
+- `ingestRelayFrame` 消费 `proposal_manifest`（记住 manifest）、`proposal_sync_request`（非发起机
+  `ignored: not_initiator`）与 `proposal_sync_page`（非目标机 `ignored: not_for_me`；逐项校验
+  ref owner === author、按 ref 读内容、合成 PROPOSAL 帧走 `ingestFrame` 的 allowClosed 补拉）。
+- `joint-frame` 的 ref 归属校验由「必须等于 `frame.from`」放宽为「必须属于允许集合」：
+  默认仅 `{frame.from}`，`proposal_sync_page` 额外允许各 `items[i].author_machine_id`，
+  且强制 `items[i].ref` 落在 refs 范围内且 owner 等于该 item 的 author。
+
+### 拉取循环与缺口语义
+
+- `syncRelayRounds` 由「只读一页」改为按 `has_more` 翻页（最多 64 页）；先读 `/head` 取
+  `offset_base`，基点未知或不匹配即 fail-closed 停止（`JOINT_RELAY_CURSOR_BASE_UNKNOWN` /
+  `JOINT_RELAY_CURSOR_BASE_MISMATCH`），不发起读取。
+- 逐帧先 `checkRelayChain`（`JOINT_RELAY_CHAIN_GAP` / `JOINT_RELAY_SEQ_GAP`）再 ingest；
+  任一失败即停在缺口：cursor 不越过失败帧，ack 只到已应用 offset，并落
+  `relay.chain_gap` / `relay.frame_rejected` / `relay.sync_stopped` 审计。
+- 持久化 `relay_cursor`、`relay_cursor_base`、`relay_sender_heads`；返回 `{ok, applied, stopped}`。
+- `joint-relay.results()` 改为按 `has_more/next_offset` 循环（最多 64 页），无进展时返回
+  `JOINT_RELAY_HISTORY_GAP`。
+
+### 测试
+
+- `test/joint-relay.test.mjs` 扩至 26 项（4 个 suite）：新增 1 基 offset 与分页、legacy 0 基日志、
+  mixed/holed 日志 409、sync page 作者 ref 绑定、HTTP `since` 与 legacy `after_offset`、
+  3.9.6 peer 被拒、meta 新字段，以及客户端拉取循环四项（翻页全覆盖并 ack 末帧、停在被拒帧、
+  停在断链、0 基水位对 1 基轮 fail-closed）。
+
+### 尚未纳入本版
+
+接收端本机验签与内容/状态哈希复核、tally/refine/close/abort 消费、ballot 分页、
+report_ack/merge 结果闭环、内容面重试与真机矩阵分别留给 3.9.8—3.9.10；本版不宣称这些项目已完成。
+`proposal_sync_*` 链路目前只有控制面与内存假 bus 级证据，尚未在真实私有 git 内容面与真机上跑通。
+
+## [3.9.6] — 2026-12-05
+
+> 本版是五版本计划的第一片：多发送者控制链与建轮准入。仅完成开发候选，不代表已获发布审批。
+> relay 仍只传控制元数据，正文、代码、patch、产物和日志不进入 relay。
+
+### 控制链与失败语义
+
+- 重复 `frame_id` 由 relay 直接返回 `{duplicate:true, offset}`，不重复落盘、不增长 offset；
+  seq 回退与缺口分别返回 `JOINT_RELAY_SEQ_REPLAY` / `JOINT_RELAY_SEQ_GAP`。
+- TTL 过期统一为 `JOINT_RELAY_TTL_EXPIRED`（410）；未注册公钥为
+  `JOINT_RELAY_KEY_UNREGISTERED`（403）；字段结构超限为 422；in-flight 背压为
+  `JOINT_RELAY_BACKPRESSURE`（503，带 `Retry-After: 1`）；功能关闭时 joint 路由为
+  `JOINT_RELAY_DISABLED`（404）。
+- ack 必须携带与所确认 offset 帧相符的 `frame_sha256`，客户端 service 已同步传入；
+  head 新增 `senders[]`，报告每机 `last_seq` 与 `last_frame_sha256`。
+- 持久化日志出现不可解析或无效帧记录时抛出 `JOINT_RELAY_LOG_CORRUPT`，不再 warning 后继续。
+
+### 建轮准入与协商
+
+- `round_open.relay_id` 必须等于当前 relay；逐参与者检查同 fleet、已注册公钥、插件版本
+  ≥3.9.6、`relay-control`、git 内容面和全部 18 种帧 capability。不满足时不建轮，并返回机器 id。
+- 新增公开 `GET /v1/meta`；启用时返回结构化 `features.joint_relay`，关闭时 `features` 为空。
+- 设备 capability 的 transports 修正为 `['p2p','relay-control']`。
+- `test/joint-relay.test.mjs` 扩至 18 项，覆盖交错发送者重启、幂等重复、seq、hash-bound ack、
+  损坏日志、TTL、错误 relay、旧 peer、缺公钥、结构化 meta 和关闭态 404。
+
+### 尚未纳入本版
+
+offset 的 1 起始/`since` 迁移、proposal 分页同步、接收端本机验签与完整状态哈希复核、
+ballot 分页、report_ack/merge 结果闭环、内容面重试与真机矩阵分别留给 3.9.7—3.9.10；
+本版不宣称这些项目已完成。
+
+## [3.9.5] — 2026-12-05
+
+> 3.9.5 同时收口 3.9.3 的 Release 阻塞与 PlanB relay 控制面兜底。relay 只承载控制帧，
+> 提案正文、评分理由、报告、最终方案和代码/patch 仍只走 git 内容面；git 不可用时 PlanB
+> fail-closed，不允许正文过 relay。按 D5=B，relay 兜底默认 `auto`：P2P 不就绪时才走 relay，
+> P2P 可用时仍优先 P2P。D1/D2/D3/D6 均取 A：仅 git 内容面、项目私有 git 远端、
+> relay 校验成员公钥、本地审批链不变。
+
+### 3.9.3 Release 失败修复
+
+- **result envelope 夹具同步生产**：`test/e2e.test.mjs` 与 `test/crossnetwork.test.mjs` 的手工
+  replay 去掉 `command_argv`，只保留 `command_hash`；relay 的 `FORBIDDEN_RESULT_FIELDS`
+  不再以 `422 DATA_PLANE_FORBIDDEN` 拒绝，与 `src/agent/lifecycle/deliver.mjs` 一致。
+- **重启后签名公钥不丢**：`src/relay/persistence.mjs` 的 `saveDevices()` 持久化
+  `public_key`，`src/relay/state.mjs` 的 `restore()` 恢复该字段。relay 重启后不会再出现
+  `signature key not registered on the relay` 的 `unverifiable`。
+- 定向回归：`recovery` 4/4、`e2e` 11/11、`crossnetwork` 3 号用例 5/5。
+
+### PlanB relay 控制面（新增协议能力）
+
+- **帧族 `w2m.joint.relay/1`**：18 种控制帧（`round_open`、`proposal_manifest`、
+  `proposal_sync_request`/`page`、`scoring_open`、`ballot`、`tally`、`refine_open`、
+  `refine_ballot`、`refine_tally`、`round_state_manifest`、`report_manifest`、`report_ack`、
+  `merge_ready`、`merge_result`、`close`、`heartbeat`、`abort`），Ed25519 签名，
+  `frame_id = jf_ + sha256(canonical frame without id/sig)` 前 16 位。
+- **relay 端点**：`GET/POST /v1/joint/rounds`、`POST /v1/joint/frames`、
+  `GET /v1/joint/head`、`GET /v1/joint/frames`、`POST /v1/joint/ack`、
+  `GET /v1/joint/acks`、`GET /v1/joint/results`；启用时 `/healthz` 的 `features`
+  含 `joint-relay-v1`。
+- **持久化与配额**：`<state>/joint/<round_id>/frames.jsonl` + `index.json`，append 后 fsync；
+  重启以 log 重建。单帧 16,384 B、body 9,216 B、refs 8×512 B；单轮 512 帧/2 MiB、
+  单计划 1,024 帧/4 MiB、单机单轮 128 帧/64 KiB；速率 120 帧/分/机、1,200 帧/分/舰队；
+  in-flight 8/机、64/轮；TTL 默认 300 s、最大 600 s；关闭保留 7 天、未关闭 30 天。
+- **字段白名单/黑名单**：顶层只允许 11 个信封字段；`body` 按 type 精确白名单；递归黑名单
+  按字段名精确匹配，`content_sha256`/`summary_sha256` 等哈希字段放行；正文、summary、
+  rationale、patch、日志、凭据、本地路径、嵌套 `body` 一律拒绝。`refs[]` 只允许
+  `plane/repo_id/ref/commit/path/blob_sha256/blob_bytes`，`ref` 必须落在
+  `refs/w2m/joint/<round>/<from>`，`path` 只允许 joint 命名空间。
+- **git 内容面**：`w2m.joint.content/1`（proposal 256 KiB、report 256 KiB、final_plan
+  256 KiB、policy 64 KiB、rationale 8 KiB）；`git hash-object -w` + 临时 index +
+  `commit-tree` + `update-ref` + 非 force push，发布 ref 为
+  `refs/w2m/joint/<round>/<machine>`；读取走 `git fetch` + `merge-base --is-ancestor`
+  + `cat-file`，校验 blob 大小、sha256、schema/kind/round/id。
+- **服务层接入**：PlanB 且 P2P 不可用时，`open/propose/score/closeProposals/tally/refine/
+  refineTally/report/closeout` 走 relay 控制面；`syncRelayRounds` 拉取缺失帧并逐帧
+  `ingestRelayFrame`，成功后 ack 并推进 cursor；supervisor tick 自动同步。
+- **CLI**：`w2m-rabbit --joint-relay-fallback <off|auto>`，默认 `auto`；`auto` 时持久化到
+  `<state>/joint` 并 advertise `joint-relay-v1`，P2P 不就绪才走 relay。
+- **客户端 relay 配置**：`W2M_JOINT_CONTENT_REPO_ID`、`W2M_JOINT_CONTENT_REPO_URL`
+  为必需；`W2M_JOINT_CONTENT_DIR`、`W2M_GIT_BIN`、`W2M_JOINT_RELAY_ID` 可选。未配置
+  时 relayControl 为 null，PlanB 仍 P2P-only。
+- **真实链路验证**：本机拉起真实 relay + 本地 bare git remote，经真实 `JointRelayBus`
+  完成 `open → proposal → scoring_open → ballot → tally → report → close` 7 帧，
+  全部 offset 递增且 relay 响应中不含提案正文/摘要；`test/joint-relay.test.mjs` 11/11。
+- **层模型与测试接线**：帧 schema/签名模块放在 `src/util/joint-frame.mjs`，relay 与 plugin
+  共用，避免 `relay → plugin` 上行依赖；17 个盘上存在但未被 npm script 命名的套件
+  （collab、ipv6、fleet-joint-p2p-only、lifecycle 等）已接入 `test`/`test:all`，
+  预检不再出现 “A test that does not run protects nothing”。
+
+### 已知边界
+
+- 本版 relay 兜底默认 `auto`，舰队启用前需配置私有 git 内容仓库与五机 ACL；配置了两个内容仓库
+  环境变量后，配对 `caps.joint_relay` 会声明 `v:1`、`transports:['relay']`、
+  `content_planes:['git']` 与 18 种帧类型；未配置时不改变旧 caps 形状。
+- `JointStore` 每次 append 重建 round，O(n²)；属于后续性能优化项，不影响功能。
+- `publishClose` 要求 final plan；无 final plan 的收口走 `abort`，不生成无效 `close` 帧。
+
+## [3.9.3] — 2026-12-04
+
+> 3.9.3 针对 2026-12-04 第七轮真机回归暴露的问题做加固：P2P 信令会合与代理感知、PlanB
+> 严格 P2P-only、签名可验性判定、显式目标集门禁、Provider 本机路径解析与启动自检、ShowMe
+> 入参与渲染形状对齐；另新增 IPv6 本地能力探测与 authority 处理，并落地首轮绝对红线闭环
+> （入站断言、落盘/信封剥离、数据面投影）。本轮改动只落在工作树，**未发布**；四机 P2P 真机闭环与
+> IPv6 真机直连结果一律标注 `pending`，不记为通过（跨网络 P2P 媒体面已实测 9/9 对 blocked）。
+> 舰队联网协同改由协作服务器承担：自助入网、事件读回、五机实测闭环见本节末。
+
+### TURN 中继：`degraded` 档第一次有值
+
+- **服务端（`43.166.20.228`）**：coturn 4.6.1 由纯 STUN 改为带 UDP 中继，配置见 `docs/TURN-SERVER.md`。
+  `external-ip=43.166.20.228/10.8.0.5`、中继段 `49160–49200/udp`、`lt-cred-mech` + `realm=w2m.fleet`、
+  按机用户、`max-bps=16384`、`max-allocate-lifetime=300`、`user-quota=2`、`total-quota=12`，保留
+  `no-tcp/no-tls/no-dtls/no-cli/no-multicast-peers`。外部验证：STUN 反射成功、匿名 Allocate 返回 401、
+  认证 Allocate 拿到 `43.166.20.228:xxxxx typ relay`。
+- **控制面只准元数据**：新增 `src/agent/webrtc/turn-content-guard.mjs`，`pool.send()` 在
+  `path_class==='turn'` 时先过闸（单帧 ≤16 KiB、必须是 JSON 对象、禁数据面字段、禁长 base64/hex、
+  禁控制字符），拒绝时 `stats.turn_policy_refusals += 1` 且不关闭 peer、不切 plan；
+  `diagnostics().turn_policy` 暴露策略，不暴露载荷。
+- **配置通道不碰 DSH profile**：`src/p2p/config-source.mjs` 新增 `turnServersFromEnv()`，`W2M_TURN_URL`
+  （可逗号分隔）/`W2M_TURN_USER`/`W2M_TURN_PASS` 在 profile→file→env 分层**之后**覆盖 `turnServers`，
+  返回 `turn_source: 'env'`；`bin/w2m-pair-matrix.mjs` 的同名环境变量也进入测量用 `iceServers`。
+  profile 里的旧 `turn:43.142.74.71:3479` 不再挡路，且无需改写桌面端托管的 `cordis.patch.yml`。
+- **真机证据**：TOF ↔ MAC 经上述 coturn 打通，两端 `path_class: turn`、`path_verdict: relay`、
+  `secure` 建立（TOF 2.48 s 选中 relay，MAC 14.87 s 就绪）；服务端在 `49171` relay 口抓到双向 UDP
+  （DTLS 握手 + 应用数据）。矩阵 P3 由 `blocked` 改为 `degraded`，总数 `direct 1 / degraded 1 / blocked 8`。
+
+### P2P 直连：信令会合与代理感知
+
+- **控制面邀请会合（对端不入房）**：新增 `src/agent/webrtc/pair-rendezvous.mjs` 邀请客户端与
+  `src/relay/state/peer-invites.mjs` 有界邀请存储。发起侧经邀请 offer + 竞态 `waitAccepted`；
+  被动侧逐项校验 to/from/known-peer/协议/过期/room 逐字节/host 角色后才入房。被拒（declined）
+  在 1 s 内具名返回，不再空等 20 s `peerTimeoutMs`。
+- **代理感知 socket 工厂**：新增 `src/agent/webrtc/signal-socket-factory.mjs`。检测到全局
+  ProxyAgent 时信令 WS 走独立直连 dispatcher，诊断记录 `bypassed_proxy`；拿不到直连 agent 时以
+  `WEBRTC_SIGNAL_VIA_PROXY` 具名拒绝，代理 URL 中的凭据脱敏；socket 构造失败归为
+  `WEBRTC_SIGNAL_SOCKET_FAILED`，不再裸抛 WebSocket 错误。
+
+### 联合舰队 PlanB：严格 P2P-only、有界快速失败、逐机诊断
+
+- **`relay_e2e` 方案整体废弃**（见「红线对齐」）：联合帧只走 WebRTC P2P，服务层不保留任何
+  relay/密钥类自有状态，不存在 relay 兜底选项、策略枚举或解密入口。
+- **失败预算与逐机诊断**：池缺席、自机、provider 未就绪、同步抛错等明确不可用立即具名失败；
+  只有建链挂起的承诺才进入 45 s 硬上限。并行投递，delivery 行带
+  `peer / code / detail / bytes / retryable`；形状/协议类失败不可重试。
+- 新码 `JOINT_P2P_PROVIDER_UNAVAILABLE`。负向断言：注入即抛错的 relay 客户端并拦截
+  `globalThis.fetch`，开一轮 PlanB 后 relay 三方法零调用、fetch 零触达。
+
+### 签名与租约
+
+- **签名判定只看公钥登记**：relay 侧是否可验以配对时是否登记 `public_key` 为准，与是否持有
+  `device_token` 无关。`unbound` 对外投影为 `unverifiable`（`signature_raw:'unbound'`、
+  `verified:false`），不计入 `ok`/`verified`，单列 `signature_unverifiable` 桶；counts 新增
+  `verified`、`signature_unverifiable`。
+- **显式目标集门禁**：派发必须给出显式目标集（`target_machines` / `assignee` /
+  `executor_machine_id` / 选择机合并去重），与本机花名册求交；花名册未知机拒为
+  `W2M_TARGET_NOT_IN_ROSTER`，空目标集默认拒为 `W2M_TARGET_SET_REQUIRED`（全编队默认需显式
+  opt-in）。relay 侧只为具名编队机建租约，不再把整张设备表拉成观察者。
+
+### Provider 路径：本机解析、foreign 剥离、启动自检
+
+- **别机绝对路径剥离**：`provider-node.mjs` 新增 `classifyProviderCommand`
+  （`empty/bare/local/foreign`）与 `sanitizeForeignProviderCommand`。foreign 绝对路径落盘前
+  清空，只留 `providerHint`（basename + 本机重解析来源，不带外盘盘符路径）；本机存在的绝对路径
+  与裸命令名保留。
+- **启动前自检**：`runProviderSelfCheck` 校验可执行文件与 provider 脚本，失败以
+  `WEBRTC_PROVIDER_SELFCHECK_FAILED` 带逐候选原因与本机根；`provider.mjs` start 前自检，诊断面
+  `command/cwd` 只出 basename；doctor 对遗留 foreign 路径具名 `W2M_PROVIDER_PATH_FOREIGN`；
+  setup 与 config-source 写入侧同步剥离。
+
+### ShowMe 入参与渲染形状
+
+- 选择器接受顶层 `members[]` 时，渲染行提取同步读取顶层 `members`（此前只读 `roster.members`，
+  导致选 `fleet_status` 出空表）。返回体显式暴露 `body`（待打印正文）与 `render_mode`；`render`
+  保留为历史模式串，避免调用方把模式串当正文写出空文件。
+
+### IPv6 本地能力探测与 authority 处理
+
+- **本地网卡只读分类**：新增 `src/agent/webrtc/ipv6-capability.mjs`，按前缀分类
+  `global / ula / link_local / loopback / ipv4_mapped / tunneled(6to4+Teredo) /
+  documentation / benchmark / unknown`，输出稳定 verdict 与 zh-CN 建议；判定与文案分离。
+- **authority 拼装/解析**：新增 `src/agent/webrtc/ipv6-authority.mjs`；v6 自动方括号、v4 不加、
+  zone id（`%eth0`）可往返。
+- **v6 判定改用 `net.isIP`**：`src/agent/webrtc/path-class.mjs` 取代松散正则猜 v6
+  （原实现会把 mDNS `.local` 名字误判成 v6 地址）；`src/agent/webrtc/path.mjs`
+  `candidateAuthority` 提供带方括号展示串，不改 candidate 原始 `address/port`。
+- **状态面只读本地网卡**：`src/plugin/p2p-webrtc/pool-runtime.mjs` `status().ipv6` 只读
+  本地网卡、不回带原始地址列表；`src/plugin/p2p-webrtc-plugin.mjs` 状态面透传 `ipv6`。
+- **边界（未淡化）**：入站可达性无法从本地地址判定；CPE IPv6 防火墙与运营商过滤仍可能阻断；
+  四机真机 v6 直连未验证；mDNS 仍 IPv4-only（未补 `ff02::fb`）；link-local zone 不可跨机；
+  single 模式状态面未挂 `ipv6` 块；NAT 消失 ≠ 防火墙放行，不承诺 100% 直连。
+
+### 绝对红线闭环：入站断言、落盘/信封剥离、数据面投影
+
+- **六个入站入口接平面/控制面断言**：`/v1/task`、`/v1/result`、`/v1/fleet/read/:session`、
+  `/v1/remote/request`、`/v1/remote/ack`、`/v1/fleet/messages`；生产 `assertPlane` 调用点
+  `src/relay/redline-guard.mjs:61`、`src/plugin/tools/dispatch.mjs:1165`。
+- **结果守卫默认 enforce**：`guardResultEnvelope` 从默认放行改为默认拒绝；`window` 需显式
+  开启并留痕；命中禁键即 422 `DATA_PLANE_FORBIDDEN`。
+- **relay 落盘剥离**：`offer-journal.mjs`（argv/stages/reduce_argv → count/bytes/sha256）、
+  `state.mjs`（决策 title/text、memory text → 长度+摘要；账本回放不恢复命令正文，
+  `offer_unavailable=true`）、`merge-queue.mjs`（冲突 diff 片段 → sha256+bytes）、
+  `chat-store.mjs`（默认 `chatStoreMode='off'`）、`fleet-messages.mjs`。
+- **执行端信封剥离**：`src/agent/lifecycle/deliver.mjs` 移出
+  `blob_sha256`/`output_mode`/`stdout_head|tail`/`stderr_head|tail`/`untracked`/
+  `diff_numstat`/`memory.file`，替身 `stdout_sha256`/`stdout_bytes`/`stdout_ref`/
+  `command_hash`。
+- **引用计数键改名**：`src/util/artifact-ref.mjs` 计数键由嵌套 `bytes` 改名
+  `cipher_bytes`/`plain_bytes`（原键撞守卫禁键，带填充引用结果会被 422）；读侧兼容旧键。
+- **数据面引用投影**：插件投影 `RESULT_BODY_REQUIRES_DATA_PLANE`，正文不再经 relay，
+  只给哈希/计数/数据面引用；relay-only 部署降级为“只能看到状态与哈希”，该降级已由用户确认接受。
+
+### 红线对齐
+
+- **`relay_e2e` 方案被否决并整体废弃**：E2E 密文过 relay 仍属“中转用户数据”，不满足 R2；
+  PlanB / 联合帧保持严格 P2P-only。
+- **口径纠正**：`command_argv` 属指令，按红线允许在派发控制面传输；结果信封不回显 argv 是
+  去冗余/减小攻击面，**不是**“argv 违反红线”；relay 结果守卫仍把 argv 列入拒绝属实现偏严。
+- **本轮未消除的红线差距（不美化，详见加固报告「红线对齐」一节）**：
+  1. 评审 `comment`、`findings[].text` 仍落盘并跨 relay 同步（`project-reviews.mjs`）；
+  2. 群聊明文与 E2E 密文仍在 relay 内存与 HTTP 链路流转（默认 off 只解决不落盘，中继本身还在），
+     彻底合规需迁到 `p2p`/`ssh`/`git`，属协议级改造；
+  3. 通知 `subject` 自由文本随快照持久化，定性待定；
+  4. `COMPARABLE_FIELDS` 残留 `diff_numstat`/`artifacts`/`tests`/`semantic_counts`；
+  5. `message-shards.mjs` 遗留分片路径仍 `{bytes, body:base64}` 带正文（不在受守卫入口）；
+  6. `state/tasks.mjs` 项目 artifact 记录裸 `bytes` 计数，operator 端点未接守卫；
+  7. 远控画面密文在显式开启后经 relay 内存过境（默认关闭）；
+  8. relay `createTask` 在 operator token 且无 `target_machines` 时仍可对全设备表 fan-out
+     （插件侧 POST 前已硬拒）；属协议契约变更，未动。
+
+### 验证
+
+- **声明套件全量**：**4622 tests / 4608 pass / 0 fail / 14 skip**，cancelled 0 / todo 0，
+  **exit 0**（367 文件 / 370 argv）；本机 Node **v24.21.0**。
+- **lint**：**0 errors / 328 warnings**，exit 0。
+- **entrypoints**：**8/8 PASS**；**mojibake** clean，阳性对照有效（同一规则集能检出故意构造的
+  乱码样本，干净 ASCII+CJK 不误伤）。
+- **定向 19 套件全绿**：ipv6-capability 10、ipv6-authority 14、result-envelope-control-plane 7、
+  lifecycle-result-envelope 13、pair-rendezvous 6、signal-proxy 7、joint-p2p-only 6、
+  lease-target-set 10、signature-unverifiable 5、provider-selfcheck 13、provider-node 6、
+  webrtc-deliver 10、show-me-fleet 20、fleet-target 60、transport-fields 28、stress 9、
+  merge-agent 17、pair-probe 20、server-contract 7。
+- **验收证据双校验**：`validateEvidence()` 实调 `{ok:true, errors:[]}` exit 0；
+  `test/evidence.test.mjs` **6/6** pass。
+- **过程说明**：中途曾出现 **75 fail**，根因是测试 harness 漏把 `D:\Program Files\Git\cmd` 加进
+  `PATH`，e2e 用例报 `git executable not found`；补齐 PATH 后 75 个全部消失。属环境夹具遗漏，
+  不是产品回归。
+- **版本一致性**：**3.9.3** 已在 7 处清单统一（`package.json`、`plugin.json`、
+  `.claude-plugin/plugin.json`、`.claude-plugin/marketplace.json` 三处、`codex/mcp-servers.toml`）。
+- **pending / 未验**：四机真机 P2P 闭环、代理环境实际进房、PlanB 真机闭环、IPv6 四机真机直连、
+  Teams 1 MB 数据面、Teams V2 五支柱；完整 `scripts/preflight.mjs` 本机未跑
+  （`SUITE_TIMEOUT_MS=30min`），打包/claims/CHANGELOG/证据工作流留 Linux release workflow；
+  `report.mjs:596` 聚合视图是否被二次落盘、`merge-worker.mjs` 组装的 tests tail 经注入
+  `complete()` 是否持久化，两项未核实。详见加固报告「未验证项」。
+- **发布状态**：本轮未执行任何发布动作（无 push / tag / Release / npm publish），只到“发布准备完毕”。
+
+### 舰队协作服务器：自助入网 + 事件读回 + 五机闭环
+
+- **新增 `POST /v1/members` / `GET /v1/members`**（`src/collab/handlers/members.mjs`）：
+  operator-only（403 `OPERATOR_REQUIRED`）；`machine_id` ≤128B、公钥必须 Ed25519 SPKI
+  （否则 422 `UNSUPPORTED_KEY_TYPE`）、`role ∈ {observer,worker,maintainer,owner}`；
+  同 id 同钥幂等回 `created:false`，换钥 409 `MEMBER_KEY_CONFLICT`；登记即落盘并写
+  `member.registered` 审计；只回 `public_key_fingerprint`，不回公钥正文。任意机器从此可
+  自助入网，不再需要“停服改 members.json”。
+- **新增 `GET /v1/projects/:projectId/events?since=&limit=`**（`src/collab/handlers/room.mjs`）：
+  非成员 403 `NOT_A_MEMBER`、项目不存在 404、`since` 严格大于、`limit` 1–500 默认 200；
+  返回 `events/next_seq/latest_seq/truncated/remaining/role`。客户端拿到闭环读回能力。
+- **修 `403 NOT_A_MEMBER`（kind 口径不一致）**：`findMember` 原按 `entry.kind === member.kind`
+  严格比对，而 operator 加成员写 `machine`、请求主体解析出 `member` → 已登记机器读自己的房间
+  也 403。`src/relay/project-room.mjs` 引入 `MACHINE_KINDS`/`sameKind()` 做同族等价，历史
+  数据零迁移。
+- **修写面缺成员校验**：`appendEvent` 原先不校验成员身份，任何已登记机器都能往任意 room 灌
+  事件。现在去重之后、域方法之前做成员校验，写面与读面同一把尺子。
+- **补指纹空值**：`recoverAll()` 对老快照里 `public_key_fingerprint` 为 null 的成员按 SPKI DER
+  sha256 重算补齐，`GET /v1/members` 不再回 null。
+- **测试**：`test/collab-fleet-enroll.test.mjs` 14 例（含“非成员写入 403 且事件不落库”、
+  “历史 `kind:'member'` 成员仍可用”）；`test/collab-*.test.mjs` + `test/project-room*.test.mjs`
+  共 **186 用例 0 fail**。
+- **真机证据**：`43.166.20.228` 二次部署后，TOFUTURE / HSD / IM2A / Mac mini / 云主机 五台
+  各自生成 Ed25519 身份、operator 登记入册（5 条成员记录全带指纹）、各自签名写入
+  `prj-0001-mx8z8ayf` 并各自读回，事件 seq 1–12 连续；`systemctl restart` 后事件与成员
+  仍在。跨网络 P2P 直连矩阵同期定稿为 1 direct / 9 blocked，因此“全舰队联网协同”落在
+  协作面而非媒体面。详见 `docs/COLLAB-SERVER-DEPLOY.md`。
+
+
+## [3.9.2] — 2026-12-03
+
+> 3.9.2 下线备份与还原能力：删除 `dsh-backup`、`dsh-backup-plugin`、`restore` 三个
+> 子插件及其服务端、客户端 UI、配置组、清单行与测试面。仍被 `fix`、workspace
+> registry 使用的共享模块迁出 `src/backup`，避免删除时打断 `w2m-fix renumber`、
+> `session-reframe` 与 registry guard。3.9.1 的完整备份/还原实现已归档到
+> GitHub `archive/backup-restore-v3.9.1`（tag）与 `archive/backup-restore-3.9.1`
+> （branch），需要时可从归档恢复。
+
+### 移除备份与还原
+
+- **发布物**：删除 `./dsh-backup`、`./dsh-backup-plugin`、`./restore` 三个导出与
+  `w2m-backup` bin；`cordis.patch.yml` 删除对应三行，插件不再随包安装。
+- **服务端**：删除 `src/backup/`、`src/restore/`、`src/plugin/backup*.mjs`、
+  `lib/backup*.js`、`lib/restore.js` 与 `/api/w2m/backup/*` 路由注册。
+- **客户端**：删除侧边栏备份入口、主面板、归档标签页、解锁对话框及对应中英文文案
+  与 `.w2mBackup_*` 样式；surface 面收敛为 `gpw`、`desktop`、`journal`、`decisions`。
+- **配置中心**：删除 `dsh-backup`、`dsh-backup-plugin` 两个配置组，现为 8 组 /
+  91 字段 / 90 可写（`fleetKey` 只读）。
+- **测试**：删除 33 个备份/还原测试文件及备份专用 fixture、页面探针；受影响的
+  client-bundle、budget、config-center、loader-entry、registry、claims 套件按新
+  表面与模块路径更新。
+
+### 共享模块迁移
+
+- `src/backup/atomic.mjs` → `src/util/atomic.mjs`
+- `src/backup/workspace-registry-guard.mjs` → `src/util/workspace-registry-guard.mjs`
+- `src/backup/future-append.mjs`、`runtime-validate.mjs`、`renumber.mjs` →
+  `src/fix/` 下同名模块
+- 新增 `src/util/hash.mjs`，保留 `sha256Hex()`；`fix/renumber`、
+  `fix/session-reframe`、`fix/cli` 与 `scripts/workspace-registry-guard` 的 import
+  与注释路径同步更新。
+
+### 验证
+
+- 受影响套件定向回归：`agent-plugins`、`agent`、`config-center`、`fleet-target`
+  共 **250 tests / 248 pass / 2 skipped / 0 fail**（Windows，Node v24.21.0）。
+- `client-bundle` + `client-budget`：**99 tests / 99 pass / 0 fail**。
+- `loader-entry`：**12 tests / 12 pass / 0 fail**，含真实 Loader 装载、浏览器启动、
+  四表面与 decision/queue 探针。
+- `claims`、`moved-module-paths`、`heavy-suite-wiring`、`accepted-orphans`、
+  `tools-surface`：**68 pass / 4 skipped / 0 fail**（skipped 为无 Release 资产与
+  无网络的既有跳过）。
+- 发布门禁：lint **0 error**、mojibake clean、入口 **8/8**、打包 **702 files**；
+  `portable-plugins` **10/10 pass**。
+- 第一次 tag 发布暴露平台清单版本漂移：`.claude-plugin/plugin.json`、
+  `.claude-plugin/marketplace.json`、`codex/mcp-servers.toml` 仍钉在 3.9.1；
+  三处已同步为 3.9.2，`portable-plugins` **10/10 pass**。
+- 第二次 pre-flight 暴露两项发布门禁：`fix-renumber` 的三处 Harness 断言在无
+  Harness 的 Linux 主机按同一理由跳过，preflight 接受上限由 1 调整为 3；新增
+  `docs/acceptance/3.9.2/W2M-392-BACKUP-RESTORE-REMOVAL.json` 作为 3.9.2
+  发布线的验收证据。
+- 完整 `scripts/preflight.mjs`（367 个测试文件）由 `.github/workflows/release.yml`
+  在 Linux 上对 tag 执行通过后才发布。
+
+## [3.9.1] — 2026-12-03
+
+> 3.9.1 把「一键还原点」子插件并入 W2M 发布包：新增独立的 `restore` 插件行、
+> 手动/自动/导入三类还原点、还原计划与事务式写盘，并在 DSH 通用设置中增加
+> **一键还原点** 标签栏。3.9.0 的联合舰队 P0 能力与协议保持不变。
+
+### 一键还原点
+
+- **发布物**：`package.json` 新增 `./restore` 导出；`cordis.patch.yml` 新增 `restore`
+  行，**默认关闭**，保存到用户选择的文件夹，手动/自动各保留 2 份。在插件管理中
+  启用后，左侧栏「一键还原点」入口才出现；设置页标签栏始终可见，便于发现和启用。
+- **服务端**：`/api/w2m/restore-point` 下的 `health/status/estimate/create/plan/restore/
+  import/pick-root/pick-file/settings/auto/run` 路由，创建前确认 `create`，还原前确认
+  `restore`；还原前先生成计划并写 pre-restore 副本，失败可回滚。
+- **完整面板**：侧边栏「一键还原点」入口与主面板，支持立即创建、导入、按手动/自动/
+  导入分类查看、生成还原计划、确认还原和修改保存设置。
+- **DSH 通用设置**：设置页新增 **一键还原点** 标签栏，提供「立即备份」「一键还原」
+  「打开完整面板」三个快捷动作；一键还原先展示计划，再二次确认后才写盘。
+- **保留策略**：同一分类按文件名降序清理，避免同一时间戳下误删最新还原点。
+
+### 验证
+
+- `client-bundle`、`client-budget`、`restore-subplugin`、`loader-entry`、
+  `moved-module-paths`：**165 tests / 152 pass / 13 skipped / 0 fail**（Windows，
+  Node v24.21.0；skipped 为无 Harness 的宿主测试）。
+- `restore-subplugin` 覆盖发布子路径的完整路由、创建还原点、读取归档、生成计划与还原。
+
+## [3.9.0] — 2026-12-03
+
+> 3.9.0 把 3.9.0 P0 联合舰队协议切片收口为 minor：任务树、裁判独立性、六态门、
+> N+1 refine 与质量/返工路由信号。这些能力已在 3.8.3–3.8.9 分批交付并通过四机
+> P2P 验收；本版将版本号提升到 3.9.0，补齐发布说明与验收记录。**相对 3.8.9 的
+> 运行时行为不变**，无协议、数据面或配置格式变更。
+
+### 3.9.0 P0 能力（已在 3.8.x 交付，本版收口）
+
+- **任务树**：`w2m_joint_round action=analyze` 与 `w2m_joint_plan action=create`
+  接受 `task_tree_json`，父节点元数据向叶子继承，计划只暴露 metadata；旧 `steps`
+  形状不变。
+- **裁判独立性**：`judge_machine_id` 显式指定裁判；裁判不能生产候选
+  （`JOINT_JUDGE_CANNOT_PROPOSE`），裁判票缺失返回
+  `JOINT_JUDGE_SCORE_REQUIRED`，执行机自评只进 advisory，不参与排名。
+- **六态门**：`consistent/divergent/divergent-platform/partial/failed/unverifiable`
+  单点定义；`partial` 不打开评分并返回 `JOINT_SIX_STATE_PARTIAL`，补齐缺失结果后
+  可重试 close；`timeout/cancelled/degraded` 返回 `not_six_state:true`。
+- **N+1 refine**：`refine_ballots` 与 N+1 轮次按裁判票结算；历史
+  `winner/manual_quality_gated/all_unique/diff-sections-only` 仍被接受。
+- **路由信号**：`negotiateRoute` 消费 `history_quality_gain` 与
+  `history_rework_rate`，`routing_basis.rule` 标记
+  `quality_gain_and_rework_risk` 或 `divergence_rate_threshold`；样本不足仍走
+  `cold_start`。
+
+### 未包含
+
+- 不新增业务工具，不改变 20 个 `w2m_*` 工具的名称与 schema。
+- 不改变 P2P pool、relay 协议与 `webrtc-pool.json` 格式。
+- 旧 main 线上的 `tools/session/*` 与 `merge-plan.mjs` 未进入本版，它们不属于
+  3.9.0 P0 切片。
+
+### 验证
+
+- 定向 P0 套件：**97 tests / 21 suites / 97 pass / 0 fail**（Windows，Node v24.21.0）。
+- `release:check`：5 处版本、CHANGELOG、验收记录与打包树一致。
+- 3.8.9 四机 P2P 验收矩阵仍适用（运行时代码相同）：4/4 在线、3 对 peer、6/6 双向
+  probe。
+
 ## [3.8.9] — 2026-12-02
 
 > 3.8.9 是 P2P 配置收敛与全舰队验收版本：把 WebRTC pool 配置从会被 profile 收敛脚本

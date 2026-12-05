@@ -227,81 +227,6 @@
         # Empty = <DSH_HOME>/xclient/dsh-fix-state.json, the per-session repair counter.
         statePath: ''
 
-    # 备份&还原 (dsh-backup): the scheduled, content-addressed repository engine -- the 22:00 timer (default
-    # Asia/Shanghai) and the `POST /api/w2m/backup/run` route the panel calls. The engine keeps sealed/plaintext
-    # repository state, rotation and the panel routes; docs/BACKUP-DESIGN.md is its protocol.
-    #
-    # It ships `disabled: true`: this is the first W2M row whose timer WRITES to disk unattended, so it must be
-    # discoverable in the plugin manager and turned on by an explicit operator action -- not arrive with the package.
-    # Enabling the row is the decision; `ctx.effect` guarantees its timer dies with the row.
-    # Offline CLI: `w2m-backup` (`run` / `status` / `scan` / `list` / `gc` / `selftest`).
-    # Archive tool surface (a separate, stateless row): docs/BACKUP-SUBPLUGIN.md.
-    - id: dsh-backup
-      name: '@twinsearth/w2m-dsh-plugin/dsh-backup'
-      disabled: true
-      config:
-        backupDir: 'D:\DeepSeekHarness\BackUP'
-        backupTimes: ['22:00:00']
-        backupTimeZone: Asia/Shanghai
-        backupScope: all
-        keepOldPerSession: 10
-        # 整文件副本上限（MB）：oldFormat=full 时单个会话文件超过 300 MB 需显式「特批」才会写入；0 = 不设上限。
-        backupFullCopyMaxMb: 300
-        # old/ 总量不设上限（用户决定）：每增加 10 GB 只提醒一次，由用户决定是否手动清理（w2m-backup gc）；0 = 关闭提醒。
-        backupOldUsageReminderGb: 10
-        # v3.5.1 内存与启动安全：漏槽补跑默认不在挂载路径自动执行（只记 pending_catch_up 并排下一槽）；
-        # 显式人工 run（面板/CLI）或下一槽才跑。设 true 恢复旧行为（仍在 12 小时窗口内，且延迟到挂载栈外）。
-        backupCatchUpOnStart: false
-        # v3.5.1 内存护栏上限（MB）：引擎在物化大文件前检查 heapUsed，超出则以 BACKUP_MEMORY_GUARD 命名拒绝而非 OOM；0 = 关闭。
-        backupMaxHeapMb: 1536
-        # 每次成功的定时备份后异步跑一次 G5 运行时终审并写缓存（面板默认显示最新记录；off 可关闭）。
-        backupRuntimeVerify: nightly
-        # P0/P3: registry/config/state and the w2m restore copies are on by default - a backup without them cannot
-        # rebuild a usable home or undo a bad restore. Restore copies carry their own larger, non-refusing caps.
-        backupScopes: ['sessions', 'attachments', 'registry', 'config', 'state', 'restore_copies']
-        # P1: credentials are OFF by default; turn on only when the repository itself is trusted.
-        backupIncludeSecrets: false
-        # 字面兼容需求 3：被替换的旧版本除记录外再写一份整文件加密副本（old/<ws>/<sid>/…json.enc）。
-        # 代价：每个被替换版本在去重块之外多占一份整文件字节；不想要时改成 records。
-        backupOldFormat: full
-        # §25.0 用户最终决定：默认不加密（none = DEK 明文在 keys.json；任何人读到仓库目录即可还原）。
-        # 想要账户/机器/PIN 保护时改成 sealed（会在新建仓库时写 account/machine/password 信封）。
-        backupEncryption: none
-        # §25 账户 ID 绑定解锁（用户决定）：只读取账户唯一识别码做比对，一致免密放行；不是机密性路径。
-        # 只对 sealed 仓库生效；none 仓库永不绑定（它本来就不需要凭据）。
-        backupAccountBinding: true
-
-    # 备份&还原 · 独立挂载 (dsh-backup-plugin): the **stateless archive tool surface** as its own row -- the six
-    # `backup_*` tools (`status` / `list` / `create` / `verify` / `restore` / `import_session_zip`) whose backups are
-    # self-contained ZIP files rather than a repository.
-    #
-    # It mounts NO timer, NO panel route and NO repository: every call reads or writes exactly one archive. That is
-    # why it **coexists** with the `dsh-backup` row above instead of replacing it -- one scheduler/repository plus one
-    # on-demand archive surface, with no second timer and no duplicate route to conflict with. The older
-    # `BACKUP_ALREADY_MOUNTED` rule was about two *repository* mounts; this row has no repository to double-mount.
-    #
-    # It ships `disabled: true`: a tool surface that writes archives, and can restore one over a project, must not
-    # arrive because someone installed the fleet plugin. Enabling it is the operator's decision.
-    # Docs: docs/BACKUP-SUBPLUGIN.md. Protocol: docs/BACKUP-DESIGN.md.
-    - id: dsh-backup-plugin
-      name: '@twinsearth/w2m-dsh-plugin/dsh-backup-plugin'
-      disabled: true
-      config:
-        # Empty = resolve the default, <DSH_HOME>/backups/w2m-dsh-backup-plugin. Set a path to collect archives elsewhere.
-        backupRoot: ''
-        includeProject: true
-        includeSessions: true
-        includeProfile: false
-        # 0 = keep every archive; the archive engine prunes only when this is a positive integer.
-        keepBackups: 0
-        # Per-entry size cap (64 MiB): a larger project file is reported as skipped, never truncated.
-        maxFileBytes: 67108864
-        # Uncompressed archive ceiling (2 GiB). The container is not Zip64; a larger selection is refused before
-        # a corrupt 32-bit offset could be written. Raise only up to just under 4 GiB.
-        maxTotalBytes: 2147483648
-        # Import ZIP ceiling (256 MiB), checked before the file is read; the panel applies the same cap to uploads.
-        maxImportBytes: 268435456
-
     # P2P 优先传输层 · WebRTC (dsh-p2p-webrtc): an opt-in second transport stack. It is **not** a
     # replacement for the UDP punch or the relay: `deliver.mjs` still owns dispatch, and the row
     # ships disabled. Enabling it requires an external WebRTC engine process (`providerCommand`)
@@ -338,6 +263,11 @@
         deviceKeyFile: ''
         allowCreateDeviceKey: false
         # An executable that speaks the JSON-line provider protocol in docs/P2P-WEBRTC.md.
+        # Resolution is machine-local: an explicit local absolute path is kept, a bare name
+        # resolves via PATH, and the launcher probes the DSH install layout / Doubao runtime /
+        # PATH as fallbacks. An absolute path copied from another machine's profile is stripped
+        # at setup/write time (never persisted); the row then carries an internal `providerHint`
+        # ({source, resolved_by:'machine_local', reason, original_basename}) with no foreign path.
         providerCommand: ''
         providerArgs: []
         providerCwd: ''

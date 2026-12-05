@@ -303,66 +303,6 @@ export async function bootPage({ url, executable, settleMs = 45_000 }) {
       };
     })())`);
     report.surfaces = typeof surfacesRead === 'string' ? JSON.parse(surfacesRead) : null;
-    if (process.env.W2M_SURFACES_PROBE === '1') {
-      // The row-enablement direction, driven in the page: `W2M_SURFACES_PROBE=1` makes the caller enable
-      // the archive row in its throwaway profile. This reads the panel and, when the archive surface is
-      // available, opens its tab and checks the archive view is the page body.
-      const read = async (expression) => {
-        const value = await evaluate(`JSON.stringify((() => { ${expression} })())`);
-        return value === null ? null : JSON.parse(value);
-      };
-      // v3.5.7: the archive row has no entry of its own, so the backup seat is the door it opens. With the
-      // repository row disabled that seat must read 「归档备份」 -- the repository label would promise a
-      // backend this profile does not have. Read it before the click switches the main page.
-      const seat = await read(`
-        const b=document.querySelector('[data-w2m-backup-sidebar]');
-        if(b===null)return{found:false};
-        const row=b.closest('.w2mBackup_sideEntry') ?? b.parentElement ?? b;
-        const text=(row.innerText || row.textContent || '').trim();
-        return {found:true, text:text.slice(0,120), archiveLabel:(text.match(/归档备份/g)??[]).length, backupLabel:(text.match(/备份&还原/g)??[]).length};
-      `);
-      const opened = await read(`const b=document.querySelector('[data-w2m-backup-sidebar]'); if(b===null)return{found:false}; b.click(); return{found:true};`);
-      await new Promise((resolve) => setTimeout(resolve, 900));
-      const panel = await read(`
-        const p=document.querySelector('[data-w2m-backup-panel="page"]');
-        const archiveTab=document.querySelector('[data-w2m-backup-tab="archive"]');
-        return {panel:p!==null, tabs:document.querySelector('[data-w2m-backup-tabs]')!==null, archiveTab:archiveTab!==null, active:archiveTab?.getAttribute('aria-selected')??null};
-      `);
-      const clicked = await read(`const b=document.querySelector('[data-w2m-backup-tab="archive"]'); if(b===null)return{clicked:false}; b.click(); return{clicked:true};`);
-      await new Promise((resolve) => setTimeout(resolve, 700));
-      // One real archive in the throwaway home, created from the page, then verified from the page: the
-      // tab's whole loop, not just its first paint.
-      const created = await read(`const b=document.querySelector('[data-w2m-archive-action="create"]'); if(b===null)return{clicked:false}; b.click(); return{clicked:true};`);
-      await new Promise((resolve) => setTimeout(resolve, 2_500));
-      const listed = await read(`
-        return {
-          rows: document.querySelectorAll('[data-w2m-archive-row]').length,
-          verifyButtons: document.querySelectorAll('[data-w2m-archive-action="verify"]').length,
-          planButtons: document.querySelectorAll('[data-w2m-archive-action="plan"]').length,
-        };
-      `);
-      const verified = await read(`const b=document.querySelector('[data-w2m-archive-action="verify"]'); if(b===null)return{clicked:false}; b.click(); return{clicked:true};`);
-      await new Promise((resolve) => setTimeout(resolve, 1_500));
-      const verifiedCard = await read(`
-        const card=document.querySelector('[data-w2m-archive-verify="true"]');
-        return {
-          present:card!==null,
-          counts:[...document.querySelectorAll('[data-w2m-archive-count]')].map((x)=>x.getAttribute('data-w2m-archive-count')),
-          text:(card?.innerText ?? '').slice(0,240),
-        };
-      `);
-      const archive = await read(`
-        const status=document.querySelector('[data-w2m-archive-status="true"]');
-        return {
-          status:status!==null,
-          create:document.querySelector('[data-w2m-archive-create="true"]')!==null,
-          import:document.querySelector('[data-w2m-archive-import="true"]')!==null,
-          repoStatus:document.querySelector('[data-w2m-backup-panel="status"]')!==null,
-          markers:[...document.querySelectorAll('[data-w2m-surface]')].map((node)=>node.getAttribute('data-w2m-surface')),
-        };
-      `);
-      report.surfacesProbe = { seat, opened, panel, clicked, created, listed, verified, verifiedCard, archive };
-    }
     if (process.env.W2M_CAPABILITY_PROBE === '1') {
       const read = async (expression) => {
         const value = await evaluate(`JSON.stringify((() => { ${expression} })())`);
@@ -652,63 +592,6 @@ export async function bootPage({ url, executable, settleMs = 45_000 }) {
       const opsGone = await read(`return {closed:document.querySelector('.w2mGpw_fullPage')===null};`);
       report.gpwSidebarPin = { pinDefault, pinButton, pinClicked, pinned, unpinClicked, unpinned, repinClicked, repinned };
       report.opsProbe = { opsOpened, opsPanel, opsActionsTab, opsFleetVersion, opsQueueTab, opsQueueSection, opsClosed, opsGone };
-      // v3.4.9: the backup entry and the page it switches to. The opt-in probes enable the backup row in the
-      // installed copy (see `W2M_DECISION_PROBE` / `W2M_BACKUP_PROBE`), so the panel reads live host state; the
-      // four action markers and the log are what this step measures, not the host routes (those have their own
-      // suites). The seat must show ONE label: the component draws icon + text, so a host-side label would print
-      // the text twice in the same row ("备份&还原 备份&还原"). Read the enclosing row and count.
-      const backupSeatText = await read(`
-        const b=document.querySelector('[data-w2m-backup-sidebar]');
-        if(b===null) return {found:false};
-        const row=b.closest('.w2mBackup_sideEntry') ?? b.parentElement ?? b;
-        const text=(row.innerText || row.textContent || '').trim();
-        const count=(text.match(/备份&还原/g) ?? []).length;
-        return {found:true, text:text.slice(0,120), count};
-      `);
-      const backupOpened = await read(`const b=document.querySelector('[data-w2m-backup-sidebar]'); if(b===null)return{found:false}; b.click(); return{found:true};`);
-      await new Promise((resolve) => setTimeout(resolve, 900));
-      const backupPanel = await read(`
-        const p=document.querySelector('[data-w2m-backup-panel]');
-        return {
-          open: p!==null,
-          title: (document.querySelector('.w2mBackup_title')?.textContent ?? null),
-          actions: [...document.querySelectorAll('[data-w2m-backup-action]')].map((x) => x.getAttribute('data-w2m-backup-action')),
-          cards: p===null?0:p.querySelectorAll('.w2mBackup_card').length,
-          hasUnlock: (p?.querySelector('[data-w2m-backup-unlock]') ?? null)!==null,
-          text: (p?.innerText ?? '').slice(0, 240),
-        };
-      `);
-      report.backupProbe = { backupOpened, backupPanel };
-      // v3.4.9: the four one-click handlers must be wired even when the row is disabled: each click attempts its
-      // route, gets the route-missing refusal, and records it in the log area without taking the page down.
-      const backupClicks = [];
-      for (const action of ['run', 'restore', 'archive', 'verify']) {
-        const clicked = await read(`const b=document.querySelector('[data-w2m-backup-action="${action}"]'); if(b===null)return{action:'${action}',clicked:false}; b.click(); return{action:'${action}',clicked:true};`);
-        await new Promise((resolve) => setTimeout(resolve, 700));
-        backupClicks.push(clicked);
-      }
-      // v3.5.0/P1: the two scope entries must exist too. `backup-active` works without the session list (the
-      // scan route is missing on a disabled row, so its click reaches the run route and logs the refusal);
-      // `backup-selected` must be visibly disabled because there is nothing to pick without a scan.
-      const scopeActions = await read(`
-        const read = (id) => {
-          const b = document.querySelector('[data-w2m-backup-action="' + id + '"]');
-          return b === null ? null : { disabled: b.disabled === true || b.getAttribute('aria-disabled') === 'true', label: b.textContent };
-        };
-        return { selected: read('backup-selected'), active: read('backup-active'), pickers: document.querySelectorAll('[data-w2m-backup-pick]').length, scanState: document.querySelector('[data-w2m-backup-scan-state]')?.getAttribute('data-w2m-backup-scan-state') ?? null };
-      `);
-      const activeClick = await read(`const b=document.querySelector('[data-w2m-backup-action="backup-active"]'); if(b===null)return{action:'backup-active',clicked:false}; b.click(); return{action:'backup-active',clicked:true};`);
-      await new Promise((resolve) => setTimeout(resolve, 700));
-      backupClicks.push(activeClick);
-      const backupLog = await read(`
-        const rows=[...document.querySelectorAll('.w2mBackup_logRow')];
-        return {
-          rows: rows.length,
-          text: rows.map((row) => row.innerText).join(' | ').slice(0, 400),
-          panelStillOpen: document.querySelector('[data-w2m-backup-panel]')!==null,
-        };
-      `);
-      report.backupProbe = { backupOpened, backupPanel, backupClicks, backupLog, scopeActions, backupSeatText };
       await evaluate(`
         (async () => {
           const r = await fetch('/api/w2m/decisions?includeArchived=1');
@@ -877,50 +760,6 @@ export async function bootPage({ url, executable, settleMs = 45_000 }) {
       await new Promise((resolve) => setTimeout(resolve, 300));
       const closeState = await read(`return {closed:document.querySelector('[data-w2m-jq-drawer]')===null};`);
       report.queueJournalProbe = { chip, diagnostics, diagnosticsRoute, dismissed, focused, typed, saved, opened, drawer, cleared, restored, afterRestore, closed, closeState };
-    }
-    // v3.5.x: the unlock dialog probe. It is independent of the decision-center probe because the backup
-    // panel lives on the session-less left sidebar: its seat and main page are visible on the landing page,
-    // while the decision probe's GPW launcher/composer checks need an open conversation.
-    if (process.env.W2M_BACKUP_PROBE === '1') {
-      const read = async (expression) => {
-        const value = await evaluate(`JSON.stringify((() => { ${expression} })())`);
-        return value === null ? null : JSON.parse(value);
-      };
-      const backupOpened = await read(`const b=document.querySelector('[data-w2m-backup-sidebar]'); if(b===null)return{found:false}; b.click(); return{found:true};`);
-      await new Promise((resolve) => setTimeout(resolve, 900));
-      const backupPanel = await read(`
-        const p=document.querySelector('[data-w2m-backup-panel="page"]');
-        return {
-          open: p!==null,
-          title: (document.querySelector('.w2mBackup_title')?.textContent ?? null),
-          unlockCard: document.querySelector('[data-w2m-backup-panel="unlock"]')!==null,
-          trigger: document.querySelector('[data-w2m-backup-unlock-open]')!==null,
-          tabs: document.querySelector('[data-w2m-backup-tabs]')!==null,
-          archiveTab: document.querySelector('[data-w2m-backup-tab="archive"]')!==null,
-        };
-      `);
-      const unlockOpened = await read(`const b=document.querySelector('[data-w2m-backup-unlock-open]'); if(b===null)return{found:false}; b.click(); return{found:true};`);
-      await new Promise((resolve) => setTimeout(resolve, 500));
-      const unlockDialog = await read(`
-        const d=document.querySelector('[data-w2m-backup-unlock-dialog]');
-        const o=document.querySelector('[data-w2m-backup-unlock-overlay]');
-        return {
-          found: d!==null,
-          role: d?.getAttribute('role') ?? null,
-          ariaModal: d?.getAttribute('aria-modal') ?? null,
-          labelledBy: d?.getAttribute('aria-labelledby') ?? null,
-          overlay: o!==null,
-          optionA: d!==null && d.querySelector('[data-w2m-backup-unlock-dialog-local]')!==null,
-          command: (d?.querySelector('[data-w2m-backup-unlock-command]')?.textContent ?? '').trim(),
-          copy: d!==null && d.querySelector('[data-w2m-backup-unlock-copy]')!==null,
-          refresh: d!==null && d.querySelector('[data-w2m-backup-unlock-refresh]')!==null,
-          passwordFields: d===null ? 0 : d.querySelectorAll('input[type="password"], input[type="text"], textarea').length,
-        };
-      `);
-      await read(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true})); return{sent:true};`);
-      await new Promise((resolve) => setTimeout(resolve, 500));
-      const unlockClosed = await read(`return {closed: document.querySelector('[data-w2m-backup-unlock-dialog]')===null, overlayGone: document.querySelector('[data-w2m-backup-unlock-overlay]')===null};`);
-      report.backupProbe = { backupOpened, backupPanel, unlockOpened, unlockDialog, unlockClosed };
     }
     socket.close();
     return report;

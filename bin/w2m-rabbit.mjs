@@ -128,6 +128,14 @@ TURN credentials (optional, coturn REST API):
                          Never printed; only the boolean secret_configured appears in status.
   --turn-ttl-seconds <n> Credential lifetime. Default 3600, clamped to 60..86400.
 
+Joint PlanB relay fallback (v3.9.5, control plane only):
+  --joint-relay-fallback <off|auto>
+                         auto (default): persist signed control frames under <state>/joint and
+                         advertise joint-relay-v1; only used when P2P is not ready.
+                         off: no /v1/joint routes and no advertised feature.
+                         The relay never carries proposal text, rationale, artifacts, logs or
+                         patches; those stay on the git content plane.
+
 Tuning:
   --heartbeat-ms <n>     Expected heartbeat interval. Default 10000.
   --grace-ms <n>         Extra grace before a silent lease is expired. Default 30000.
@@ -192,6 +200,8 @@ try {
       'turn-url': { type: 'string', multiple: true },
       'turn-secret': { type: 'string' },
       'turn-ttl-seconds': { type: 'string' },
+      // v3.9.5: control-plane-only PlanB fallback. Default auto; off keeps legacy relays unchanged.
+      'joint-relay-fallback': { type: 'string' },
       'no-persist': { type: 'boolean', default: false },
       json: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
@@ -436,6 +446,12 @@ if (turnUrls.length > 0 || (turnSecret !== undefined && turnSecret !== '')) {
   turn = { urls: turnUrls, secret: turnSecret, ttlSeconds: ttl };
 }
 
+const jointRelayFallbackRaw = values['joint-relay-fallback'] ?? 'auto';
+if (jointRelayFallbackRaw !== 'off' && jointRelayFallbackRaw !== 'auto') {
+  fail(`--joint-relay-fallback must be off or auto, got ${JSON.stringify(jointRelayFallbackRaw)}`);
+}
+const jointRelayFallback = jointRelayFallbackRaw;
+
 const stateDir = resolveStateDir(values.state, 'rabbit');
 // Diagnostics go to stderr, data goes to stdout. `--json` promises one machine
 // readable line on stdout, so the pairing-code rotation notice must not land
@@ -489,6 +505,7 @@ if (isMainModule(import.meta.url)) {
       runtimeReapIntervalMs,
       mergeWorker,
       turn,
+      jointRelayFallback,
       // v3.0.0: undefined keeps the relay single-node; a normalized config enables the peer routes
       // and the 1-hour/random-boot sync scheduler.
       cluster,

@@ -3,15 +3,12 @@
  *
  * On 2026-11-21 a drill cleanup deleted table rows with ad-hoc JSON surgery and left the matching ids in
  * `global.workspaceIds`. One dangling id made the DSH `workspaceController` fail to mount, so **every**
- * workspace operation stopped. The repair path now lives in `src/backup/workspace-registry-guard.mjs`, and
- * registry writes belong to the modules that maintain the invariants:
+ * workspace operation stopped. The repair path now lives in `src/util/workspace-registry-guard.mjs`, and
+ * registry writes belong to the module that maintains the invariants:
  *
- *   * `src/backup/registry.mjs` — plan/atomic write/read-back (the one writer),
- *   * `src/backup/register.mjs` — pre-restore *copies* of the document,
- *   * `src/backup/restore.mjs` — pre-restore *copies* of the document,
- *   * `src/backup/workspace-registry-guard.mjs` + `scripts/workspace-registry-guard.mjs` — the repairer.
+ *   * `src/util/workspace-registry-guard.mjs` + `scripts/workspace-registry-guard.mjs` — the repairer.
  *
- * Anything else must go through those modules. This file reads the tree and fails if a write-like call and
+ * Anything else must go through that guard. This file reads the tree and fails if a write-like call and
  * `workspace.json` appear together anywhere else. It is deliberately textual: the point is to catch the
  * "quick script" that bypasses the protocol, which is exactly the shape that broke a live installation.
  */
@@ -26,10 +23,7 @@ const REPO = dirname(dirname(fileURLToPath(import.meta.url)));
 const SCAN = ['src', 'scripts', 'bin', 'tools'];
 const EXT = new Set(['.mjs', '.js', '.cjs', '.ps1']);
 const ALLOWED = new Set([
-  'src/backup/registry.mjs',
-  'src/backup/register.mjs',
-  'src/backup/restore.mjs',
-  'src/backup/workspace-registry-guard.mjs',
+  'src/util/workspace-registry-guard.mjs',
   'scripts/workspace-registry-guard.mjs',
 ]);
 const WRITE = /\b(writeFileSync|writeFile|appendFileSync|appendFile|copyFileSync|renameSync|rmSync|unlinkSync|openSync)\b/gu;
@@ -68,7 +62,7 @@ describe('workspace registry write policy', () => {
     assert.deepEqual(
       offenders,
       [],
-      'a write-like call touches workspace.json outside the registry modules — route it through src/backup/registry.mjs (or the guard) instead:\n' + offenders.join('\n'),
+      'a write-like call touches workspace.json outside the registry guard — route it through src/util/workspace-registry-guard.mjs instead:\n' + offenders.join('\n'),
     );
   });
 
@@ -89,7 +83,7 @@ describe('workspace registry write policy', () => {
   });
 
   it('the repairer keeps rows and only drops dangling ids', () => {
-    const source = readFileSync(join(REPO, 'src/backup/workspace-registry-guard.mjs'), 'utf8');
+    const source = readFileSync(join(REPO, 'src/util/workspace-registry-guard.mjs'), 'utf8');
     assert.match(source, /keptIds\.push\(row\)/u, 'an unlisted row must be appended, never dropped');
     assert.match(source, /bak-guard-/u, 'a repair must back the document up first');
     assert.match(source, /inspectWorkspaceRegistry\(dshHome\)/u, 'a repair must re-inspect and converge');

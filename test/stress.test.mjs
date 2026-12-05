@@ -230,7 +230,6 @@ function envelopeFor(task, machineId, over = {}) {
     fingerprint_error: null,
     head_commit: BASE_COMMIT,
     dirty_before: false,
-    command_argv: ARGV,
     command_hash: CMD_HASH,
     shell_id: SHELL_ID,
     started_at: '2026-10-07T12:00:00Z',

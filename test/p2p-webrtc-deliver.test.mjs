@@ -161,6 +161,21 @@ describe('deliver.mjs WebRTC transport scheduling', () => {
     await deliver.closeP2P();
   });
 
+  it('does not dial itself when the dispatcher and the executor are the same machine', async () => {
+    const pool = fakePool();
+    const { deliver } = makeDeliver(pool);
+    deliver.attachWebRtc();
+    const mark = await deliver.planDirectDelivery({
+      ...offer('self-1'),
+      origin_machine_id: 'machine-b',
+    });
+    assert.equal(mark.path, null);
+    assert.equal(mark.asked, false);
+    assert.equal(mark.error, null);
+    assert.equal(pool.sent.length, 0, 'a self-dispatch must not reach the pool');
+    await deliver.closeP2P();
+  });
+
   it('retries a missing ack up to the attempt cap and reports a named failure', async () => {
     const pool = fakePool({ ack: false });
     const { deliver } = makeDeliver(pool);

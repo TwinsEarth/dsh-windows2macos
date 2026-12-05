@@ -1,0 +1,132 @@
+{
+  "version": "3.9.9",
+  "case": "W2M-399-RECEIPTS-CLOSURE",
+  "task_id": "W2M-399-RECEIPTS-CLOSURE-2026-12-05",
+  "requirement": "Close the joint relay receipt loop without adding transport surface: publish a ballot too large for one frame as reassembled pages under a single full-ballot digest and refuse a tally while a page is missing; make close report the machines that never answered instead of a hardcoded empty list and make the receiver refuse a close that contradicts ballots it already holds; acknowledge report receipt and summarise it as pending/partial/complete; bind a merge announcement to the local final plan, the local approval hash, the stage and an expiry, and require a merge result to answer an announcement; carry a transport lease that says a machine is still pulling and never moves a round's status; derive success/partial/blocked from the same rule tallyRound uses. Frame bodies stay a strict allowlist, so the close verdict is recorded only in local round state.",
+  "commands": [
+    ["node", "--test", "test/joint-relay-receipts-399.test.mjs"],
+    ["node", "--test", "test/joint-relay.test.mjs"],
+    ["npm", "run", "test:all"],
+    ["node", "--test", "test/evidence.test.mjs"],
+    ["node", "scripts/check-entrypoints.mjs"],
+    ["git", "-c", "core.whitespace=cr-at-eol", "diff", "--check"],
+    ["npm", "run", "pack"],
+    ["npm", "run", "pack", "--", "--check", "dist/twinsearth-w2m-dsh-plugin-3.9.9.tgz"]
+  ],
+  "version_face": "package.json, plugin.json, .claude-plugin/plugin.json, .claude-plugin/marketplace.json, codex/mcp-servers.toml and src/relay/joint-relay.mjs JOINT_RELAY_MIN_PLUGIN_VERSION all report 3.9.9",
+  "executor": "agent",
+  "kind": "positive",
+  "executed_at": "2026-12-05T11:48:00+08:00",
+  "reproduce": "node --test test/joint-relay-receipts-399.test.mjs; node --test test/joint-relay.test.mjs; npm run test:all; npm run pack -- --check dist/twinsearth-w2m-dsh-plugin-3.9.9.tgz",
+  "machines": ["TOFUTURE"],
+  "result": {
+    "outcome": "pass_for_3.9.9_scope",
+    "assertions": {
+      "new_tests": {
+        "file": "test/joint-relay-receipts-399.test.mjs",
+        "cases": 38,
+        "fail": 0,
+        "breakdown": {
+          "ballot_paging": 8,
+          "report_ack": 4,
+          "merge_gate": 6,
+          "heartbeat_liveness_lag": 5,
+          "outcome_semantics": 5,
+          "publishers": 6,
+          "service_entry": 4
+        }
+      },
+      "joint_and_relay_suites": { "files": 53, "tests": 612, "pass": 611, "fail": 0, "skipped": 1 },
+      "full_local_regression": {
+        "files": 400,
+        "tests": 5078,
+        "suites": 1135,
+        "pass": 5047,
+        "fail": 2,
+        "skipped": 29,
+        "duration_ms": 615932.2395,
+        "log": "tmp/2026-12-05/test-all-399-v2.log",
+        "note": "run with D:\\Program Files\\Git\\cmd prepended to PATH. Both failures were triaged and are not code defects in this version: (1) acceptance evidence rejected docs/acceptance/3.9.8/W2M-398-RECEIVER-VERIFICATION.json, which used a record shape this repo's validateEvidence does not accept; the 3.9.8 and 3.9.9 records were rewritten to the evidence shape and test/evidence.test.mjs now passes 6/6. (2) m3-workflow 'merges disjoint changes' failed because E:\\tmp\\wt-root still held task-a/task-b from an aborted earlier run; createWorktree cannot reuse an existing directory, and the same file passes 2/2 in a clean TMP root (tmp/2026-12-05/m3-temp)."
+      },
+      "ballot_paging": {
+        "page_max_items": 16,
+        "page_max_bytes": 4096,
+        "page_max_pages": 256,
+        "digest": "sha256(canonicalJson({ballot_id, items})) over the whole ballot; every page carries the same value",
+        "legacy_digest": "pages === 1 also accepts sha256(JSON.stringify({ballot_id, page:1, pages:1, items})) so a 3.9.8 publisher still lands",
+        "out_of_order": "held, not refused; waiting_for lists the missing pages",
+        "duplicate_page": "byte-identical retry is accepted, any byte change is JOINT_BALLOT_PAGE_CONFLICT",
+        "hash_mismatch": "JOINT_BALLOT_PAGE_HASH_MISMATCH drops the whole ballot, never half of it",
+        "tally_gate": "publishTally refuses JOINT_BALLOT_INCOMPLETE while incompleteBallots() is non-empty"
+      },
+      "close_semantics": {
+        "required_machines": "mirrors tallyRound: the judge alone when a judge exists, every non-abandoned participant otherwise",
+        "missing_machines": "non-abandoned participants with neither a final nor an advisory ballot, i.e. machines that never answered; the frame carries at most 16",
+        "receiver_check": "one-directional: a declared-missing machine whose ballot we hold is JOINT_CLOSE_MISSING_MACHINES_MISMATCH; the reverse is recorded as lagging",
+        "check_order": "runs first in the close branch, before any content fetch or state change, so a refused close leaves no side effect",
+        "blocked": "the tally this round supports would be refused: a required final ballot is absent and the pool is below two deciding ballots",
+        "partial": "a decision exists but the evidence is short (a partial tally on record, or a participant never answered)",
+        "success": "every non-abandoned participant answered",
+        "quorum_rule": "judge present: only the judge's ballot is required; no judge: a short pool needs at least two deciding ballots (JOINT_SCORE_QUORUM)",
+        "min_votes_role": "reported for the published-tally cross-check, not used to veto a round",
+        "ack_lag_role": "never part of the verdict"
+      },
+      "report_ack": {
+        "scope": "participants only, and only for a report this machine has",
+        "idempotent": "a repeated identical ack is reused; a changed ack is JOINT_REPORT_ACK_CONFLICT",
+        "states": ["pending", "partial", "complete"],
+        "content_missing": "answering machines that could not read the content are counted separately; answered is not complete"
+      },
+      "merge_gate": {
+        "announce": "initiator only; bound to the local final plan hash, the local approval sha256, the stage and the expiry in ms",
+        "rejections": [
+          "JOINT_MERGE_NOT_INITIATOR",
+          "JOINT_MERGE_PLAN_MISMATCH",
+          "JOINT_MERGE_APPROVAL_MISSING",
+          "JOINT_MERGE_APPROVAL_MISMATCH",
+          "JOINT_MERGE_APPROVAL_STAGE",
+          "JOINT_MERGE_APPROVAL_EXPIRY_MISMATCH",
+          "JOINT_MERGE_APPROVAL_EXPIRED",
+          "JOINT_MERGE_UNKNOWN",
+          "JOINT_MERGE_RESULT_INVALID",
+          "JOINT_MERGE_RESULT_CONFLICT"
+        ],
+        "result_rule": "merged requires a 40-hex commit and tests.failed === 0; conflict/blocked allow a null commit",
+        "execution": "the merge itself still runs in the relay merge worker; the plugin publishes the announcement and enforces the gate"
+      },
+      "heartbeat": {
+        "effect": "writes relay_heartbeats only; round.status is never changed by a lease",
+        "monotonic": "a late frame never rewinds a newer offset",
+        "liveness": ["alive", "stale", "terminal"],
+        "interval_ms": 60000,
+        "lease_ms": 30000,
+        "grace": 2
+      },
+      "defects_found_and_fixed": [
+        "3.9.8 relay ballots never landed: the consumer mapped items to an array and addBallot/validateScores only accept an id-keyed object without verdict/reason_code fields, so every ballot was rejected with JOINT_SCORES_INVALID. 3.9.9 builds the id-keyed map; this is the first version in which a relay ballot actually lands.",
+        "publishMergeReady/publishMergeResult accepted 7-40 hex commits while the wire COMMIT_RE requires exactly 40: a short sha would upload content and then emit a frame every receiver rejects. Both tightened to 40.",
+        "the close contradiction check originally ran after the content fetch and apply; it now runs first so a refused close leaves no side effects."
+      ],
+      "min_plugin_version": {
+        "value": "3.9.9",
+        "why": "a 3.9.8 receiver cannot apply any relay ballot (see defects), so admitting it to a round only moves the failure from open-time to the first vote. The gate refuses at JOINT_RELAY_PEER_UNSUPPORTED (HTTP 422) and is enforced by src/relay/joint-relay.mjs, not merely displayed.",
+        "deployment_consequence": "the whole fleet must be on 3.9.9 before a joint round forms"
+      },
+      "package": {
+        "path": "dist/twinsearth-w2m-dsh-plugin-3.9.9.tgz",
+        "files": 770,
+        "published": false,
+        "integrity": "dist/SHA256SUMS records the final size and sha256; node scripts/pack.mjs --check reproduces the archive byte for byte"
+      },
+      "release_actions": "none: no push, tag, npm publish, GitHub Release, Packages publish or marketplace publication"
+    },
+    "not_yet_accepted": {
+      "real_run": "no real multi-machine relay-only PlanB run exercising paged ballots over a live relay",
+      "merge_worker": "no production merge-worker run driven by an announceMerge call",
+      "tool_surface": "announceMerge/reportMergeResult are service methods but no MCP tool calls them yet",
+      "key_distribution": "no five-machine ACL or public-key coverage measurement",
+      "deployment": "nothing was deployed: two production relays still run 3.9.7 and the third 3.9.8",
+      "unconfirmed_decisions": "the minimum plugin version bump to 3.9.9 means the whole fleet must upgrade before a round forms, and that operational consequence has not been confirmed by the user"
+    }
+  }
+}

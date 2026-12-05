@@ -207,7 +207,8 @@ describe('Phase 2 server wiring: feature bits and peer routes', () => {
 
 describe('Phase 2 server wiring: chat persistence through the HTTP handler', () => {
   it('a posted message is written to <state>/chat and is served again after a restart', async () => {
-    const a = await startRelay('w2m-phase2-chat-');
+    // The durable on-disk engine is the written-waiver `exempt` path; the relay default `off` touches no disk.
+    const a = await startRelay('w2m-phase2-chat-', { chatStoreMode: 'exempt' });
     let restarted = null;
     try {
       const token = await pairDevice(a, 'm-a');
@@ -223,7 +224,7 @@ describe('Phase 2 server wiring: chat persistence through the HTTP handler', () 
 
       await a.relay.close();
       // The same state directory as the first relay, not a fresh one: this is the restart the operator sees.
-      const second = createRelayServer({ stateDir: a.stateDir, logger: null, operatorToken: OP });
+      const second = createRelayServer({ stateDir: a.stateDir, logger: null, operatorToken: OP, chatStoreMode: 'exempt' });
       const info = await second.listen({ host: '127.0.0.1', port: 0 });
       restarted = { relay: second, stateDir: a.stateDir, url: `http://127.0.0.1:${info.port}` };
       const listed = await call(restarted.url, '/v1/fleet/messages?session_id=s-1', { token });
@@ -236,7 +237,7 @@ describe('Phase 2 server wiring: chat persistence through the HTTP handler', () 
   });
 
   it('the delete path tombstones the session, refuses a repost, and the deletion survives a restart', async () => {
-    const a = await startRelay('w2m-phase2-delete-');
+    const a = await startRelay('w2m-phase2-delete-', { chatStoreMode: 'exempt' });
     const restarted = { current: null };
     try {
       const token = await pairDevice(a, 'm-a');
@@ -254,7 +255,7 @@ describe('Phase 2 server wiring: chat persistence through the HTTP handler', () 
       assert.equal(repost.json.error.detail.code, 'SESSION_DELETED');
 
       await a.relay.close();
-      const second = createRelayServer({ stateDir: a.stateDir, logger: null, operatorToken: OP });
+      const second = createRelayServer({ stateDir: a.stateDir, logger: null, operatorToken: OP, chatStoreMode: 'exempt' });
       const info = await second.listen({ host: '127.0.0.1', port: 0 });
       restarted.current = second;
       const url = `http://127.0.0.1:${info.port}`;
@@ -280,8 +281,8 @@ describe('Phase 2 server wiring: chat persistence through the HTTP handler', () 
 
 describe('Phase 2 server wiring: cross-relay pull over real HTTP', () => {
   it('a peer pulls messages, read marks and project state from the relay', async () => {
-    const a = await startRelay('w2m-phase2-pull-a-');
-    const b = await startRelay('w2m-phase2-pull-b-');
+    const a = await startRelay('w2m-phase2-pull-a-', { chatStoreMode: 'exempt' });
+    const b = await startRelay('w2m-phase2-pull-b-', { chatStoreMode: 'exempt' });
     try {
       attachPeers(a, b);
       const tokenA = await pairDevice(a, 'm-a');
@@ -355,8 +356,8 @@ describe('Phase 2 server wiring: cross-relay pull over real HTTP', () => {
   });
 
   it('a peer imports the tombstone and hides the conversation, including after its own restart', async () => {
-    const a = await startRelay('w2m-phase2-tomb-a-');
-    const b = await startRelay('w2m-phase2-tomb-b-');
+    const a = await startRelay('w2m-phase2-tomb-a-', { chatStoreMode: 'exempt' });
+    const b = await startRelay('w2m-phase2-tomb-b-', { chatStoreMode: 'exempt' });
     const restarted = { current: null };
     try {
       attachPeers(a, b);
@@ -376,7 +377,7 @@ describe('Phase 2 server wiring: cross-relay pull over real HTTP', () => {
       assert.deepEqual(b.relay.chatStore.load().deletedSessions, ['s-1']);
 
       await b.relay.close();
-      const second = createRelayServer({ stateDir: b.stateDir, logger: null, operatorToken: OP });
+      const second = createRelayServer({ stateDir: b.stateDir, logger: null, operatorToken: OP, chatStoreMode: 'exempt' });
       const info = await second.listen({ host: '127.0.0.1', port: 0 });
       restarted.current = second;
       const url = `http://127.0.0.1:${info.port}`;

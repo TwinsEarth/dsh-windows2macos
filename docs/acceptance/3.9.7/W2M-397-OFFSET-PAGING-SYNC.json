@@ -1,0 +1,61 @@
+{
+  "version": "3.9.7",
+  "case": "W2M-397-OFFSET-PAGING-SYNC",
+  "task_id": "W2M-397-OFFSET-PAGING-SYNC-2026-12-05",
+  "requirement": "Normalize joint relay offsets to a 1-based base with explicit per-entry offsets, exclusive since reads and next_offset/has_more paging, while keeping 3.9.5/3.9.6 0-based logs readable and unrewritten. Produce and consume proposal_sync_request/proposal_sync_page over the control plane only, cap a page at 8 items and 64 KiB, and make the client pull loop cover every page while stopping at the first chain or ingest failure without advancing the cursor past it. Proposal, scoring rationale, report summary, final plan, code, patch, artifact and log bodies remain outside the relay.",
+  "commands": [
+    ["node", "--test", "test/joint-relay.test.mjs"],
+    ["npm", "run", "test:all"],
+    ["node", "scripts/check-entrypoints.mjs"],
+    ["git", "-c", "core.whitespace=cr-at-eol", "diff", "--check"],
+    ["npm", "run", "pack"],
+    ["npm", "run", "pack", "--", "--check", "dist/twinsearth-w2m-dsh-plugin-3.9.7.tgz"]
+  ],
+  "version_face": "package.json, plugin.json, .claude-plugin/plugin.json, .claude-plugin/marketplace.json and codex/mcp-servers.toml all report 3.9.7",
+  "executor": "agent",
+  "kind": "positive",
+  "executed_at": "2026-12-05T09:24:41+08:00",
+  "reproduce": "node --test test/joint-relay.test.mjs; npm run test:all; node scripts/check-entrypoints.mjs; npm run pack -- --check dist/twinsearth-w2m-dsh-plugin-3.9.7.tgz",
+  "machines": ["TOFUTURE"],
+  "result": {
+    "outcome": "pass_for_3.9.7_scope",
+    "assertions": {
+      "joint_relay_tests": { "tests": 26, "suites": 4, "pass": 26, "fail": 0 },
+      "full_local_regression": {
+        "tests": 4021,
+        "suites": 899,
+        "pass": 3998,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 23,
+        "duration_ms": 1165442.2072,
+        "log": "tmp/2026-12-05/test-all-397-git.log",
+        "note": "run with D:\\Program Files\\Git\\cmd prepended to PATH"
+      },
+      "entrypoints": "ALL ENTRY POINTS OK",
+      "whitespace": "git -c core.whitespace=cr-at-eol diff --check exits 0",
+      "offset_base": "new rounds are 1-based; head, summary, append, read and ack records carry offset_base",
+      "legacy_logs": "0-based 3.9.5/3.9.6 logs are read with JOINT_LEGACY_OFFSET_BASE=0 and are never rewritten",
+      "history_gap": "mixed shapes, a first offset other than 1, or a non-contiguous explicit offset raise JOINT_RELAY_HISTORY_GAP (HTTP 409)",
+      "since_semantics": "since is exclusive and expressed in the round's own base; below base-1 clamps to the start, above head returns an empty page; after_offset remains only as a legacy fallback",
+      "paging": "read returns offset_base/since/next_offset/has_more with a 50-frame default, 128-frame hard cap and 64 KiB response cap",
+      "read_path_corruption": "unparsable log lines raise JOINT_RELAY_LOG_CORRUPT on the read path instead of being skipped",
+      "ack_base": "offset below the round base is JOINT_RELAY_ACK_INVALID; the hash is recomputed from lines[offset-base]",
+      "min_plugin_version": "3.9.7; a 3.9.6 peer is refused with JOINT_RELAY_PEER_UNSUPPORTED",
+      "meta": "GET /v1/meta exposes min_plugin_version, offset_base and read{since,default_limit,max_frames,max_bytes}",
+      "sync_page_refs": "only proposal_sync_page may point at another machine's ref, and items[i].ref must be in range with owner === items[i].author_machine_id; a plain proposal_manifest pointing at a foreign ref is JOINT_RELAY_REF_INVALID",
+      "pull_loop": "pages until has_more is false (max 64 pages) and acks the last applied offset",
+      "gap_stop": "a rejected frame or a broken sender chain stops the loop at the failing offset; cursor and ack never pass it",
+      "cursor_base_guard": "a stored 0-based watermark against a 1-based round stops with JOINT_RELAY_CURSOR_BASE_MISMATCH and issues no read",
+      "package_reproducible": true,
+      "release_actions": "none: no push, tag, npm publish, GitHub Release, Packages publish or marketplace publication"
+    },
+    "not_yet_accepted": {
+      "real_content_plane": "proposal_sync_request/page production and consumption are verified against the control plane and an in-memory fake bus only; no real private-git content plane or real machine run was performed",
+      "receiver_verification": "independent service-side signature, content-hash and state-hash verification is deferred to 3.9.8",
+      "ballot_report_merge": "ballot pagination, report_ack, heartbeat and merge result consumption are deferred to 3.9.9",
+      "content_resilience": "content publish/fetch retry, 64 MiB accounting, fault injection and the two/five-machine matrix are deferred to 3.9.10",
+      "unconfirmed_decisions": "the 1-based offset migration rule, the minimum plugin version bump to 3.9.7 and the sync-page ref-owner relaxation were decided in this round and have not been confirmed by the user"
+    }
+  }
+}

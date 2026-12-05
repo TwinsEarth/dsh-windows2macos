@@ -18,13 +18,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { RENUMBER_CODES, applyRenumber, DEFAULT_KEEP_RENUMBER_BACKUPS, listRenumberBackups, planRenumber, pruneRenumberBackups, renumberBuffer } from '../src/backup/renumber.mjs';
-import { futureAppendVerdict } from '../src/backup/future-append.mjs';
-import { findHarnessInstallation, runtimeValidate } from '../src/backup/runtime-validate.mjs';
-import { sha256Hex } from '../src/backup/manifest.mjs';
+import { RENUMBER_CODES, applyRenumber, DEFAULT_KEEP_RENUMBER_BACKUPS, listRenumberBackups, planRenumber, pruneRenumberBackups, renumberBuffer } from '../src/fix/renumber.mjs';
+import { futureAppendVerdict } from '../src/fix/future-append.mjs';
+import { findHarnessInstallation, runtimeValidate } from '../src/fix/runtime-validate.mjs';
+import { sha256Hex } from '../src/util/hash.mjs';
 import { decompressFrame, scanFrames } from '../src/fix/zstd.mjs';
 import { diagnoseSessionBuffer } from '../src/util/session-validate.mjs';
-import { framesFor, header, put, runtimeValidSessionLog, sessionLog, tempDir } from './helpers/backup-fixture.mjs';
+import { framesFor, header, put, runtimeValidSessionLog, sessionLog, tempDir } from './helpers/session-fixture.mjs';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -874,7 +874,7 @@ describe('renumber: sibling backup retention (G4)', () => {
  * The 2026-11-17 gate asked whether a dense, doctor-valid log can make the simulated legal append fail for real.
  * It cannot for the values this tool produces: `renumberBuffer` re-encodes canonically and the appended event is
  * `permission/preset`, so a canonical result plus one append satisfies every rule the doctor has (see the seam's doc
- * comment in `src/backup/renumber.mjs`). What is machine-checked here is the claim that makes the seam legitimate:
+ * comment in `src/fix/renumber.mjs`). What is machine-checked here is the claim that makes the seam legitimate:
  * no production caller passes it, and canonical plans really do carry a passing append verdict -- from the
  * installed Harness when it exists, labelled as the pre-filter when the caller accepts static-only evidence.
  */
@@ -894,9 +894,9 @@ describe('renumber: the append-failure branch is seam-only, machine-checked', ()
     const mentioned = sourceFiles(path.join(ROOT, 'src'))
       .filter((file) => fs.readFileSync(file, 'utf8').includes('futureAppendCheck'))
       .map((file) => path.relative(ROOT, file).replaceAll('\\', '/'));
-    assert.deepEqual(mentioned, ['src/backup/renumber.mjs'], 'no production caller may pass the seam');
+    assert.deepEqual(mentioned, ['src/fix/renumber.mjs'], 'no production caller may pass the seam');
     // The doc comment states the reachability argument next to the option, so the code and the claim ship together.
-    const source = fs.readFileSync(path.join(ROOT, 'src', 'backup', 'renumber.mjs'), 'utf8');
+    const source = fs.readFileSync(path.join(ROOT, 'src', 'fix', 'renumber.mjs'), 'utf8');
     assert.match(source, /unreachable by construction/u);
     assert.match(source, /permission\/preset/u);
   });

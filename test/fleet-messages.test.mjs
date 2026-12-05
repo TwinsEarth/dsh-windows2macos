@@ -404,7 +404,7 @@ describe('Phase 2A: chat-store and fleet messages wire together', () => {
   it('persists posts/deletes, then restores messages, read marks and tombstones after a restart', () => {
     const dir = tempStateDir();
     const t = 1_700_000_000_000;
-    const store = createChatStore({ dir, now: () => t });
+    const store = createChatStore({ dir, now: () => t, chatStoreMode: 'exempt' });
     const chat = createFleetMessages({
       now: () => t,
       initialMessages: store.load().messages,
@@ -418,7 +418,7 @@ describe('Phase 2A: chat-store and fleet messages wire together', () => {
     chat.deleteSession('s-2');
 
     // "restart": a fresh store and a fresh in-memory chat, both rebuilt from disk only.
-    const restartedStore = createChatStore({ dir, now: () => t });
+    const restartedStore = createChatStore({ dir, now: () => t, chatStoreMode: 'exempt' });
     const restored = restartedStore.load();
     const restartedChat = createFleetMessages({
       now: () => t,

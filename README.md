@@ -32,9 +32,9 @@ English | [中文说明](#中文说明)
 
 2.Agent（每台机器上跑、执行白名单命令）
 
-3.Plugin（给 Agent 用的 39 个工具）
+3.Plugin（给 Agent 用的 41 个工具：21 个核心工具 + 4 个 P2P WebRTC + 9 个 Teams + 7 个 P2P V2 文件面）
 
-## 九大核心功能
+## 八大核心功能
 
 ### 功能 1 · 同一账号的 PC，登录自动编队入队
 同一 DeepSeek 账号下的每台机器，登录即自动编队入队，无需手动配对、无需维护主机列表。从 v1.1.15 起 `autoStartAgent` 默认开启：新装的机器自行派生账号身份、加入该账号的编队，直接出现在 `w2m_devices` 中。身份以账号为键，而非手维护的 host 列表；每台机器用 Ed25519 密钥证明同一账号归属。
@@ -71,24 +71,7 @@ DSH 默认的权限模型是“限制 or 全开”，一旦放开就难以精细
 ### 功能 7 · 远程桌面（仅查看，1 帧/秒）
 在设置里打开「远程桌面」后，可在远程桌面页选择在线目标并连接。目标机也必须打开同一开关，表示同意被编队内其他机器查看；只传输画面，不发送鼠标/键盘输入。目标以 1 帧/秒采集并加密：优先 P2P 直连，P2P 不通时走 relay 的加密帧通道（relay 只看到密文，看不到 JPEG）。查看端每秒拉取最新一帧，因此最低可用帧率是 1 帧/秒；网络和采集耗时会决定实际帧率。目标关闭开关后，下一次采集立即停止。
 
-### 功能 8 · 备份&还原：已彻底放弃并删除，请改用「DSH：时间机器」
-
-W2M 内置的「备份&还原」子插件已彻底放弃并删除，本包不再提供任何备份、还原或迁移能力，
-也不会再恢复该功能。
-
-**有一键备份、还原、迁移需求的用户，请安装独立插件「DSH：时间机器」**：
-
-- **NPM 安装方式**：`@twinsearth/timemachine-dsh-plugin`
-
-  ```bash
-  dsh plugin add @twinsearth/timemachine-dsh-plugin
-  ```
-
-- **GitHub 开源地址**：https://github.com/TwinsEarth/TimeMachine-dsh-plugin
-
-时间机器是独立维护、独立发布的插件，其功能、版本与使用说明以该仓库为准。
-
-### 功能 9 · ShowMe：结果返回后自动选可视化（v3.8.x Skill 子插件）
+### 功能 8 · ShowMe：结果返回后自动选可视化（v3.8.x Skill 子插件）
 
 W2M 的 `w2m_wait` / `w2m_report` / `w2m_reduce` / `w2m_joint_status` / `w2m_team_status` 返回后，输出层的
 `presentationMeta` 自动附加视图选择；需要落盘 HTML 或强制指定视图时调用 `w2m_show_me`。纯函数
@@ -258,10 +241,9 @@ Known gaps：
 5. **正文上下文搜索**：主工作区搜索，命中文字绿字黄底高亮，当前项自动滚入视野。
 6. **全局文件夹读写黑白名单**：保护系统盘和个人/工作文件夹，把“限制 or 全开”变成可配置的精细边界。
 7. **远程桌面（仅查看，1 帧/秒）**：设置里打开「远程桌面」后可在远程桌面页选择在线目标并连接；只传画面，不发送鼠标/键盘。
-8. **备份&还原（已彻底放弃并删除）**：W2M 不再内置备份/还原能力；有一键备份、还原、迁移需求的用户，请安装独立插件「DSH：时间机器」——NPM 安装方式 `@twinsearth/timemachine-dsh-plugin`，GitHub 开源地址 https://github.com/TwinsEarth/TimeMachine-dsh-plugin 。
-9. **ShowMe（v3.8.x Skill 子插件）**：`w2m_wait` / `w2m_report` / `w2m_reduce` / `w2m_joint_status` / `w2m_team_status` 返回后，输出层按 `w2m_reduce` 六态裁决优先、话题形状其次，自动展示伪代码、调用树、组件树、浅层文件树、Mermaid 时序图、语义 diff、完整代码块；`failed` / `unverifiable` 不画，`partial` 只标覆盖率损失。需要落盘 HTML 时调用 `w2m_show_me`；选择器是纯函数，可关闭，不输出凭据。
-10. **Skill 子插件注册表（v3.8.2）**：`skills/<name>/SKILL.md` 即一个技能；`w2m_skills` 只读列出/读取已校验技能，新增技能无需改代码。同一注册表通过 `ctx.inject(['skills'])` + `registerProvider` 挂进 DSH 原生 SkillRegistry（provider `w2m-plugin`，rank 500），原生技能目录与 `w2m_status.skills` 都能看到真实挂载结果。随包提供 `show-me`、`visual-pr`、`fleet-retro` 及四个既有技能；`node scripts/skill-check.mjs skills`、`test:skills` 与 `test/skill-provider.test.mjs` 守住目录与挂载契约。
-11. **Teams 协作技能层（v3.8.3）**：`w2m_team_skills` 只读暴露 `teams` 总入口加 `team-dispatch` / `team-review` / `team-reconcile` / `team-retro` / `team-status` 六个 SKILL.md，事件驱动技能由 `w2m_reduce.divergent`、`task.reassigned` 等事件路由；`team-dispatch` 的 `confirmed` 门禁和 `team-review` 的“有效评分者 ≥ 2”门禁是硬约束。同一版本补齐 PlanB final plan 二次 TTY 审批（`--stage final`，`APPROVE-FINAL` 短语）、原生 langgraph StateGraph adapter（无 Python 依赖，缺 handler 具名拒绝），以及 pool 模式 P2P peer 常驻（`p2p-residency.json`，mount 后台恢复，默认 pin/unpin）。
+8. **ShowMe（v3.8.x Skill 子插件）**：`w2m_wait` / `w2m_report` / `w2m_reduce` / `w2m_joint_status` / `w2m_team_status` 返回后，输出层按 `w2m_reduce` 六态裁决优先、话题形状其次，自动展示伪代码、调用树、组件树、浅层文件树、Mermaid 时序图、语义 diff、完整代码块；`failed` / `unverifiable` 不画，`partial` 只标覆盖率损失。需要落盘 HTML 时调用 `w2m_show_me`；选择器是纯函数，可关闭，不输出凭据。
+9. **Skill 子插件注册表（v3.8.2）**：`skills/<name>/SKILL.md` 即一个技能；`w2m_skills` 只读列出/读取已校验技能，新增技能无需改代码。同一注册表通过 `ctx.inject(['skills'])` + `registerProvider` 挂进 DSH 原生 SkillRegistry（provider `w2m-plugin`，rank 500），原生技能目录与 `w2m_status.skills` 都能看到真实挂载结果。随包提供 `show-me`、`visual-pr`、`fleet-retro` 及四个既有技能；`node scripts/skill-check.mjs skills`、`test:skills` 与 `test/skill-provider.test.mjs` 守住目录与挂载契约。
+10. **Teams 协作技能层（v3.8.3）**：`w2m_team_skills` 只读暴露 `teams` 总入口加 `team-dispatch` / `team-review` / `team-reconcile` / `team-retro` / `team-status` 六个 SKILL.md，事件驱动技能由 `w2m_reduce.divergent`、`task.reassigned` 等事件路由；`team-dispatch` 的 `confirmed` 门禁和 `team-review` 的“有效评分者 ≥ 2”门禁是硬约束。同一版本补齐 PlanB final plan 二次 TTY 审批（`--stage final`，`APPROVE-FINAL` 短语）、原生 langgraph StateGraph adapter（无 Python 依赖，缺 handler 具名拒绝），以及 pool 模式 P2P peer 常驻（`p2p-residency.json`，mount 后台恢复，默认 pin/unpin）。
 
 ### 安装（DSH 插件）
 

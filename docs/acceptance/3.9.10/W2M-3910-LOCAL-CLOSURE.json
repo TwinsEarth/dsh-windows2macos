@@ -1,0 +1,138 @@
+{
+  "version": "3.9.10",
+  "case": "W2M-3910-LOCAL-CLOSURE",
+  "task_id": "W2M-3910-LOCAL-CLOSURE-2026-12-05",
+  "requirement": "Close the local 3.9.10 content-plane, persistence, fault-injection and scale scope with executable evidence: bound publish/fetch to three exponential-backoff attempts for transient failures only, account at most 64 MiB of unique verified content per round across restart, reject content repositories whose actual remote host is the relay, recover strictly from the signed frame log, measure the declared protocol/store limits, run every declared test file to an independently auditable result, and reproduce the local package without publishing or claiming the blocked real-machine matrix.",
+  "commands": [
+    ["node", "tmp/2026-12-05/run-3910-per-file.mjs"],
+    ["node", "--test", "test/joint-content-store-3910.test.mjs"],
+    ["node", "--test", "test/joint-fault-injection-3910.test.mjs"],
+    ["node", "--test", "test/joint-scale-3910.test.mjs"],
+    ["node", "--test", "test/evidence.test.mjs"],
+    ["node", "scripts/check-entrypoints.mjs"],
+    ["git", "-c", "core.whitespace=cr-at-eol", "diff", "--check"],
+    ["npm", "run", "pack"],
+    ["npm", "run", "pack", "--", "--check", "dist/twinsearth-w2m-dsh-plugin-3.9.10.tgz"]
+  ],
+  "version_face": "package.json, plugin.json, .claude-plugin/plugin.json, .claude-plugin/marketplace.json, codex/mcp-servers.toml and src/relay/joint-relay.mjs JOINT_RELAY_MIN_PLUGIN_VERSION all report 3.9.10",
+  "executor": "agent",
+  "kind": "positive",
+  "executed_at": "2026-12-05T17:44:59+08:00",
+  "reproduce": "From the repository root with Git on PATH, run node tmp/2026-12-05/run-3910-per-file.mjs. The harness reads the same declared test list, requires exactly 390 files, starts one fresh Node process per file with isolated TMP/TEMP and GIT_CEILING_DIRECTORIES, and requires exit 0, a complete numeric TAP summary, tests > 0, fail = 0 and cancelled = 0. Then run the three 3.9.10 test files, evidence and entrypoint checks, npm run pack, and npm run pack -- --check dist/twinsearth-w2m-dsh-plugin-3.9.10.tgz.",
+  "machines": ["TOFUTURE"],
+  "result": {
+    "outcome": "pass_for_3.9.10_local_scope_real_machine_blocked",
+    "assertions": {
+      "full_local_regression": {
+        "declared_files": 390,
+        "executed_files": 390,
+        "passed_files": 390,
+        "failed_files": 0,
+        "tests": 4960,
+        "suites": 1114,
+        "pass": 4934,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 26,
+        "todo": 0,
+        "test_duration_ms": 1346087.119,
+        "wall_duration_ms": 1420493,
+        "summary": "tmp/2026-12-05/full-3910-per-file/summary.json",
+        "driver_log": "tmp/2026-12-05/per-file-driver.log",
+        "per_file_tap": "tmp/2026-12-05/full-3910-per-file/*.log",
+        "scope_note": "Two earlier long-running test:all attempts ended after different partial scopes and were not accepted as green evidence. The final result instead requires and verifies every one of the 390 declared files in its own process. The generic long-run wrapper behaviour was not changed or claimed fixed."
+      },
+      "targeted_results": {
+        "content": { "file": "test/joint-content-store-3910.test.mjs", "tests": 10, "pass": 10, "fail": 0 },
+        "fault_injection": { "file": "test/joint-fault-injection-3910.test.mjs", "tests": 7, "pass": 7, "fail": 0 },
+        "scale": { "file": "test/joint-scale-3910.test.mjs", "tests": 3, "pass": 3, "fail": 0 },
+        "relay": { "file": "test/joint-relay.test.mjs", "tests": 26, "pass": 26, "fail": 0 },
+        "tools": { "file": "test/tools.test.mjs", "tests": 144, "pass": 144, "fail": 0 },
+        "evidence": { "file": "test/evidence.test.mjs", "tests": 6, "pass": 6, "fail": 0 }
+      },
+      "content_plane": {
+        "retry": "publish push and fetch each make at most three attempts with exponential backoff; success stops immediately; transient reset/timeout/DNS/429/selected 5xx errors retry, while 401/403, authentication/permission failures, missing remote refs and non-fast-forward do not",
+        "attempt_accounting": "results expose actual attempts; persistent failures stop at three and deterministic failures stop at the first response",
+        "round_budget_bytes": 67108864,
+        "ledger": ".w2m-joint-content-ledger.json in the content repository worktree; atomic write and fsync; committed usage survives a new store instance; pending reservations prevent same-process concurrent overspend and are released on failure",
+        "deduplication": "unique direct bytes are keyed by round and object SHA-256; duplicate content is not charged twice; failed transfers and hash-mismatched blobs are not committed",
+        "errors": ["JOINT_CONTENT_TOO_LARGE", "JOINT_CONTENT_ACCOUNTING_FAILED", "JOINT_CONTENT_HASH_MISMATCH"],
+        "actual_remote_guard": "HTTP/HTTPS, SSH and scp-like remotes are parsed to their actual host; ensureRepo also checks the configured remote of an existing worktree; src/plugin/tools.mjs passes forbiddenHosts from cfg.rabbitUrl",
+        "transport_boundary": "content remains direct Git plumbing with ref/commit/path/blob byte counts and SHA-256 verification; no relay content fallback was added"
+      },
+      "defects_found_and_fixed": [
+        "JointStore.loadRound trusted a materialized index.json when the authoritative frames.jsonl was missing, which could make an incomplete round look intact. It now fails closed with JOINT_RELAY_HISTORY_GAP and reason log_missing; HTTP maps the history gap to 409.",
+        "Content publish/fetch had no bounded transient retry or persistent unique-byte round budget. The implementation now reserves before network activity, releases failed reservations, commits only verified bytes and restores committed usage in a new instance.",
+        "Checking only a constructed repository URL could miss an existing worktree whose configured actual remote pointed at the relay. ensureRepo now validates the actual git remote as well as HTTP, SSH and scp-like forms."
+      ],
+      "fault_injection": {
+        "cases": 7,
+        "coverage": [
+          "child exits after append bytes are written and fsync is reached; a parent-process instance recovers from the log and repeated open is idempotent",
+          "an fsync exception followed by retry does not duplicate frame growth",
+          "index present with log missing and a log prefix gap both fail closed",
+          "damaged JSONL returns JOINT_RELAY_LOG_CORRUPT",
+          "retention sweep does not resurrect a removed round",
+          "a real local TCP peer disconnect produces JOINT_RELAY_TRANSPORT_ERROR after three connections and leaves the watermark at zero"
+        ],
+        "boundary": "These are local process, filesystem and TCP injections, not production relay crash, production fsync failure or public-network partition claims."
+      },
+      "scale_baseline": {
+        "protocol_64": {
+          "participants": 64,
+          "proposals": 64,
+          "ballots": 64,
+          "score_values": 4096,
+          "proposal_ms": 20.197,
+          "ballot_ms": 142.525,
+          "tally_ms": 33.332,
+          "total_ms": 202.583,
+          "rss_delta_bytes": 5791744,
+          "assertions": "required_ballots = 64, partial = false and ranking length = 64"
+        },
+        "signed_frames_512_513": {
+          "accepted_frames": 512,
+          "rejected_frame": 513,
+          "senders": 4,
+          "frames_per_sender": 128,
+          "append_ms": 16319.05,
+          "canonical_round_bytes": 249562,
+          "log_file_bytes": 279150,
+          "rss_delta_bytes": 38313984,
+          "rejection": "JOINT_RELAY_QUOTA_EXCEEDED with scope round_frames after restart"
+        },
+        "store_bytes_2_mib": {
+          "accepted_frames": 309,
+          "canonical_round_bytes": 2094111,
+          "rejected_frame_bytes": 6808,
+          "limit_bytes": 2097152,
+          "append_ms": 30009.76,
+          "log_file_bytes": 2112234,
+          "rss_delta_bytes": 33988608,
+          "rejection_scope": "round_bytes",
+          "admission": "JointStore direct quota injection; not an HTTP participant acceptance claim. HTTP round_open admits at most 16 participants, so 16 x 64 KiB cannot reach the 2 MiB store-level round quota."
+        },
+        "comparison": "No comparable previous baseline was supplied; these are measured 3.9.10 values, not a performance-improvement claim."
+      },
+      "min_plugin_version": {
+        "value": "3.9.10",
+        "why": "Older clients do not enforce the new persistent content budget and actual-remote relay-host prohibition, so a mixed fleet must be refused at round admission rather than fail later.",
+        "enforcement": "JOINT_RELAY_PEER_UNSUPPORTED in src/relay/joint-relay.mjs; this server-side consequence exists only after that relay version is actually deployed."
+      },
+      "package": {
+        "path": "dist/twinsearth-w2m-dsh-plugin-3.9.10.tgz",
+        "published": false,
+        "integrity": "dist/SHA256SUMS records the final size and SHA-256 after this evidence is included; node scripts/pack.mjs --check must reproduce both the compressed archive and its extracted content."
+      },
+      "release_actions": "none: no push, tag, npm publish, GitHub Release, Packages publish, marketplace publication or production deployment"
+    },
+    "not_yet_accepted": {
+      "real_machine_matrix": "The two-machine relay-only PlanB and five-machine quorum/partial runs, real private-Git five-machine ACL/member-key coverage, all-stage refine/close/abort consumption and merge execution have not run. See docs/acceptance/3.9.10/W2M-3910-REAL-MACHINE-PREFLIGHT.json and REAL-MACHINE-MATRIX.md.",
+      "client_prerequisites": "The four physical clients observed during preflight were on 3.9.5 and not all enabled; the cloud host had no profile/plugin. No command-line profile edit, hot reload or cloud installation was performed.",
+      "relay_prerequisite": "The read-only target relay observation was 3.9.9, not 3.9.10. Production deployment requires separate explicit approval and has not occurred.",
+      "production_faults": "No production relay crash, production fsync fault or public-network partition injection was attempted.",
+      "http_round_byte_limit": "Only the explicitly labelled JointStore direct-injection probe reached 2 MiB; no HTTP participant-acceptance claim is made.",
+      "long_run_wrapper": "The generic test:all wrapper's inconsistent early termination remains a development-runner observation, not a fixed product claim; final coverage is established by the 390 independent file runs instead."
+    }
+  }
+}

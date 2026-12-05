@@ -102,9 +102,9 @@ export {
  * @param {string} [options.timeZone] IANA zone; defaults to Asia/Shanghai.
  * @param {number} [options.catchUpMs] How late a missed slot may be and still run.
  * @param {boolean} [options.catchUpOnStart] Run the missed slot on `start()`. Default true (the auto-update
- *   checker's behaviour since v3.4.0). The backup row passes `false` by default since v3.5.1: running a 20-minute
- *   disk job inside the plugin mount path made the desktop host unresponsive and OOM. With false, `start()` only
- *   arms the next slot; the caller decides what a missed slot means (the backup row reports `pending_catch_up`).
+ *   checker's behaviour since v3.4.0). A long-running disk job passes `false` by default since v3.5.1: running a
+ *   20-minute job inside the plugin mount path made the desktop host unresponsive and OOM. With false, `start()`
+ *   only arms the next slot; the caller decides what a missed slot means (such a job reports `pending_catch_up`).
  * @param {(err: Error) => void} [options.onError] Error sink; defaults to a no-op.
  * @param {() => number} [options.nowMs] Clock, injectable for tests.
  * @param {(fn: () => void, ms: number) => any} [options.setTimer] Timer, injectable.

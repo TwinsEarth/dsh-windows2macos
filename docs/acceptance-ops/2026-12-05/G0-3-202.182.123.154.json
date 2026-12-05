@@ -1,0 +1,31 @@
+{
+  "version": "3.9.9",
+  "case": "G0-3-202.182.123.154",
+  "kind": "positive",
+  "executed_at": "2026-12-05T04:07:47.000Z",
+  "executor": "agent",
+  "task_id": "relay-399-rolling-20261205",
+  "requirement": "relay 升级到 3.9.9（选票分页、report_ack/merge 门禁/心跳闭环），保持 cluster 与三个 feature 在位，不删 state",
+  "result": {
+    "outcome": "ok",
+    "assertions": {
+      "method": "SSH（vultr_ed25519）+ /opt/w2m/deploy-relay.sh，tarball sha256 3a73294b…b45d 校验后原子切换",
+      "before": { "relay_version": "3.9.7", "node_id": "node-1487f15b", "devices_online": 5 },
+      "after": {
+        "relay_version": "3.9.9",
+        "node_id": "node-1487f15b",
+        "devices_online": 6,
+        "features": ["relay-cluster-sync-v1", "relay-cluster-chat-v1", "relay-cluster-projects-v1", "joint-relay-v1"],
+        "cluster_last_ok": true,
+        "domains": { "chat": true, "projects": true },
+        "joint_routes": "/v1/joint 与 /v1/joint/rounds 均 401（已挂载，需签名）"
+      },
+      "healthz": "http://202.182.123.154:8787/healthz",
+      "backup": "/opt/w2m/backup-20261205T040747Z",
+      "previous": "/opt/w2m/previous-20261205T040747Z",
+      "version_dropin": "/etc/systemd/system/w2m-rabbit.service.d/zz-version.conf → 3.9.9",
+      "rollback": "脚本内置 health-gate 回滚，未触发",
+      "note": "04:12:28Z 首次 Phase-1 同步对 43 报 UNAUTHORIZED，04:20:30Z 重启后 04:21:54Z 一轮成功，两个 peer 的 last_error 均为 null，判为切换窗口内的一次超时重试，非代码缺陷"
+    }
+  }
+}

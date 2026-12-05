@@ -31,7 +31,7 @@ import { canonicalSignedPayload, publicKeyFromBase64 } from '../util/envelope-si
 import { projectResultEnvelope } from './p0-projection.mjs';
 import { isMemberRole } from './fleet-members.mjs';
 import { scopeFleetId } from '../chatops/fleet-wiring.mjs';
-import { pruneOfferJournals, readOfferJournal } from './offer-journal.mjs';
+import { pruneOfferJournals } from './offer-journal.mjs';
 import { createBlobSessions } from './blob-sessions.mjs';
 import { createMetrics } from './reliability-metrics.mjs';
 import { createProjectLocks } from './project-locks.mjs';
@@ -408,11 +408,30 @@ export class RabbitState {
   persistProjectObjects() {
     if (typeof this._projectObjectsFile !== 'string' || this._projectObjectsFile === '') return;
     try {
+      // Red line: decisions keep titles/body out of the durable snapshot. Only identity, kind, refs,
+      // actor, timestamps, length and a SHA-256 digest survive on disk; the free text itself does not.
+      const persistedDecision = (decision) => {
+        const { title, text, ...rest } = decision;
+        return {
+          ...rest,
+          title_length: typeof title === 'string' ? Buffer.byteLength(title, 'utf8') : 0,
+          text_length: typeof text === 'string' ? Buffer.byteLength(text, 'utf8') : 0,
+          ...(typeof text === 'string' && text !== '' ? { text_sha256: sha256Hex(text) } : {}),
+        };
+      };
+      const persistedMemory = (doc) => {
+        const { text, ...rest } = doc;
+        return {
+          ...rest,
+          text_bytes: typeof text === 'string' ? Buffer.byteLength(text, 'utf8') : 0,
+          ...(typeof text === 'string' && text !== '' ? { text_sha256: sha256Hex(text) } : {}),
+        };
+      };
       const value = {
         v: 1,
         artifacts: [...(this.artifacts?.values?.() ?? [])],
-        decisions: [...(this.decisions?.values?.() ?? [])].flat(),
-        memory: [...(this.projectMemory?.values?.() ?? [])],
+        decisions: [...(this.decisions?.values?.() ?? [])].flat().map(persistedDecision),
+        memory: [...(this.projectMemory?.values?.() ?? [])].map(persistedMemory),
         refs: typeof this.refs?.snapshot === 'function' ? this.refs.snapshot() : null,
         locks: typeof this.locks?.snapshot === 'function' ? this.locks.snapshot() : [],
         reviews: typeof this.reviews?.snapshot === 'function' ? this.reviews.snapshot() : [],
@@ -640,6 +659,10 @@ export class RabbitState {
           caps: d.caps ?? {},
           user_id: d.user_id ?? null,
           device_token: typeof d.device_token === 'string' ? d.device_token : null,
+          // v3.9.4: the snapshot carries the public half of the envelope-signing key. Without
+          // restoring it, a relay restart silently downgrades every signed result on this
+          // device to `unverifiable` even though the device is still paired.
+          public_key: typeof d.public_key === 'string' && d.public_key !== '' ? d.public_key : null,
           paired_at_ms: Number.isFinite(pairedAt) ? pairedAt : this.nowMs(),
           re_paired: d.re_paired === true,
           // v1.4.4: restore the fleet binding with the device. Without this the snapshot brought the
@@ -692,9 +715,11 @@ export class RabbitState {
         if (!t || typeof t.task_id !== 'string') return false;
         const createdAt = Number.isFinite(t.created_at_ms) ? t.created_at_ms : Date.parse(entry.ts ?? '');
 
-        const journal = typeof this.persistence?.dir === 'string' ? readOfferJournal(this.persistence.dir, t.task_id) : null;
-        const recoveredArgv = Array.isArray(journal?.argv) && journal.argv.length > 0 ? journal.argv : (Array.isArray(t.command_argv) ? t.command_argv : []);
-        const recoveredStages = Array.isArray(journal?.stages) && journal.stages.length > 0 ? journal.stages : (Array.isArray(t.stages) ? t.stages : null);
+        // Red line: the offer journal keeps digests/lengths only; it never recovers argv/stages/
+        // reduce argv after a restart. The restored task falls back to whatever the ledger snapshot
+        // already carried; command body lives on the data plane, not in relay durable state.
+        const recoveredArgv = Array.isArray(t.command_argv) ? t.command_argv : [];
+        const recoveredStages = Array.isArray(t.stages) ? t.stages : null;
         const task = {
           task_id: t.task_id,
           mode: t.mode ?? 'replicate',
@@ -712,7 +737,7 @@ export class RabbitState {
           requirements: t.requirements ?? {},
           compare_policy: t.compare_policy ?? {},
           halt: t.halt ?? 'never',
-      ...(t.mode === 'mapreduce' ? { reduce_argv: Array.isArray(journal?.reduce_argv) ? journal.reduce_argv : (Array.isArray(t.reduce_argv) ? t.reduce_argv : null), reducer_machine_id: t.reducer_machine_id ?? null } : {}),
+      ...(t.mode === 'mapreduce' ? { reduce_argv: Array.isArray(t.reduce_argv) ? t.reduce_argv : null, reducer_machine_id: t.reducer_machine_id ?? null } : {}),
       max_attempts: Number.isInteger(t.max_attempts) ? t.max_attempts : 1,
       retry_on: Array.isArray(t.retry_on) ? t.retry_on : [],
           created_by: t.created_by ?? null,
@@ -732,7 +757,9 @@ export class RabbitState {
           plan_sha256: t.plan_sha256 ?? null,
           approval_sha256: t.approval_sha256 ?? null,
           step_id: t.step_id ?? null,
-          ...(Array.isArray(journal?.argv) && journal.argv.length > 0 ? {} : { offer_unavailable: true }),
+          // Red line: no command body survives the restart on the control plane; the offer itself
+          // lives on the data plane, so a revived task marks the offer unavailable by default.
+          offer_unavailable: true,
           attempt: t.attempt ?? 1,
           // v1.2.7: a revived task keeps its graph edges and assignment, or the scheduler silently becomes a different scheduler.
           depends_on: Array.isArray(t.depends_on) ? t.depends_on : [],
@@ -995,7 +1022,28 @@ export class RabbitState {
 
   /* ---------------- tasks (§4), project objects — delegated to state/tasks.mjs ---------------- */
   static validateTaskRouting(...args) { return tasks.validateTaskRouting(...args); }
-  createTask(...args) { return tasks.createTask(this, ...args); }
+  createTask(input, ...rest) {
+    // v3.9.3: a broadcast names one executor. When that executor is known but no explicit target
+    // list was sent, the observer set must not be the rest of the paired devices: pin the target
+    // list to the executor alone so observers are an explicit subset, not the whole relay table.
+    let taskInput = input;
+    if (input !== null && typeof input === 'object' && input.mode === 'broadcast') {
+      const executor =
+        typeof input.executor_machine_id === 'string' && input.executor_machine_id !== ''
+          ? input.executor_machine_id
+          : typeof input.assignee === 'string' && input.assignee !== ''
+            ? input.assignee
+            : null;
+      const hasTargets = Array.isArray(input.target_machines) && input.target_machines.length > 0;
+      // Only pin to the executor when the relay actually knows that device. An unknown executor must
+      // keep the original rejection path (`executor_machine_id is not among the target machines`),
+      // not collapse to an empty target set and a NO_ONLINE_DEVICE error.
+      if (executor !== null && !hasTargets && this.devices.has(executor)) {
+        taskInput = { ...input, target_machines: [executor] };
+      }
+    }
+    return tasks.createTask(this, taskInput, ...rest);
+  }
   ensureProject(...args) { return tasks.ensureProject(this, ...args); }
   projectSnapshot(...args) { return tasks.projectSnapshot(this, ...args); }
   projectEvents(...args) { return tasks.projectEvents(this, ...args); }
@@ -1194,29 +1242,36 @@ export class RabbitState {
      */
     let signatureStatus = 'unsigned';
     const signature = envelope.signature ?? null;
+    // v3.9.3: the verdict is keyed on whether THIS machine's public key was registered at pairing,
+    // never on whether it holds a device_token. The token authenticates the session; it does not make
+    // the result verifiable. A paired machine with no registered public key and a signature in its
+    // envelope is `unbound` -- not `ok`, no matter that it authenticated with a token.
+    const registeredDevice = machineId === null ? null : this.devices.get(machineId);
+    const registeredKey =
+      registeredDevice !== null && typeof registeredDevice.public_key === 'string' && registeredDevice.public_key !== ''
+        ? registeredDevice.public_key
+        : null;
+    const publicKeyPresent = registeredKey !== null;
     if (signature !== null) {
       signatureStatus = 'bad_signature';
       if (signature.alg !== 'ed25519') {
         signatureStatus = 'unsupported_algorithm';
+      } else if (registeredKey === null) {
+        signatureStatus = 'unbound';
+      } else if (signature.public_key !== registeredKey) {
+        signatureStatus = 'bad_signature';
       } else {
-        const registeredKey = machineId === null ? null : (typeof this.devices.get(machineId)?.public_key === 'string' ? this.devices.get(machineId).public_key : null);
-        if (registeredKey === null) {
-          signatureStatus = 'unbound';
-        } else if (signature.public_key !== registeredKey) {
-          signatureStatus = 'bad_signature';
-        } else {
-          const key = publicKeyFromBase64(registeredKey);
-          const payload = canonicalSignedPayload({
-            task_id: envelope.task_id,
-            argv_hash: envelope.command_hash,
-            machine_id: envelope.machine_id,
-            ts: signature.ts,
-          });
-          try {
-            signatureStatus = key !== null && verifyBytes(null, Buffer.from(payload, 'utf8'), key, Buffer.from(String(signature.value ?? ''), 'base64'))
-              ? 'signed' : 'bad_signature';
-          } catch { signatureStatus = 'bad_signature'; }
-        }
+        const key = publicKeyFromBase64(registeredKey);
+        const payload = canonicalSignedPayload({
+          task_id: envelope.task_id,
+          argv_hash: envelope.command_hash,
+          machine_id: envelope.machine_id,
+          ts: signature.ts,
+        });
+        try {
+          signatureStatus = key !== null && verifyBytes(null, Buffer.from(payload, 'utf8'), key, Buffer.from(String(signature.value ?? ''), 'base64'))
+            ? 'signed' : 'bad_signature';
+        } catch { signatureStatus = 'bad_signature'; }
       }
     }
 
@@ -1243,6 +1298,9 @@ export class RabbitState {
         problems,
         envelope_sha256_ok: envelopeShaOk,
         signature_status: signatureStatus,
+        // v3.9.3: whether the relay holds this machine's public key. Independent of device_token:
+        // a token present with no key here is still not a verifiable result.
+        public_key_present: publicKeyPresent,
       },
     };
 

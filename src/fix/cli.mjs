@@ -37,15 +37,14 @@ import path from 'node:path';
 import os from 'node:os';
 import { execSync } from 'node:child_process';
 
-import { hasZstd } from './zstd.mjs';
 import { listSessionDirs, pickSessionFile, readSession } from './session.mjs';
 import { applyFix, groupTargets, listBackups, pendingFixes, restoreBackup, BACKUP_MARK } from './repair.mjs';
 import { applySessionReframe, planSessionReframe, REFRAME_CODES } from './session-reframe.mjs';
-// Gate G4 lives in `src/backup/renumber.mjs`: the renumber tool is gated by the backup validator (static doctor +
+// Gate G4 lives in `src/fix/renumber.mjs`: the renumber tool is gated by the session validator (static doctor +
 // future append + the installed Harness), so its one implementation sits with those gates instead of growing a
-// second validator here. The layer edge (`fix -> backup`) is declared in `scripts/layer-model.mjs`.
-import { applyRenumber, DEFAULT_KEEP_RENUMBER_BACKUPS, planRenumber } from '../backup/renumber.mjs';
-import { inspectWorkspaceRegistry, repairWorkspaceRegistry } from '../backup/workspace-registry-guard.mjs';
+// second validator here.
+import { applyRenumber, DEFAULT_KEEP_RENUMBER_BACKUPS, planRenumber } from './renumber.mjs';
+import { inspectWorkspaceRegistry, repairWorkspaceRegistry } from '../util/workspace-registry-guard.mjs';
 
 const EXIT = { OK: 0, FAILED: 1, USAGE: 2, UNSUPPORTED_NODE: 2, REFUSED: 3 };
 
@@ -100,7 +99,7 @@ Renumber notes
     copy is never pruned, and 0 disables pruning entirely.
   * the renumbered log is validated with the static doctor, the "next append still loads"
     simulation, and the installed Harness's own validator before anything is written.
-  * PREFER RESTORE: if a backup holds the original log, restore it (w2m-backup restore) instead of
+  * PREFER RESTORE: if a .bak-<stamp> sibling holds the original log, copy it back instead of
     renumbering. Renumber is the fallback when there is no way to recover the original bytes; it
     edits history on purpose, and the .bak copy is only the last resort, not a substitute for a backup.
 
@@ -146,7 +145,7 @@ Workspace-registry notes
     reports "active Service workspaceController is unavailable"); an unlisted row is invisible; a missing
     session reference hides history. Nothing here deletes a workspace row or a session log.
   * this is the ONLY supported repair path. Programmatic registry changes go through
-    src/backup/registry.mjs (plan -> atomic write -> read-back), never a hand-written JSON edit;
+    src/util/workspace-registry-guard.mjs, never a hand-written JSON edit;
     test/registry-write-policy.test.mjs enforces that for this repository's scripts.
 
 Standard flow
@@ -966,10 +965,8 @@ export function main(argv) {
   }
   // workspace-registry is pure JSON + directory inspection: it must work on a Node without the zstd API.
   if (opts.command === 'workspace-registry') return runWorkspaceRegistry(opts);
-  if (!hasZstd()) {
-    writeErr(`this Node has no synchronous zstd API (needs >= 22.15 or >= 23); current ${process.version}`);
-    return EXIT.UNSUPPORTED_NODE;
-  }
+  // Node 20 uses the portable raw/RLE codec; native compressed blocks still
+  // produce a named decoder error instead of being mistaken for valid input.
   // Renumber needs only `--file`: it must not require a full `$DSH_HOME` layout the way scan/fix do.
   if (opts.command === 'renumber') return runRenumber(opts);
   // session-reframe reads/writes explicit paths only, for the same reason.

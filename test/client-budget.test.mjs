@@ -3,7 +3,7 @@
  *
  * `lib/client.js` is the **shipped** browser bundle — the file header says it is not compiled output and the
  * package has no build step, so its size is source size. It is also the largest single file in the repository
- * (~594 KB / ~10k lines): growth here is a review problem, not a build problem.
+ * (~455 KB / ~7.7k lines): growth here is a review problem, not a build problem.
  *
  * # What C1 measured, and why the meter now counts function bodies
  *
@@ -12,7 +12,7 @@
  * were formatting accidents rather than function sizes:
  *
  *   - `UpdateSettingsSection` is 63 lines. The 3,391 lines after it are other top-level components
- *     (`FleetConfigSection`, `TargetSelect`, fleet chat, remote view, the backup page, `mount`, …) written at
+ *     (`FleetConfigSection`, `TargetSelect`, fleet chat, remote view, `mount`, …) written at
  *     the file's normal 4-space indentation, which the column-0 pattern cannot see as declarations. The span
  *     really measured "distance to the next unindented `function`", not this function.
  *   - `renderChatText` was a 10-line sticker renderer nested inside `FleetChat`; its 1,131-line span was the
@@ -57,9 +57,12 @@ const BUDGET = Object.freeze({
   // v3.8.0 adds the fleet-mode default-preset handoff (`DEFAULT_PRESET_ROUTE`, the one helper and
   // the toggle's two calls): measured 657,528 bytes / 10,882 lines, so this raises the ceilings to
   // 659,000 bytes / 10,910 lines, leaving 1,472 bytes / 28 lines of reviewed headroom.
-  bytes: 659_000,
-  lines: 10_910,
-  largestFunctionLines: 1_200, // current largest is 832 (BackupPanelView); rule: max(largest + 100, 1_200)
+  // v3.9.2 removes the backup/restore subplugins and their client surfaces: measured 455,324 bytes /
+  // 7,736 lines. This lowers the ceilings to 458,000 bytes / 7,800 lines, leaving 2,676 bytes / 64 lines
+  // of reviewed headroom instead of carrying the removed page's budget forever.
+  bytes: 458_000,
+  lines: 7_800,
+  largestFunctionLines: 1_200, // rule: max(largest + 100, 1_200)
 });
 
 /**
@@ -241,9 +244,9 @@ describe('client bundle budget (P2-C1)', () => {
   it('keeps every function body under the per-function ceiling', () => {
     const spans = functionBodySpans(fs.readFileSync(CLIENT, 'utf8'));
     // A file with no functions would trivially satisfy the ceiling and is not this bundle's shape.
-    assert.ok(spans.length >= 140, `expected the shipped bundle to define its views and helpers, found ${spans.length}`);
+    assert.ok(spans.length >= 130, `expected the shipped bundle to define its views and helpers, found ${spans.length}`);
     // A meter that stopped matching would find only tiny bodies and pass this suite vacuously; the largest
-    // real component is the backup panel page, so a bundle of 50-line functions means the matcher broke.
+    // real component is still a page-sized render, so a bundle of 50-line functions means the matcher broke.
     const largest = spans.reduce((left, right) => (right.lines > left.lines ? right : left));
     assert.ok(largest.lines >= 400, `the largest measured body is ${largest.lines} lines (${largest.name}); the meter is no longer finding real functions`);
     const oversized = spans.filter((span) => span.lines > BUDGET.largestFunctionLines);

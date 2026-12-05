@@ -15,7 +15,7 @@
 import os from 'node:os';
 import path from 'node:path';
 
-import { inspectWorkspaceRegistry, repairWorkspaceRegistry } from '../src/backup/workspace-registry-guard.mjs';
+import { inspectWorkspaceRegistry, repairWorkspaceRegistry } from '../src/util/workspace-registry-guard.mjs';
 
 const args = process.argv.slice(2);
 const json = args.includes('--json');

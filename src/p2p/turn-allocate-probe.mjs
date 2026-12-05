@@ -72,12 +72,17 @@ async function probe(url, index) {
 
 const results = [];
 for (let index = 0; index < urls.length; index += 1) results.push(await probe(urls[index], index));
-try {
-  ndc.cleanup();
-} catch {
-  /* library cleanup is not a probe result */
-}
+// Emit the verdict first. `ndc.cleanup()` raises an access violation on Windows
+// (exit 0xC0000005) after the candidates are already collected, so keep it off
+// win32 — process exit reclaims the addon anyway.
 process.stdout.write(
   `${JSON.stringify({ ok: results.every((result) => result.ok), wait_ms: waitMs, results })}\n`,
 );
+if (process.platform !== 'win32') {
+  try {
+    ndc.cleanup();
+  } catch {
+    /* library cleanup is not a probe result */
+  }
+}
 process.exit(0);

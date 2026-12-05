@@ -14,13 +14,13 @@
 
 import { createHash } from 'node:crypto';
 
-import { isNodeExecutable } from '../agent/webrtc/provider-node.mjs';
 import {
   canonicalizePoolConfig,
   findLatestBackupConfig,
   loadPoolConfig,
   poolConfigPath,
   resolveDshHome,
+  sanitizeProviderConfig,
   writePoolConfigFile,
 } from './config-source.mjs';
 
@@ -187,9 +187,6 @@ export async function runP2pSetup(argv, io = {}) {
     }
     config = { ...config, ...backup.config };
     source = 'backup';
-    // The backup names the old Doubao Node explicitly. Drop that pin: 3.8.9's launcher probes
-    // Doubao / PATH / DSH and chooses the first Node that can load the addon.
-    if (isNodeExecutable(config.providerCommand)) delete config.providerCommand;
   }
 
   if (options.signalUrl !== '') config.signalUrl = options.signalUrl;
@@ -211,6 +208,16 @@ export async function runP2pSetup(argv, io = {}) {
   }
 
   config = canonicalizePoolConfig(config);
+  // Never persist an absolute path that exists only on the machine which produced the config:
+  // strip it here and let the launcher re-resolve locally. A local absolute path the operator
+  // configured on this machine, and bare command names, are kept untouched.
+  const providerSource = backup !== null && backup.ok === true ? 'backup' : 'setup';
+  config = sanitizeProviderConfig(config, { source: providerSource, cwd: config.providerCwd ?? '' });
+  if (config.providerHint) {
+    warnings.push(
+      `providerCommand was an absolute path absent on this machine; cleared and re-resolved locally (${config.providerHint.original_basename})`,
+    );
+  }
   // A setup command exists to make the shared pool usable; a bare explicit injection should not
   // leave the row in single mode or with autoStart off. Existing explicit values still win.
   if (config.mode === undefined) config.mode = 'pool';

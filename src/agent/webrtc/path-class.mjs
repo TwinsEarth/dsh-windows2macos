@@ -10,6 +10,10 @@
  * are *not* a LAN. Treating them as LAN would try to start the Noise/TCP accelerator across a
  * routed overlay, which is exactly the path that does not have LAN semantics.
  */
+import net from 'node:net';
+
+import { classifyAddress as classifyIpv6, IPV6_KIND } from './ipv6-capability.mjs';
+
 export const PATH_CLASS = Object.freeze({
   LAN: 'lan',
   P2P: 'p2p',
@@ -76,17 +80,31 @@ export function isPrivate(address) {
   return isRfc1918(address) || isLoopback(address) || isLinkLocal(address);
 }
 
+/** Capability v6 kind -> transport path class. Link-local/loopback stay LAN; routed v6 goes P2P. */
+const V6_PATH_CLASS = Object.freeze({
+  [IPV6_KIND.GLOBAL]: PATH_CLASS.P2P,
+  [IPV6_KIND.ULA]: PATH_CLASS.P2P,
+  [IPV6_KIND.LINK_LOCAL]: PATH_CLASS.LAN,
+  [IPV6_KIND.LOOPBACK]: PATH_CLASS.LAN,
+  [IPV6_KIND.TUNNELED]: PATH_CLASS.P2P,
+});
+
 /**
  * Classify one address without knowing the candidate type. `host` alone is not enough: a host
- * candidate can carry a public address when the machine is directly addressed.
+ * candidate can carry a public address when the machine is directly addressed. A DNS/mDNS name
+ * (anything that is not a literal IP) is reported UNKNOWN rather than guessed as an address.
  */
 export function classifyAddress(address) {
   if (typeof address !== 'string' || address.trim() === '') return PATH_CLASS.UNKNOWN;
   const value = address.trim();
   if (isOverlay(value)) return PATH_CLASS.P2P;
   if (isPrivate(value)) return PATH_CLASS.LAN;
-  if (isV4(value)) return PATH_CLASS.P2P;
-  if (/^[0-9a-f:]+$/i.test(value)) return value.startsWith('2001:') || value.startsWith('2002:') || value.startsWith('240') || value.startsWith('260') ? PATH_CLASS.P2P : PATH_CLASS.UNKNOWN;
+  const family = net.isIP(value);
+  if (family === 4) return PATH_CLASS.P2P;
+  if (family === 6) {
+    const ipv6 = classifyIpv6(value);
+    return V6_PATH_CLASS[ipv6.kind] ?? PATH_CLASS.UNKNOWN;
+  }
   return PATH_CLASS.UNKNOWN;
 }
 

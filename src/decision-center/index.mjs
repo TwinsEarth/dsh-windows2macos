@@ -1152,7 +1152,7 @@ export function apply(ctx, config) {
       }
       tickets.set(ticket.id, ticket)
     }
-    revision = Math.max(revision, ...tickets.values().map((ticket) => Number(ticket.rev) || 0))
+    revision = Math.max(revision, ...[...tickets.values()].map((ticket) => Number(ticket.rev) || 0))
     if (recovered) save()
   } catch { /* corrupt store = start empty; the file is rewritten on the next change */ }
 

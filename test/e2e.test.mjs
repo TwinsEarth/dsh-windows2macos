@@ -500,7 +500,6 @@ test('e2e: two machines, one relay, real commands', async (t) => {
       fingerprint_error: null,
       head_commit: repo.baseCommit,
       dirty_before: false,
-      command_argv: [NODE, '-e', 'console.log("dedupe")'],
       command_hash: 'b'.repeat(64),
       shell_id: 'direct-exec',
       started_at: new Date().toISOString(),

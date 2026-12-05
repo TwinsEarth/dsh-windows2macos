@@ -77,8 +77,9 @@ describe('D6 stdout 契约：ref 是闭集元数据，正文不进 relay', () =>
     machine_id: 'm1',
     kind: 'stdout',
     sink: { kind: 'dir', path: '/secret/sink' },
-    cipher: { sha256: 'd'.repeat(64), bytes: 10 },
-    plain: { bytes: 10 },
+    cipher: { sha256: 'd'.repeat(64) },
+    cipher_bytes: 10,
+    plain_bytes: 10,
     rel_path: '/secret/sink/object',
     body: 'SECRET-STDOUT',
   });
@@ -87,13 +88,30 @@ describe('D6 stdout 契约：ref 是闭集元数据，正文不进 relay', () =>
     const { projected, dropped } = projectResultEnvelope({ ...envelope(), stdout_ref: ref() });
     assert.equal(projected.stdout_ref.object_id, 'a'.repeat(32));
     assert.equal(projected.stdout_ref.cipher.sha256, 'd'.repeat(64));
+    assert.equal(projected.stdout_ref.cipher_bytes, 10);
+    assert.equal(projected.stdout_ref.plain_bytes, 10);
     assert.deepEqual(projected.stdout_ref.sink, { kind: 'dir' });
     assert.equal('rel_path' in projected.stdout_ref, false);
     assert.equal('body' in projected.stdout_ref, false);
+    assert.equal('plain' in projected.stdout_ref, false);
+    assert.equal('bytes' in projected.stdout_ref, false);
     assert.equal(JSON.stringify(projected).includes('SECRET-STDOUT'), false);
     assert.equal(dropped.includes('stdout_ref.rel_path'), true);
     assert.equal(projected.stdout_sha256, 'c'.repeat(64));
     assert.equal(projected.stdout_bytes, 1234);
+  });
+
+  it('normalizes a legacy nested-count ref onto the new count keys', () => {
+    const legacy = {
+      ...ref(),
+      cipher: { sha256: 'd'.repeat(64), bytes: 10 },
+      plain: { bytes: 10 },
+    };
+    const { projected } = projectResultEnvelope({ ...envelope(), stdout_ref: legacy });
+    assert.equal(projected.stdout_ref.cipher_bytes, 10);
+    assert.equal(projected.stdout_ref.plain_bytes, 10);
+    assert.equal('plain' in projected.stdout_ref, false);
+    assert.equal('bytes' in projected.stdout_ref, false);
   });
 
   it('drops a malformed ref instead of storing it', () => {

@@ -89,8 +89,6 @@
  */
 
 import { fleetConfigPathFor } from './fleet-config.mjs';
-import { join } from 'node:path';
-import os from 'node:os';
 import path from 'node:path';
 // v0.24.0: the queue an escalation is raised into. Imported from `src/`, never from `scripts/` -- a
 // `src/` module reaching above itself breaks the published package (see CHANGELOG 0.23.0).
@@ -114,14 +112,16 @@ import { registerDefaultPresetRoute } from './default-preset-route.mjs';
 import { registerConfigCenterRoute } from './config-center-route.mjs';
 import { registerDataplaneSinkRoute } from './dataplane-sink-route.mjs';
 import { registerProjectStreamRoute } from './project-stream-route.mjs';
-// v3.4.6: the read-only backup substrate's two GET routes (`status`, `scan`). Nothing behind them writes.
-import { registerBackupRoutes } from '../backup/routes.mjs';
 import { planProgress } from './joint-dev/progress.mjs';
 import { registerJointTools } from './tools-joint.mjs';
 import { createFleetJointService } from './fleet-joint/service.mjs';
 import { createFleetJointP2PBus } from './fleet-joint/p2p-bus.mjs';
 import { createFleetJointStore } from './fleet-joint/store.mjs';
 import { registerFleetJointTools } from './fleet-joint/tools.mjs';
+import { JointRelayBus } from './fleet-joint/relay-bus.mjs';
+import { JointContentStore } from './fleet-joint/content-store.mjs';
+import { JointRelayControl } from './fleet-joint/relay-control.mjs';
+import { DeviceKey, deriveSigningKey } from '../agent/crypto.mjs';
 import { getSharedWebRtcPool, subscribeSharedWebRtcPool } from './webrtc-pool-registry.mjs';
 import { registerCaptureRoutes } from './capture-route.mjs';
 import { registerDesktop } from './desktop.mjs';
@@ -319,15 +319,6 @@ export async function apply(ctx, config = {}) {
   const _dataplaneSinkRoute = registerDataplaneSinkRoute(ctx, { stateDir: () => cfg.stateDir });
   // A6: read-only project SSE proxy (device token stays in the host process).
   const _projectStreamRoute = registerProjectStreamRoute(ctx, { relayUrl: () => cfg.rabbitUrl, deviceToken: () => resolveToken(cfg) });
-  // v3.4.6: the backup panel's read-only half (`GET /api/w2m/backup/status` and `/scan`). Mounted from the
-  // plugin root rather than a disable-by-default subplugin row, because both routes only read: a status card
-  // that was absent until somebody edited `cordis.patch.yml` would report "not enabled" for a feature that has
-  // nothing to enable yet. The `dsh-backup` subplugin row arrives with the engine (v3.4.7), where enabling it
-  // starts meaning "a timer may write".
-  const _backupRoutes = registerBackupRoutes(ctx, {
-    dshHome: () => (typeof process.env.DSH_HOME === 'string' && process.env.DSH_HOME.trim() !== '' ? process.env.DSH_HOME : join(os.homedir(), '.dsh')),
-    backupDir: () => cfg.backupDir ?? null,
-  });
 
   // v1.7.1: host-side screenshot + clipboard fallbacks. The DSH desktop shell does not grant the
   // renderer getDisplayMedia/navigator.clipboard, so the chat panel needs a host route that does not
@@ -403,6 +394,43 @@ export async function apply(ctx, config = {}) {
       getPool: () => getSharedWebRtcPool(),
       selfMachineId: fleetJointIdentity.machine_id,
     });
+    // v3.9.4 PlanB relay fallback is opt-in: it needs a private git content repo (D2) and an
+    // Ed25519 device key the relay already knows. Until both exist, the only transport is P2P,
+    // exactly as before; a half-configured relay path must not advertise itself.
+    let fleetJointRelayControl = null;
+    const jointRepoId = typeof process.env.W2M_JOINT_CONTENT_REPO_ID === 'string'
+      ? process.env.W2M_JOINT_CONTENT_REPO_ID.trim() : '';
+    const jointRepoUrl = typeof process.env.W2M_JOINT_CONTENT_REPO_URL === 'string'
+      ? process.env.W2M_JOINT_CONTENT_REPO_URL.trim() : '';
+    if (jointRepoId !== '' && jointRepoUrl !== '' && typeof cfg.stateDir === 'string' && cfg.stateDir !== '') {
+      try {
+        const loadedKey = DeviceKey.load({ dir: cfg.stateDir, machineId: fleetJointIdentity.machine_id });
+        const signing = deriveSigningKey(loadedKey.key);
+        const token = await resolveToken(cfg);
+        if (signing !== null && typeof token === 'string' && token !== '') {
+          const relayBus = new JointRelayBus({ rabbitUrl: cfg.rabbitUrl, token });
+          const contentStore = new JointContentStore({
+            repoDir: process.env.W2M_JOINT_CONTENT_DIR || path.join(fleetJointStateDir, 'content'),
+            repoId: jointRepoId,
+            remoteUrl: jointRepoUrl,
+            gitBin: process.env.W2M_GIT_BIN || 'git',
+            // The content remote must be a private git host, never the PlanB relay itself.
+            forbiddenHosts: [cfg.rabbitUrl],
+          });
+          fleetJointRelayControl = new JointRelayControl({
+            bus: relayBus,
+            contentStore,
+            signer: { privateKey: signing.privateKey, keyId: fleetJointIdentity.machine_id },
+            machineId: fleetJointIdentity.machine_id,
+            relayId: process.env.W2M_JOINT_RELAY_ID || 'relay',
+            repoId: jointRepoId,
+            logger: ctx.logger,
+          });
+        }
+      } catch (error) {
+        ctx.logger?.warn?.(`w2m: joint relay fallback disabled — ${String(error?.message ?? error)}`);
+      }
+    }
     fleetJointService = createFleetJointService({
       store: fleetJointStore,
       machineId: fleetJointIdentity.machine_id,
@@ -410,6 +438,7 @@ export async function apply(ctx, config = {}) {
       bus: fleetJointBus,
       planStateDir: cfg.stateDir,
       logger: ctx.logger,
+      relayControl: fleetJointRelayControl,
     });
     const fleetJointParticipants = async () => {
       try {
