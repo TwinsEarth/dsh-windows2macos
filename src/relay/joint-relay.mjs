@@ -14,7 +14,7 @@ import {
 } from '../util/joint-frame.mjs';
 import { JOINT_READ_DEFAULT_FRAMES, JOINT_READ_MAX_FRAMES } from './joint-store.mjs';
 
-export const JOINT_RELAY_MIN_PLUGIN_VERSION = '3.9.8';
+export const JOINT_RELAY_MIN_PLUGIN_VERSION = '3.9.9';
 
 function versionParts(value) {
   if (typeof value !== 'string') return null;

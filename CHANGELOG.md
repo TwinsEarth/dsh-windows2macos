@@ -2,6 +2,90 @@
 
 All notable changes to this project are documented here.
 
+## [3.9.9] — 2026-12-05
+
+> 本版是五版本计划的第四片：选票分页、报告 ack、合并公告/结果与传输租约的收发闭环。仅完成开发候选，
+> 不代表已获发布审批。
+> relay 仍只传控制元数据，选票内容、理由、报告摘要、最终方案、代码、patch、产物和日志只走私有 git
+> 内容面或本机；内容面、审批、合并与协议失败路径一律 fail-closed。
+
+### 选票分页
+
+- 新增 `src/plugin/fleet-joint/relay-receipts.mjs`（接收侧纯函数全集）。一张选票按
+  `JOINT_BALLOT_PAGE_MAX_ITEMS = 16` 与 `JOINT_BALLOT_PAGE_MAX_BYTES = 4096` 切页；页数硬上限
+  `JOINT_BALLOT_MAX_PAGES = 256`（16 × 256 = 4096 项，远超 64 提案的实际规模，同时挡住伪造 `pages`
+  造无界页表）。空票不切页。
+- 摘要覆盖**整张**选票：`ballot_sha256 = sha256(canonicalJson({ballot_id, items}))`，各页共享同一值。
+  接收端只认这一个值，因此单页无法各自「声明」自己的哈希。为兼容 3.9.8 发送方，`pages === 1` 时额外
+  接受旧摘要 `sha256(JSON.stringify({ballot_id, page: 1, pages: 1, items}))`。
+- 收页规则：乱序页合法并挂起等待缺页；同页同字节为可重试；同页改一个分数即
+  `JOINT_BALLOT_PAGE_CONFLICT`；同一作者在同一阶段换 `pages` 或 `ballot_sha256` 也拒绝；收齐后重算整票
+  哈希，不符即 `JOINT_BALLOT_PAGE_HASH_MISMATCH` 并**丢弃整张票**（不保留半张，避免 tally 排名错池）。
+- `publishBallot` 逐页发布、每页推进一次 chain；中途失败返回 `pages_total` / `page_failed` 与已成功页
+  的 chain 进度，不谎报整票成功。`rationale` 只挂第 1 页。
+- `publishTally` 在本地存在未收齐的选票时前置拒绝 `JOINT_BALLOT_INCOMPLETE`——按缺页的池子排名再发出去
+  等于替别人补票。选票落库后 `clearBallotPages()` 清页，避免该票永久进不了 tally。
+
+### close 的真实缺票语义
+
+- 澄清协议事实并据此实现：`addBallot` 只把 **judge** 的票放进 `round.ballots`，其他参与者的票进
+  `advisory_ballots`；`tallyRound` 的 `required` 在有 judge 时仅为 judge、无 judge 时为全部未弃权参与者。
+- `missing_machines` 由硬编码 `[]` 改为真实计算：未弃权且既无 final 票也无 advisory 票的机器（真正没答过
+  的机器）。`publishClose` 最多带 16 个。
+- 接收端一方向校验 `checkCloseMissingMachines()`：本机持有某机的任何票（final 或 advisory）而 close 声明
+  该机 missing → `JOINT_CLOSE_MISSING_MACHINES_MISMATCH` 拒绝；反向差异只是投递滞后，记 `lagging` 放行。
+  该校验已前移到 close 分支**最前**，在取内容与改状态之前完成，矛盾关闭不留任何副作用。
+- close 记录 `relay_close_outcome`：`verdict`（`success` / `partial` / `blocked`）、`quorum_met`、
+  `final_ballots`、`required`、`missing_required`、`missing_machines`、`declared_missing`、`lagging`。
+  quorum 规则照抄 `tallyRound` 而不是自创：有 judge 只看 judge 的票；无 judge 时缺票池至少要 2 张决断票
+  （`JOINT_SCORE_QUORUM`）。`min_votes` 只作为已发布 tally 的交叉核对值报告，不是否决票。另有 partial tally
+  记录时才允许把缺票池判成 `partial`，否则缺 required 票一律 `blocked`。`ack_lag` 明确不参与裁决。
+- 帧 body 是严格 allowlist，故裁决不新增帧字段，只落在本地 round 上。
+
+### 报告回执与合并闭环
+
+- `report_ack`：仅参与者可回执，只对已收到的 `report_id` 生效（`JOINT_REPORT_ACK_UNKNOWN`）；同一机器重复
+  回执为 `reused`，改口为 `JOINT_REPORT_ACK_CONFLICT`。`reportAckState()` 三态输出 `pending` / `partial` /
+  `complete`，并把「全员答复但有人读不到内容」单列为 `content_missing`——answered ≠ complete。
+- `merge_ready`：仅发起者可公告；按「本机 final plan 哈希 + 本机审批记录」逐项绑定，拒绝码分别为
+  `JOINT_MERGE_PLAN_MISMATCH`、`JOINT_MERGE_APPROVAL_MISSING`、`JOINT_MERGE_APPROVAL_MISMATCH`、
+  `JOINT_MERGE_APPROVAL_STAGE`、`JOINT_MERGE_APPROVAL_EXPIRY_MISMATCH`、`JOINT_MERGE_APPROVAL_EXPIRED`、
+  `JOINT_MERGE_NOT_INITIATOR`。公告只记录，不触发合并。
+- `merge_result`：必须对应已公告的 `merge_id`（`JOINT_MERGE_UNKNOWN`）且审批哈希一致；
+  `merged` 强制要求 40 位 commit 且 `tests.failed === 0`，`conflict` / `blocked` 允许空 commit；重复结果
+  改口即 `JOINT_MERGE_RESULT_CONFLICT`。`assertMergeAllowed()` 在合并前复核公告 + 本机审批未过期。
+- 合并的实际执行仍在 relay 侧 `merge-worker`，插件侧新增的是公告与门禁，不假装自己执行合并。
+
+### 心跳与存活
+
+- `heartbeat` 只写 `relay_heartbeats`，**不改 round.status**；仅参与者可发；旧帧不覆盖更新水位（`reused`）。
+- `peerLiveness()` 三态：`alive` / `stale`（超过 `lease_ms × JOINT_LEASE_GRACE`）/ `terminal`（轮次已终态），
+  且不把读日志的本机列进 peers。`ackLag()` 以 head offset 为准，未回执机器的 lag 记为 head 并标
+  `never_acked`。
+- `syncRelayRounds()` 在保存 cursor 后调用 `leaseIfDue()`，每 `JOINT_RELAY_HEARTBEAT_INTERVAL_MS = 60_000`
+  发一次租约；租约发送失败不影响拉取循环。
+
+### 测试过程中查出并修掉的真实缺陷
+
+- **3.9.8 的 relay 选票从未落库**：接收侧把 `items` 映射成数组交给 `addBallot`，而 `validateScores` 只接受
+  按 id 索引的对象、且不允许 score 值里出现 `verdict` / `reason_code`，于是每一张 relay 选票都以
+  `JOINT_SCORES_INVALID` 被拒。本版改为构造 id 索引的 `{[id]: {total, dimensions?}}`，投票端点因此第一次
+  真正可用。
+- **发布器与线协议不一致**：`publishMergeReady` / `publishMergeResult` 接受 7–40 位 commit，而
+  `joint-frame` 的 `COMMIT_RE` 只接受 40 位，短 sha 会先上传内容再发出一个必被拒的帧；两处收紧为 40 位。
+- **close 校验顺序**：缺票矛盾校验原本在取内容与 apply 之后，改为分支最前，拒绝时零副作用。
+
+### 版本与测试
+
+- 版本面 5 处同步至 `3.9.9`（`package.json`、`plugin.json`、`marketplace.json` ×3、`mcp-servers.toml`）。
+- `JOINT_RELAY_MIN_PLUGIN_VERSION` 提到 `3.9.9`。这是线协议事实带来的后果，不是随手拔高：3.9.8 的接收
+  端无法应用任何 relay 选票（见上），放它进轮只会让第一张票就卡死；宁可在开轮处响亮拒绝
+  （`JOINT_RELAY_PEER_UNSUPPORTED`），也不要在投票处静默失败。⇒ **升级 3.9.9 时整队需一起到 3.9.9。**
+- 新增 `test/joint-relay-receipts-399.test.mjs` 38 项：分页与摘要 8 项、报告回执 4 项、合并门禁 6 项、
+  心跳/存活/lag 5 项、判决语义 5 项、发布器 6 项、service 入口 4 项（分页落库、ack+公告+租约、无审批
+  拒绝、矛盾 close 拒绝且随后合法 close 成功）。
+- 既有 `test/joint-relay.test.mjs` 夹具随版本门槛提升到 3.9.9。
+
 ## [3.9.8] — 2026-12-05
 
 > 本版是五版本计划的第三片：接收端独立验签与 canonical 状态绑定。仅完成开发候选，不代表已获发布审批。

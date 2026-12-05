@@ -19,6 +19,12 @@ import {
 } from '../../util/joint-frame.mjs';
 import { finalPlanSha256, proposalSetSha256ForIds, sortedProposalIds } from '../../util/joint-canonical.mjs';
 import { projectRound, roundStateFrameBody } from './relay-projection.mjs';
+import {
+  canonicalBallotSha256,
+  chunkBallot,
+  incompleteBallots,
+  missingMachinesAtClose,
+} from './relay-receipts.mjs';
 
 function fail(code, detail = {}) {
   return { ok: false, code, detail };
@@ -219,6 +225,16 @@ export class JointRelayControl {
     return this._publish(round, 'proposal_manifest', body, [content.ref]);
   }
 
+  /**
+   * v3.9.9: a ballot larger than one frame is published as pages.
+   *
+   * A frame carries at most 16 items, so a 40-proposal round used to be unpublishable: the single
+   * frame was rejected by its own schema. Each page now declares the same `ballot_sha256` over the
+   * FULL item list, which is what lets a receiver prove that the pages it holds are pages of one
+   * ballot rather than two different votes. Pages are published in order on the same per-machine
+   * chain; a page that fails stops the sequence and reports where, because a half-published ballot
+   * is a ballot the author still owes.
+   */
   async publishBallot(round, ballot, { stage = 'initial', rationale = null } = {}) {
     const refine = stage === 'refine';
     const idKey = refine ? 'candidate_id' : 'proposal_id';
@@ -238,6 +254,12 @@ export class JointRelayControl {
       if (score?.dimensions !== null && score?.dimensions !== undefined) item.dimensions = score.dimensions;
       return item;
     }).filter((item) => item[idKey] !== '');
+    const ballotId = String(ballot?.ballot_id ?? ('bl_' + sha256(JSON.stringify(items)).slice(0, 16)));
+    let pages = chunkBallot(ballotId, items);
+    if (pages.length === 0) {
+      // An empty ballot is still a vote of record ("I scored nothing"), so it keeps its single frame.
+      pages = [{ ballot_id: ballotId, page: 1, pages: 1, items: [], ballot_sha256: canonicalBallotSha256(ballotId, []) }];
+    }
     let refs = [];
     let rationaleRef = null;
     if (typeof rationale === 'string' && rationale !== '') {
@@ -245,7 +267,7 @@ export class JointRelayControl {
         roundId: round.round_id,
         machineId: this.machineId,
         kind: 'rationale',
-        id: String(ballot?.ballot_id ?? ('bl_' + sha256(JSON.stringify(items)).slice(0, 16))),
+        id: ballotId,
         payload: rationalePayload(rationale),
         maxBytes: 8 * 1024,
       });
@@ -253,16 +275,45 @@ export class JointRelayControl {
       refs = [content.ref];
       rationaleRef = 0;
     }
-    const ballotId = String(ballot?.ballot_id ?? ('bl_' + sha256(JSON.stringify(items)).slice(0, 16)));
-    const body = {
-      ballot_id: ballotId,
-      page: 1,
-      pages: 1,
-      items,
-      ballot_sha256: sha256(JSON.stringify({ ballot_id: ballotId, page: 1, pages: 1, items })),
-      ...(rationaleRef === null ? {} : { rationale_ref: rationaleRef }),
+    const type = refine ? 'refine_ballot' : 'ballot';
+    const published = [];
+    let chainRound = round;
+    for (const page of pages) {
+      const body = {
+        ballot_id: page.ballot_id,
+        page: page.page,
+        pages: page.pages,
+        items: page.items,
+        ballot_sha256: page.ballot_sha256,
+        ...(rationaleRef === null || page.page !== 1 ? {} : { rationale_ref: rationaleRef }),
+      };
+      const result = await this._publish(chainRound, type, body, refs);
+      if (result.ok !== true) {
+        return {
+          ...result,
+          pages_total: pages.length,
+          page_failed: page.page,
+          published,
+          // The chain advanced for every page that did land; the caller must persist it or the
+          // retry would reuse a sequence number the relay has already seen.
+          relay_seq: chainRound.relay_seq,
+          relay_prev_sha256: chainRound.relay_prev_sha256,
+        };
+      }
+      published.push({ page: page.page, relay_seq: result.relay_seq, offset: result.offset ?? null });
+      chainRound = { ...chainRound, relay_seq: result.relay_seq, relay_prev_sha256: result.relay_prev_sha256 };
+    }
+    const last = published[published.length - 1];
+    return {
+      ok: true,
+      pages: pages.length,
+      ballot_sha256: pages[0].ballot_sha256,
+      published,
+      relay_seq: chainRound.relay_seq,
+      relay_prev_sha256: chainRound.relay_prev_sha256,
+      offset: last.offset,
+      head_sha256: null,
     };
-    return this._publish(round, refine ? 'refine_ballot' : 'ballot', body, refs);
   }
 
   /**
@@ -271,6 +322,10 @@ export class JointRelayControl {
    * ballots; the plan is bound later, in `close`.
    */
   async publishTally(round, tally, { stage = 'initial' } = {}) {
+    // v3.9.9: a tally over pages this machine has not all received would rank a pool the ballot
+    // author never voted on. Refuse while any ballot is still missing a page.
+    const incomplete = incompleteBallots(round);
+    if (incomplete.length > 0) return fail('JOINT_BALLOT_INCOMPLETE', { ballots: incomplete });
     const refine = stage === 'refine';
     const idKey = refine ? 'candidate_id' : 'proposal_id';
     const ranking = (Array.isArray(tally?.ranking) ? tally.ranking : []).map((item) => ({
@@ -370,6 +425,10 @@ export class JointRelayControl {
       finalPlanRef = 0;
     }
     const planSha = finalPlanSha256(finalPlan ?? null);
+    // v3.9.9: the close declared `missing_machines: []` unconditionally, which was a claim the
+    // publisher had never checked. It now states the machines this round actually has no ballot
+    // from; a receiver cross-checks it against its own ballots instead of believing it.
+    const missing = missingMachinesAtClose({ round });
     return this._publish(round, 'close', {
       status: String(status).slice(0, 32),
       winner_proposal_id: winnerProposalId,
@@ -379,8 +438,142 @@ export class JointRelayControl {
         status: String(status).slice(0, 32),
         finalPlanSha256: planSha,
       }).state_sha256,
-      missing_machines: [],
+      missing_machines: missing.slice(0, 16),
     }, refs);
+  }
+
+  /**
+   * v3.9.9: acknowledge a report manifest this machine actually read.
+   *
+   * `received` is sent only after the manifest AND its content were ingested; `content_missing` is
+   * sent when the manifest framed but the content plane did not serve the blob. Both are recorded by
+   * the author, because an ack that hid a content failure would make a lost report look delivered.
+   */
+  async publishReportAck(round, { reportId, ack = 'received', offset = 0 } = {}) {
+    if (typeof reportId !== 'string' || reportId === '') return fail('JOINT_REPORT_ACK_INVALID', { field: 'report_id' });
+    if (ack !== 'received' && ack !== 'content_missing') return fail('JOINT_REPORT_ACK_INVALID', { field: 'ack' });
+    return this._publish(round, 'report_ack', {
+      report_id: reportId,
+      ack,
+      offset: Number.isSafeInteger(offset) && offset >= 0 ? offset : 0,
+    }, []);
+  }
+
+  /**
+   * v3.9.9: announce a merge against the approval that authorised it.
+   *
+   * The announcement is bound to three facts a receiver can check on its own: the final plan's
+   * canonical hash, the local approval's hash, and that approval's expiry. A merge announced without
+   * a `final`-stage approval is refused by every receiver, which is the point -- the approval is the
+   * authorisation, and the frame only names it.
+   */
+  async publishMergeReady(round, { mergeId, approval, baseCommit, patchCommit, to = '*' } = {}) {
+    if (typeof mergeId !== 'string' || mergeId === '') return fail('JOINT_MERGE_READY_INVALID', { field: 'merge_id' });
+    if (approval === null || typeof approval !== 'object') {
+      return fail('JOINT_MERGE_APPROVAL_MISSING', { merge_id: mergeId });
+    }
+    if (typeof approval.approval_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(approval.approval_sha256)) {
+      return fail('JOINT_MERGE_APPROVAL_INVALID', { field: 'approval_sha256' });
+    }
+    const expiresAt = Date.parse(String(approval.expires_at ?? ''));
+    if (!Number.isFinite(expiresAt)) return fail('JOINT_MERGE_APPROVAL_EXPIRY_INVALID', { expires_at: approval.expires_at ?? null });
+    if (Math.floor(this.now()) >= expiresAt) return fail('JOINT_MERGE_APPROVAL_EXPIRED', { expires_at: approval.expires_at });
+    for (const [field, value] of [['base_commit', baseCommit], ['patch_commit', patchCommit]]) {
+      // The wire contract (`joint-frame` COMMIT_RE) is a full 40-hex sha; a short sha would build a
+      // frame the receiver rejects after the content has already been published.
+      if (typeof value !== 'string' || !/^[0-9a-f]{40}$/.test(value)) {
+        return fail('JOINT_MERGE_READY_INVALID', { field });
+      }
+    }
+    const plan = round?.final_plan ?? null;
+    if (plan === null) return fail('JOINT_MERGE_PLAN_MISSING', { round_id: round?.round_id ?? null });
+    const content = await this.contentStore.publish({
+      roundId: round.round_id,
+      machineId: this.machineId,
+      kind: 'final_plan',
+      id: 'final_plan',
+      payload: plan,
+      maxBytes: 256 * 1024,
+    });
+    if (content.ok !== true) return content;
+    return this._publish(round, 'merge_ready', {
+      merge_id: mergeId,
+      approval_id: String(approval.approval_id ?? approval.approval_sha256).slice(0, 80),
+      approval_sha256: approval.approval_sha256,
+      approval_stage: String(approval.stage ?? 'plan').slice(0, 32),
+      approval_expires_at: expiresAt,
+      base_commit: baseCommit,
+      patch_commit: patchCommit,
+      final_plan_sha256: finalPlanSha256(plan),
+      final_plan_ref: 0,
+    }, [content.ref], { to });
+  }
+
+  /**
+   * v3.9.9: report the outcome of the merge announced by `publishMergeReady`.
+   *
+   * `merged` is a factual claim, so it is only publishable with a result commit and a test run in
+   * which nothing failed; a "merged with failures" frame would be refused by every receiver anyway,
+   * and refusing it at the source keeps the author from believing it happened.
+   */
+  async publishMergeResult(round, {
+    mergeId, approval, status, resultCommit = null, tests = null, errorCode = null, artifactHashes = [], to = '*',
+  } = {}) {
+    if (typeof mergeId !== 'string' || mergeId === '') return fail('JOINT_MERGE_RESULT_INVALID', { field: 'merge_id' });
+    if (approval === null || typeof approval !== 'object' || typeof approval.approval_sha256 !== 'string') {
+      return fail('JOINT_MERGE_APPROVAL_MISSING', { merge_id: mergeId });
+    }
+    const normalized = String(status ?? '');
+    if (!['merged', 'conflict', 'failed', 'blocked'].includes(normalized)) {
+      return fail('JOINT_MERGE_RESULT_INVALID', { field: 'status', status: normalized });
+    }
+    if (tests === null || typeof tests !== 'object') return fail('JOINT_MERGE_RESULT_INVALID', { field: 'tests' });
+    const counts = {};
+    for (const field of ['total', 'passed', 'failed', 'skipped']) {
+      const value = Number(tests[field] ?? 0);
+      if (!Number.isSafeInteger(value) || value < 0) return fail('JOINT_MERGE_RESULT_INVALID', { field: `tests.${field}` });
+      counts[field] = value;
+    }
+    if (normalized === 'merged') {
+      if (typeof resultCommit !== 'string' || !/^[0-9a-f]{40}$/.test(resultCommit)) {
+        return fail('JOINT_MERGE_RESULT_INVALID', { field: 'result_commit', reason: 'merged_without_commit' });
+      }
+      if (counts.failed !== 0) {
+        return fail('JOINT_MERGE_RESULT_INVALID', { field: 'tests.failed', tests_failed: counts.failed });
+      }
+    }
+    const hashes = (Array.isArray(artifactHashes) ? artifactHashes : [])
+      .filter((hash) => typeof hash === 'string' && /^[0-9a-f]{64}$/.test(hash))
+      .slice(0, 16);
+    return this._publish(round, 'merge_result', {
+      merge_id: mergeId,
+      approval_sha256: approval.approval_sha256,
+      status: normalized,
+      result_commit: normalized === 'merged' ? resultCommit : null,
+      tests: counts,
+      ...(errorCode === null ? {} : { error_code: String(errorCode).slice(0, 64) }),
+      ...(hashes.length === 0 ? {} : { artifact_hashes: hashes }),
+    }, [], { to });
+  }
+
+  /**
+   * v3.9.9: a transport lease. It says "I am still pulling this round and I am at offset N"; it is
+   * not a progress report and it never changes a round's status. A peer that stops sending one is
+   * unreachable, not failed.
+   */
+  async publishHeartbeat(round, {
+    transportState = 'idle', stage = null, offset = null, leaseMs = 30_000, to = '*',
+  } = {}) {
+    const resolvedStage = String(stage ?? round?.status ?? 'unknown').slice(0, 32);
+    const resolvedOffset = Number.isSafeInteger(offset)
+      ? offset
+      : (Number.isSafeInteger(round?.relay_offset) ? round.relay_offset : 0);
+    return this._publish(round, 'heartbeat', {
+      transport_state: String(transportState).slice(0, 32),
+      stage: resolvedStage,
+      offset: Math.max(0, resolvedOffset),
+      lease_ms: Number.isSafeInteger(leaseMs) && leaseMs > 0 ? Math.min(leaseMs, 600_000) : 30_000,
+    }, [], { to });
   }
 
   async publishAbort(round, reason, errorCode = null) {
