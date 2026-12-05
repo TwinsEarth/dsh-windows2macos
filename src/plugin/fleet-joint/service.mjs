@@ -27,6 +27,10 @@ import {
   addProposal,
   addReport,
   applyReceivedRefineOpen,
+  applyReceivedTallySummary,
+  applyReceivedRefineTallySummary,
+  applyReceivedAbort,
+  applyRelayClose,
   applyReceivedRefineTally,
   applyReceivedTally,
   addRefineBallot,
@@ -57,8 +61,9 @@ import {
   validateReceivedProposal,
 } from './protocol.mjs';
 import { buildFrame, FRAME_TYPE, parseFrame } from './p2p-bus.mjs';
+import { stateSha256For } from '../../util/joint-canonical.mjs';
 import { resolveCollabPolicy, negotiateRoute } from './collab-policy.mjs';
-import { frameSha256, parseRelayFrame } from '../../util/joint-frame.mjs';
+import { frameSha256, frameIdFor, parseRelayFrame, verifyRelayFrame } from '../../util/joint-frame.mjs';
 function fingerprintRound(round) {
   return publicRound(round);
 }
@@ -146,6 +151,11 @@ export class FleetJointService {
     this.planStateDirOverride = typeof options.planStateDir === 'string' ? options.planStateDir : null;
     this.logger = options.logger ?? null;
     this.relayControl = options.relayControl ?? null;
+    // v3.9.8: author public keys learned from the relay's registered-member view, used to verify
+    // every incoming frame locally. The first key seen for a machine is pinned for the process; a
+    // later, different key is a trust-root conflict and fails closed instead of being followed.
+    this.relayMemberKeys = new Map();
+    this.relayKeyConflicts = new Set();
     this.supervisor = null;
     this.lastP2PState = null;
     if (this.bus !== null) {
@@ -1670,18 +1680,29 @@ export class FleetJointService {
     if (incoming.from === this.machineId) return { ok: true, ignored: true, reason: 'self' };
     if (this.relayControl === null || this.relayControl.available !== true)
       return { ok: false, code: 'JOINT_RELAY_UNAVAILABLE' };
-    if (incoming.type === 'round_open') return this.ingestRelayRoundOpen(incoming);
+    if (incoming.type === 'round_open') {
+      const verifiedOpen = this.verifyIncomingRelayFrame(incoming);
+      if (verifiedOpen.ok !== true) return verifiedOpen;
+      return this.ingestRelayRoundOpen(incoming);
+    }
     const loaded = this.requireRound(incoming.round_id);
     if (loaded.ok !== true) return loaded;
     const round = loaded.round;
+    // A sender outside the round is refused for what it is. Only then verify the signature, before
+    // any local state is touched: a frame rewritten after signing must not move a tally, adopt a
+    // plan or change a round status.
     if (!round.participants.some((machine) => machine.machine_id === incoming.from))
       return { ok: false, code: 'JOINT_FRAME_SENDER_NOT_PARTICIPANT' };
+    const verified = this.verifyIncomingRelayFrame(incoming);
+    if (verified.ok !== true) return verified;
     if (incoming.type === 'proposal_manifest') {
       const content = await this.relayControl.readContent(incoming, {
         kind: 'proposal',
         id: incoming.body.proposal_id,
       });
       if (content.ok !== true) return content;
+      const manifestCheck = this.checkRelayContentManifest(incoming, content.content);
+      if (manifestCheck.ok !== true) return manifestCheck;
       const payload = content.content.payload ?? {};
       const proposal = {
         proposal_id: incoming.body.proposal_id,
@@ -1862,31 +1883,84 @@ export class FleetJointService {
       if (synth.ok !== true) return synth;
       return this.ingestFrame(synth.frame, incoming.from);
     }
+    if (incoming.type === 'tally') {
+      const applied = applyReceivedTallySummary({ round, from: incoming.from, tally: incoming.body ?? {}, now: this.now() });
+      if (applied.ok !== true) return applied;
+      const saved = this.save(applied.round);
+      if (saved.ok !== true) return saved;
+      this.audit('tally.received', applied.round, { via: 'relay', ballots: applied.round.relay_tally?.ballots ?? null });
+      return { ok: true, round: publicRound(applied.round), accepted: true };
+    }
+    if (incoming.type === 'refine_tally') {
+      const applied = applyReceivedRefineTallySummary({ round, from: incoming.from, refine_tally: incoming.body ?? {}, now: this.now() });
+      if (applied.ok !== true) return applied;
+      const saved = this.save(applied.round);
+      if (saved.ok !== true) return saved;
+      this.audit('refine.tally.received', applied.round, { via: 'relay' });
+      return { ok: true, round: publicRound(applied.round), accepted: true };
+    }
+    if (incoming.type === 'abort') {
+      const applied = applyReceivedAbort({
+        round,
+        from: incoming.from,
+        reason_code: incoming.body?.reason_code,
+        error_code: incoming.body?.error_code ?? null,
+        now: this.now(),
+      });
+      if (applied.ok !== true) return applied;
+      const saved = this.save(applied.round);
+      if (saved.ok !== true) return saved;
+      this.audit('round.aborted.received', applied.round, { via: 'relay', reason: incoming.body?.reason ?? null });
+      return { ok: true, round: publicRound(applied.round), accepted: true };
+    }
     if (incoming.type === 'close') {
+      // v3.9.8: the close frame is bound to BOTH hashes. The final plan's canonical hash proves the
+      // plan bytes; the control projection's state hash proves the round the plan was closed from.
+      // Either mismatch refuses the close instead of recording a state this machine cannot justify.
       let finalPlan = null;
-      if (Array.isArray(incoming.refs) && incoming.refs.length > 0) {
+      if (Array.isArray(incoming.refs) && incoming.refs.length > 0 && incoming.body?.final_plan_ref !== null) {
         const content = await this.relayControl.readContent(incoming, { kind: 'final_plan', id: 'final_plan' });
         if (content.ok !== true) return content;
         finalPlan = content.content.payload ?? null;
       }
-      const next = {
-        ...round,
-        status: ROUND_STATUS.CLOSED,
+      const applied = applyRelayClose({
+        round,
+        from: incoming.from,
+        status: incoming.body?.status,
+        winner_proposal_id: incoming.body?.winner_proposal_id ?? null,
         final_plan: finalPlan,
-        winner_proposal_id: incoming.body.winner_proposal_id ?? round.winner_proposal_id ?? null,
-        closed_at: this.now(),
-        updated_at: this.now(),
-      };
-      const saved = this.save(next);
+        final_plan_sha256: incoming.body?.final_plan_sha256,
+        state_sha256: incoming.body?.state_sha256,
+        now: this.now(),
+      });
+      if (applied.ok !== true) return applied;
+      const saved = this.save(applied.round);
       if (saved.ok !== true) return saved;
-      this.audit('round.closed.received', next, { via: 'relay' });
-      return { ok: true, round: publicRound(next), accepted: true };
+      this.audit('round.closed.received', applied.round, {
+        via: 'relay',
+        state_sha256: incoming.body?.state_sha256 ?? null,
+        final_plan_sha256: incoming.body?.final_plan_sha256 ?? null,
+      });
+      return { ok: true, round: publicRound(applied.round), accepted: true };
     }
     if (incoming.type === 'round_state_manifest') {
-      // The projection is advisory metadata; the local round remains authoritative for content
-      // and approval state. Only a terminal status is adopted.
-      if (incoming.body?.status === ROUND_STATUS.CLOSED && round.status !== ROUND_STATUS.CLOSED) {
-        const next = { ...round, status: ROUND_STATUS.CLOSED, closed_at: this.now(), updated_at: this.now() };
+      // The projection is advisory metadata; the local round remains authoritative for content and
+      // approval state. Only a terminal status is adopted. v3.9.8: the field is `round_status` --
+      // the publisher never wrote `status`, so the old consumer never saw a terminal projection.
+      const projection = incoming.body ?? {};
+      const terminal = projection.round_status === ROUND_STATUS.CLOSED || projection.round_status === ROUND_STATUS.RELEASE_READY;
+      if (terminal && round.status !== ROUND_STATUS.CLOSED && round.status !== ROUND_STATUS.RELEASE_READY) {
+        // Recompute the projection for the DECLARED status: the publisher is already terminal and
+        // this machine is not, so hashing the local status would never match by construction. A
+        // mismatch only means the projection is not adopted -- it is advisory metadata, and the
+        // close frame is the frame that actually gates a close on both hashes. Refusing the frame
+        // here would stall the whole pull loop on metadata.
+        const expected = stateSha256For(round, { status: projection.round_status });
+        if (typeof projection.state_sha256 === 'string' && projection.state_sha256 !== expected) {
+          this.audit('relay.projection_mismatch', round, { round_status: projection.round_status, round_id: round.round_id });
+          return { ok: true, ignored: true, reason: 'projection_state_mismatch' };
+        }
+        const next = { ...round, status: projection.round_status, closed_at: this.now(), updated_at: this.now() };
         const saved = this.save(next);
         if (saved.ok !== true) return saved;
         return { ok: true, round: publicRound(next), accepted: true };
@@ -1970,6 +2044,7 @@ export class FleetJointService {
       if (local.ok !== true) {
         const head = await bus.head(id);
         if (head.ok !== true) continue;
+        this.rememberRelayMemberKeys(head);
         const base = Number.isSafeInteger(head.offset_base) ? head.offset_base : 0;
         // The first frame is the opening manifest; ingest it before anything else.
         const first = await bus.read(id, { since: base - 1, limit: 1 });
@@ -1985,6 +2060,7 @@ export class FleetJointService {
       }
       const head = await bus.head(id);
       if (head.ok !== true) continue;
+      this.rememberRelayMemberKeys(head);
       const base = Number.isSafeInteger(head.offset_base) ? head.offset_base : 0;
       const storedBase = Number.isSafeInteger(local.round.relay_cursor_base) ? local.round.relay_cursor_base : null;
       const hasCursor = Number.isSafeInteger(local.round.relay_cursor);
@@ -2010,6 +2086,7 @@ export class FleetJointService {
           stop = { code: read.code ?? 'JOINT_RELAY_READ_FAILED', offset: cursor };
           break;
         }
+        this.rememberRelayMemberKeys(read);
         const frames = Array.isArray(read.frames) ? read.frames : [];
         if (frames.length === 0) break;
         for (const entry of frames) {
@@ -2070,6 +2147,75 @@ export class FleetJointService {
       }
     }
     return { ok: true, applied, stopped };
+  }
+
+  /**
+   * v3.9.8: re-derive the proposal text the manifest committed to and compare hashes. The manifest
+   * hash covers `## title\ncontent` sections joined by a blank line, so a blob that does not match
+   * its own manifest is rejected before it can become a local proposal. A manifest that declares no
+   * hash is left to the ordinary proposal validation below.
+   */
+  checkRelayContentManifest(frame, content) {
+    const declared = frame?.body?.content_sha256;
+    if (typeof declared !== 'string' || declared === '') return { ok: true };
+    const payload = content?.payload ?? {};
+    const text = (Array.isArray(payload.sections) ? payload.sections : [])
+      .map((section) => `## ${String(section?.title ?? '')}\n${String(section?.content ?? '')}`)
+      .join('\n\n');
+    const actual = createHash('sha256').update(text, 'utf8').digest('hex');
+    if (actual !== declared) {
+      return {
+        ok: false,
+        code: 'JOINT_RELAY_CONTENT_HASH_MISMATCH',
+        detail: { proposal_id: frame?.body?.proposal_id ?? null, declared, actual },
+      };
+    }
+    return { ok: true };
+  }
+
+  /**
+   * v3.9.8: learn the participants' registered public keys from a relay response. Keys are pinned
+   * on first sight; a relay that later serves a DIFFERENT key for the same machine is recorded as a
+   * conflict and every subsequent frame from that machine is refused.
+   */
+  rememberRelayMemberKeys(payload) {
+    const keys = Array.isArray(payload?.member_keys) ? payload.member_keys : [];
+    for (const entry of keys) {
+      if (typeof entry?.device_id !== 'string' || entry.device_id === '') continue;
+      if (typeof entry?.public_key !== 'string' || entry.public_key === '') continue;
+      const known = this.relayMemberKeys.get(entry.device_id);
+      if (known !== undefined && known !== entry.public_key) {
+        this.relayKeyConflicts.add(entry.device_id);
+        continue;
+      }
+      this.relayMemberKeys.set(entry.device_id, entry.public_key);
+    }
+  }
+
+  /**
+   * v3.9.8: independent receiver-side verification. The relay already verifies writes, but a
+   * receiver that only trusts the store result cannot detect a relay that rewrote a stored frame.
+   * Every frame is therefore checked against its AUTHOR's registered key, and `frame_id` is
+   * recomputed from the frame bytes. Own frames are exempt: this machine signed them itself.
+   */
+  verifyIncomingRelayFrame(frame) {
+    if (frame === null || typeof frame !== 'object') return { ok: false, code: 'JOINT_RELAY_FRAME_INVALID' };
+    if (frame.from === this.machineId) return { ok: true };
+    const machineId = typeof frame.from === 'string' ? frame.from : null;
+    if (this.relayKeyConflicts.has(machineId)) {
+      return { ok: false, code: 'JOINT_RELAY_KEY_CONFLICT', detail: { machine_id: machineId } };
+    }
+    const key = this.relayMemberKeys.get(machineId);
+    if (typeof key !== 'string' || key === '') {
+      return { ok: false, code: 'JOINT_RELAY_KEY_UNREGISTERED', detail: { machine_id: machineId } };
+    }
+    if (frameIdFor(frame) !== frame.frame_id) {
+      return { ok: false, code: 'JOINT_RELAY_FRAME_ID_MISMATCH', detail: { machine_id: machineId, frame_id: frame.frame_id ?? null } };
+    }
+    if (verifyRelayFrame(frame, key) !== true) {
+      return { ok: false, code: 'JOINT_RELAY_SIGNATURE_INVALID', detail: { machine_id: machineId, frame_id: frame.frame_id ?? null } };
+    }
+    return { ok: true };
   }
 
   /**

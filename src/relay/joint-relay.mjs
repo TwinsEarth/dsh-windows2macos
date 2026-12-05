@@ -14,7 +14,7 @@ import {
 } from '../util/joint-frame.mjs';
 import { JOINT_READ_DEFAULT_FRAMES, JOINT_READ_MAX_FRAMES } from './joint-store.mjs';
 
-export const JOINT_RELAY_MIN_PLUGIN_VERSION = '3.9.7';
+export const JOINT_RELAY_MIN_PLUGIN_VERSION = '3.9.8';
 
 function versionParts(value) {
   if (typeof value !== 'string') return null;
@@ -177,7 +177,21 @@ export class JointRelay {
     if (!participantIds(round).includes(device?.machine_id)) {
       return failure('JOINT_RELAY_NOT_PARTICIPANT', { machine_id: device?.machine_id ?? null });
     }
-    return this.store.readFrames(roundId, { since, afterOffset, limit });
+    return { ...this.store.readFrames(roundId, { since, afterOffset, limit }), ...this.memberKeys(round) };
+  }
+
+  /**
+   * v3.9.8: the participants' registered public keys travel with every read/head response, so a
+   * receiver can verify each frame against its AUTHOR's key instead of trusting the relay's store
+   * result. The keys are the ones registered at device enrolment -- the same source the relay itself
+   * verifies writes against -- so this detects a relay that rewrites stored frames. A relay that
+   * substitutes the key list itself is out of scope here; pinning keys out of band stays possible.
+   */
+  memberKeys(round) {
+    const keys = participantIds(round)
+      .map((machineId) => ({ device_id: machineId, public_key: this._resolveDevice(machineId)?.public_key ?? null }))
+      .filter((entry) => typeof entry.public_key === 'string' && entry.public_key !== '');
+    return keys.length > 0 ? { member_keys: keys } : {};
   }
 
   head({ roundId, device }) {
@@ -186,7 +200,7 @@ export class JointRelay {
     if (!participantIds(round).includes(device?.machine_id)) {
       return failure('JOINT_RELAY_NOT_PARTICIPANT', { machine_id: device?.machine_id ?? null });
     }
-    return this.store.head(roundId);
+    return { ...this.store.head(roundId), ...this.memberKeys(round) };
   }
 
   list({ device }) {

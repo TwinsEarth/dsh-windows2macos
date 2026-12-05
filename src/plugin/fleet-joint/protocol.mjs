@@ -27,6 +27,12 @@ import {
   EXECUTION_STRATEGY,
   resolveCollabPolicy,
 } from './collab-policy.mjs';
+import {
+  finalPlanSha256 as canonicalFinalPlanSha256,
+  proposalSetSha256ForIds,
+  sortedProposalIds,
+  stateSha256For,
+} from '../../util/joint-canonical.mjs';
 
 /** Re-exported so existing callers keep their import path while the vocabulary stays single-sourced. */
 export { SIX_STATE, SIX_STATES };
@@ -465,19 +471,13 @@ export function sectionIdFor({ round_id, machine_id, title, content }) {
 }
 
 /**
- * Canonical identity of a proposal pool. The set is ordered by proposal_id, not by arrival
- * order, so a machine that reconnects can compare its pool with the initiator's without having
- * to replay the same clock.
+ * Canonical identity of a proposal pool. The set is the lexicographically sorted array of proposal
+ * ids: v3.9.8 dropped the content hashes and arrival order, because a machine that had fetched a
+ * different subset computed a different digest for the same set and could never converge.
  */
 export function proposalSetSha256(proposals) {
   if (!Array.isArray(proposals)) return null;
-  const entries = proposals
-    .map((proposal) => ({
-      proposal_id: proposal?.proposal_id ?? null,
-      content_sha256: proposal?.content_sha256 ?? null,
-    }))
-    .sort((left, right) => String(left.proposal_id).localeCompare(String(right.proposal_id)));
-  return sha256(JSON.stringify(entries));
+  return proposalSetSha256ForIds(sortedProposalIds(proposals));
 }
 
 /** One-line count/digest pair for frames that must not carry the proposals themselves. */
@@ -2491,6 +2491,242 @@ export function applyReceivedRefineTally({ round, from, refine_tally, refined_fi
       refine_tally,
       refined_final_plan,
       events: [...round.events, { at: Math.floor(now), type: 'refine.tally.received', candidate_id: refine_tally.winner_candidate_id }].slice(-500),
+      updated_at: Math.max(round.updated_at ?? 0, Math.floor(now)),
+    },
+  };
+}
+
+/**
+ * v3.9.8: adopt the control summary of a relay `tally` frame.
+ *
+ * A relay frame cannot carry the final plan text, so the tally and the plan arrive in two frames:
+ * `tally` here, `close` later. This function therefore adopts only what the frame actually proves
+ * -- the initiator's tally identity, winner and ranking -- and refuses anything that disagrees with
+ * the local pool. The final plan is NOT invented from a winner; it is accepted only in
+ * `applyRelayClose`, after its canonical hash and the control projection have both been verified.
+ */
+export function applyReceivedTallySummary({ round, from, tally, now = Date.now() }) {
+  if (round?.initiator?.machine_id !== from) return { ok: false, code: 'JOINT_TALLY_NOT_INITIATOR' };
+  if (round.status !== ROUND_STATUS.SCORING && round.status !== ROUND_STATUS.TALLIED) {
+    return { ok: false, code: 'JOINT_SCORING_CLOSED', detail: { status: round.status } };
+  }
+  if (tally === null || typeof tally !== 'object' || Array.isArray(tally)) {
+    return { ok: false, code: 'JOINT_TALLY_FINAL_INVALID' };
+  }
+  const tallyId = text(tally.tally_id, 80);
+  if (tallyId === null) return { ok: false, code: 'JOINT_TALLY_FINAL_INVALID' };
+  const winner = tally.winner_proposal_id ?? null;
+  if (winner !== null && !round.proposals.some((proposal) => proposal.proposal_id === winner)) {
+    return { ok: false, code: 'JOINT_TALLY_WINNER_UNKNOWN', detail: { winner_proposal_id: winner } };
+  }
+  const ranking = Array.isArray(tally.ranking) ? tally.ranking : [];
+  if (ranking.length > 64) return { ok: false, code: 'JOINT_TALLY_FINAL_INVALID' };
+  for (const entry of ranking) {
+    const id = entry?.proposal_id;
+    if (typeof id !== 'string' || !round.proposals.some((proposal) => proposal.proposal_id === id)) {
+      return { ok: false, code: 'JOINT_TALLY_WINNER_UNKNOWN', detail: { proposal_id: id ?? null } };
+    }
+  }
+  const participants = Array.isArray(round.participants) ? round.participants.length : 0;
+  const ballotCount = Number(tally.ballot_count ?? 0);
+  if (!Number.isSafeInteger(ballotCount) || ballotCount < 0 || ballotCount > participants) {
+    return { ok: false, code: 'JOINT_TALLY_FINAL_INVALID', detail: { ballot_count: tally.ballot_count ?? null } };
+  }
+  const minVotes = Number.isSafeInteger(round.quorum?.min_votes) ? round.quorum.min_votes : participants;
+  const quorumMet = ballotCount >= minVotes;
+  if ((tally.quorum_met === true) !== quorumMet) {
+    return {
+      ok: false,
+      code: 'JOINT_TALLY_QUORUM_MISMATCH',
+      detail: { quorum_met: tally.quorum_met === true, ballot_count: ballotCount, min_votes: minVotes },
+    };
+  }
+  // The tally is published over the control state without a released plan, so that is the only
+  // projection both machines can compute at this stage.
+  const expectedState = stateSha256For(round, { status: ROUND_STATUS.TALLIED, finalPlanSha256: null });
+  if (typeof tally.state_sha256 === 'string' && tally.state_sha256 !== expectedState) {
+    return {
+      ok: false,
+      code: 'JOINT_RELAY_STATE_MISMATCH',
+      detail: { stage: 'tally', expected: expectedState, got: tally.state_sha256 },
+    };
+  }
+  if (round.status === ROUND_STATUS.TALLIED && round.relay_tally?.tally_id === tallyId) {
+    return { ok: true, round, reused: true };
+  }
+  return {
+    ok: true,
+    round: {
+      ...round,
+      status: ROUND_STATUS.TALLIED,
+      relay_tally: {
+        tally_id: tallyId,
+        winner_proposal_id: winner,
+        ranking: ranking.map((entry) => ({ proposal_id: entry.proposal_id, total: Number(entry.total ?? 0) })),
+        ballot_count: ballotCount,
+        quorum_met: quorumMet,
+        tally_sha256: typeof tally.tally_sha256 === 'string' ? tally.tally_sha256 : null,
+        state_sha256: typeof tally.state_sha256 === 'string' ? tally.state_sha256 : null,
+        received_at: Math.floor(now),
+      },
+      events: [...round.events, { at: Math.floor(now), type: 'tally.summary.received', tally_id: tallyId, winner_proposal_id: winner }].slice(-500),
+      updated_at: Math.max(round.updated_at ?? 0, Math.floor(now)),
+    },
+  };
+}
+
+/** v3.9.8: same split as `applyReceivedTallySummary`, for the refine tally. */
+export function applyReceivedRefineTallySummary({ round, from, refine_tally, now = Date.now() }) {
+  if (round?.initiator?.machine_id !== from) return { ok: false, code: 'JOINT_REFINE_NOT_INITIATOR' };
+  if (round.status !== ROUND_STATUS.TALLIED) return { ok: false, code: 'JOINT_TALLY_REQUIRED' };
+  if (refine_tally === null || typeof refine_tally !== 'object' || Array.isArray(refine_tally)) {
+    return { ok: false, code: 'JOINT_REFINE_TALLY_INVALID' };
+  }
+  const tallyId = text(refine_tally.tally_id, 80);
+  if (tallyId === null) return { ok: false, code: 'JOINT_REFINE_TALLY_INVALID' };
+  const winner = refine_tally.winner_candidate_id ?? null;
+  const candidates = Array.isArray(round.refine_candidates) ? round.refine_candidates : [];
+  if (winner !== null && !candidates.some((candidate) => candidate.candidate_id === winner)) {
+    return { ok: false, code: 'JOINT_REFINE_WINNER_UNKNOWN', detail: { candidate_id: winner } };
+  }
+  const ranking = Array.isArray(refine_tally.ranking) ? refine_tally.ranking : [];
+  for (const entry of ranking) {
+    const id = entry?.candidate_id;
+    if (typeof id !== 'string' || !candidates.some((candidate) => candidate.candidate_id === id)) {
+      return { ok: false, code: 'JOINT_REFINE_WINNER_UNKNOWN', detail: { candidate_id: id ?? null } };
+    }
+  }
+  const participants = Array.isArray(round.participants) ? round.participants.length : 0;
+  const ballotCount = Number(refine_tally.ballot_count ?? 0);
+  if (!Number.isSafeInteger(ballotCount) || ballotCount < 0 || ballotCount > participants) {
+    return { ok: false, code: 'JOINT_REFINE_TALLY_INVALID', detail: { ballot_count: refine_tally.ballot_count ?? null } };
+  }
+  const expectedState = stateSha256For(round, { status: ROUND_STATUS.TALLIED, finalPlanSha256: null });
+  if (typeof refine_tally.state_sha256 === 'string' && refine_tally.state_sha256 !== expectedState) {
+    return {
+      ok: false,
+      code: 'JOINT_RELAY_STATE_MISMATCH',
+      detail: { stage: 'refine_tally', expected: expectedState, got: refine_tally.state_sha256 },
+    };
+  }
+  if (round.relay_refine_tally?.tally_id === tallyId) return { ok: true, round, reused: true };
+  return {
+    ok: true,
+    round: {
+      ...round,
+      relay_refine_tally: {
+        tally_id: tallyId,
+        winner_candidate_id: winner,
+        ballot_count: ballotCount,
+        quorum_met: refine_tally.quorum_met === true,
+        tally_sha256: typeof refine_tally.tally_sha256 === 'string' ? refine_tally.tally_sha256 : null,
+        state_sha256: typeof refine_tally.state_sha256 === 'string' ? refine_tally.state_sha256 : null,
+        received_at: Math.floor(now),
+      },
+      events: [...round.events, { at: Math.floor(now), type: 'refine.tally.summary.received', tally_id: tallyId, candidate_id: winner }].slice(-500),
+      updated_at: Math.max(round.updated_at ?? 0, Math.floor(now)),
+    },
+  };
+}
+
+/** v3.9.8: a relay `abort` frame is an initiator-only terminal claim. */
+export function applyReceivedAbort({ round, from, reason_code, error_code = null, now = Date.now() }) {
+  if (round?.initiator?.machine_id !== from) return { ok: false, code: 'JOINT_ABORT_NOT_INITIATOR' };
+  if ([ROUND_STATUS.CLOSED, ROUND_STATUS.RELEASE_READY, ROUND_STATUS.CANCELLED].includes(round.status)) {
+    return { ok: true, round, reused: true };
+  }
+  const reason = text(reason_code, 64);
+  if (reason === null) return { ok: false, code: 'JOINT_ABORT_REASON_INVALID' };
+  if (error_code !== null && (typeof error_code !== 'string' || !/^JOINT_[A-Z0-9_]{1,64}$/.test(error_code))) {
+    return { ok: false, code: 'JOINT_ABORT_REASON_INVALID' };
+  }
+  return {
+    ok: true,
+    round: {
+      ...round,
+      status: ROUND_STATUS.CANCELLED,
+      relay_abort: { reason_code: reason, error_code, at: Math.floor(now) },
+      events: [...round.events, { at: Math.floor(now), type: 'round.aborted.received', reason_code: reason }].slice(-500),
+      updated_at: Math.max(round.updated_at ?? 0, Math.floor(now)),
+    },
+  };
+}
+
+/**
+ * v3.9.8: consume a relay `close` frame.
+ *
+ * The relay never carries the final-plan text in the frame, so the caller fetches the payload from
+ * the content plane first. Acceptance is then a two-hash gate:
+ *
+ * 1. `final_plan_sha256` must equal the canonical hash of that payload -- a plan that is not the
+ *    one the initiator closed over is refused (`JOINT_RELAY_PLAN_HASH_MISMATCH`).
+ * 2. `state_sha256` must equal the local control projection with the declared status and that plan
+ *    hash -- a receiver whose pool or ballots disagree with the closing state refuses the close
+ *    (`JOINT_RELAY_STATE_MISMATCH`) instead of adopting a plan it cannot reproduce.
+ */
+export function applyRelayClose({
+  round,
+  from,
+  status,
+  winner_proposal_id = null,
+  final_plan = null,
+  final_plan_sha256,
+  state_sha256,
+  now = Date.now(),
+}) {
+  if (round?.initiator?.machine_id !== from) return { ok: false, code: 'JOINT_CLOSE_NOT_INITIATOR' };
+  const declared = String(status ?? '');
+  if (declared !== ROUND_STATUS.CLOSED && declared !== ROUND_STATUS.RELEASE_READY) {
+    return { ok: false, code: 'JOINT_CLOSE_STATUS_INVALID', detail: { status: declared } };
+  }
+  if (final_plan !== null) {
+    if (typeof final_plan !== 'object' || typeof final_plan.text !== 'string' || final_plan.text.trim() === '') {
+      return { ok: false, code: 'JOINT_TALLY_FINAL_INVALID' };
+    }
+  }
+  const planSha = canonicalFinalPlanSha256(final_plan);
+  if (typeof final_plan_sha256 !== 'string' || final_plan_sha256 !== planSha) {
+    return {
+      ok: false,
+      code: 'JOINT_RELAY_PLAN_HASH_MISMATCH',
+      detail: { expected: planSha, got: final_plan_sha256 ?? null },
+    };
+  }
+  if (winner_proposal_id !== null) {
+    if (typeof winner_proposal_id !== 'string' || !round.proposals.some((proposal) => proposal.proposal_id === winner_proposal_id)) {
+      return { ok: false, code: 'JOINT_TALLY_WINNER_UNKNOWN', detail: { winner_proposal_id } };
+    }
+    if (round.relay_tally?.winner_proposal_id !== undefined
+      && round.relay_tally.winner_proposal_id !== null
+      && round.relay_tally.winner_proposal_id !== winner_proposal_id) {
+      return {
+        ok: false,
+        code: 'JOINT_TALLY_WINNER_MISMATCH',
+        detail: { tally_winner: round.relay_tally.winner_proposal_id, close_winner: winner_proposal_id },
+      };
+    }
+  }
+  const expectedState = stateSha256For(round, { status: declared, finalPlanSha256: planSha });
+  if (typeof state_sha256 !== 'string' || state_sha256 !== expectedState) {
+    return {
+      ok: false,
+      code: 'JOINT_RELAY_STATE_MISMATCH',
+      detail: { stage: 'close', expected: expectedState, got: state_sha256 ?? null },
+    };
+  }
+  if (round.status === declared && round.final_plan_sha256 === planSha) {
+    return { ok: true, round, reused: true };
+  }
+  return {
+    ok: true,
+    round: {
+      ...round,
+      status: declared,
+      final_plan,
+      final_plan_sha256: planSha,
+      winner_proposal_id,
+      closed_at: round.closed_at ?? Math.floor(now),
+      events: [...round.events, { at: Math.floor(now), type: 'round.closed.received', state_sha256 }].slice(-500),
       updated_at: Math.max(round.updated_at ?? 0, Math.floor(now)),
     },
   };

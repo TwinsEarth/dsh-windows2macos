@@ -2,6 +2,62 @@
 
 All notable changes to this project are documented here.
 
+## [3.9.8] — 2026-12-05
+
+> 本版是五版本计划的第三片：接收端独立验签与 canonical 状态绑定。仅完成开发候选，不代表已获发布审批。
+> relay 仍只传控制元数据，提案正文、评分理由、报告摘要、最终方案、代码、patch、产物和日志只走
+> 私有 git 内容面或本机；内容面、审批与协议失败路径一律 fail-closed。
+
+### 接收端独立验签
+
+- relay 的 `GET /v1/joint/head` 与 `GET /v1/joint/frames` 响应新增 `member_keys`：本轮参与者在
+  设备注册时登记的 Ed25519 公钥（`{device_id, public_key}`），与 relay 自己验签写入时用的是同一来源。
+- 插件在 `syncRelayRounds()` 中收集并**固定首见公钥**：同一机器后续被下发不同公钥即记为冲突，
+  该机器的帧此后一律 `JOINT_RELAY_KEY_CONFLICT`，不跟随 relay 换钥。
+- `ingestRelayFrame()` 在触及任何本地状态之前复核：重算 `frame_id`（不符即
+  `JOINT_RELAY_FRAME_ID_MISMATCH`）、用作者公钥验签（不符即 `JOINT_RELAY_SIGNATURE_INVALID`）、
+  未注册公钥即 `JOINT_RELAY_KEY_UNREGISTERED`；本机自己签出的帧豁免。非参与者仍先判
+  `JOINT_FRAME_SENDER_NOT_PARTICIPANT`，拒绝理由不被验签错误掩盖。
+- 信任边界写死在注释与文档：这层防的是「relay 改写已存帧」，公钥若被 relay 整体替换则不在其内，
+  带外 pin 公钥仍是可选的更强形态。
+
+### canonical 控制投影（`joint-state-v2`）
+
+- 新增 `src/util/joint-canonical.mjs`，发送端与接收端共用同一套推导规则，任何一项都不再「观察」本机字段：
+  - `proposal_set_sha256` 改为字典序、去重后的 proposal id 数组的 canonical JSON 哈希；旧口径把
+    `{proposal_id, content_sha256}` 按到达顺序哈希，两台机器拉取进度不同就会算出不同值。
+  - `stage` 由 `round_status` 推导，不读本机 `stage`（一台 `verifying`、一台 `running` 是合法差异）。
+  - `state_sha256` 只覆盖 `round_status / stage / proposal_ids / ballot_counts / final_plan_sha256`；
+    `tally_sha256` 被刻意排除，否则 tally 携带 state hash 会构成循环依赖。
+  - `final_plan_sha256` 是 final-plan payload 的 canonical JSON 哈希，与 git blob 字节哈希分开；
+    无方案时取 canonical `null` 的哈希，「无方案关闭」因此也有确定值。
+- `proposal_manifest` 的 `content_sha256` / `content_bytes` 改为对接收端可重建的
+  `## title\ncontent` 拼接正文计算，不再对 JSON envelope 计算；接收端在写入本地提案前复核该哈希，
+  不符即 `JOINT_RELAY_CONTENT_HASH_MISMATCH`。
+
+### 状态机消费接线
+
+- `tally` / `refine_tally` 摘要真正落到本地：仅发起者可发布，复核本地提案池或候选集、winner、
+  ranking、ballot 数与 quorum 自洽性，再比对 `state_sha256`；写入 `relay_tally` /
+  `relay_refine_tally`，**不从 winner 擅自重建 final plan**。
+- `close` 改为双哈希门：`final_plan_sha256` 必须等于内容面取回方案的 canonical 哈希，否则
+  `JOINT_RELAY_PLAN_HASH_MISMATCH`；`state_sha256` 必须等于「声明状态 + 该方案哈希」下的本地投影，
+  否则 `JOINT_RELAY_STATE_MISMATCH`。winner 还须与已接收 tally 一致。
+- `close.final_plan_ref` 允许为 `null`，并修正 `validateRefIndexes()` 中 `null >= 0` 恒真的旧比较，
+  分组无胜者、无方案的关闭不再被误判为 `JOINT_RELAY_REF_INVALID`。
+- `abort` 仅发起者可终止，校验 reason/error code 后进入 `cancelled`。
+- 修复 `round_state_manifest` 误读 `body.status`：生产端写的是 `round_status`，旧消费端因此永远看不到
+  终态投影。终态投影按**声明状态**重算哈希（按本机当前状态算必然不等），不匹配时只忽略并审计
+  `relay.projection_mismatch`，不中断拉取循环——投影是 advisory，真正把关关闭的是 `close` 帧。
+
+### 版本与测试
+
+- `JOINT_RELAY_MIN_PLUGIN_VERSION` 提到 `3.9.8`，旧客户端无法进入新口径的轮次。
+- 新增 `test/joint-relay-receiver-398.test.mjs` 19 项：canonical 投影 4 项、tally 5 项、close 5 项、
+  abort 1 项、service 入口验签 4 项（篡改 body、伪造签名、未注册公钥、换钥冲突、终态投影采纳）。
+- 既有 `test/joint-relay.test.mjs` 夹具随版本门槛与验签要求更新（`plugin_version` 3.9.8、拉取循环
+  补 `member_keys`）。
+
 ## [3.9.7] — 2026-12-05
 
 > 本版是五版本计划的第二片：水位规格化、分页读取与提案同步。仅完成开发候选，不代表已获发布审批。

@@ -17,6 +17,7 @@ import {
   frameSha256,
   JOINT_RELAY_FRAME_TYPES,
 } from '../../util/joint-frame.mjs';
+import { finalPlanSha256, proposalSetSha256ForIds, sortedProposalIds } from '../../util/joint-canonical.mjs';
 import { projectRound, roundStateFrameBody } from './relay-projection.mjs';
 
 function fail(code, detail = {}) {
@@ -43,6 +44,17 @@ function proposalPayload(proposal) {
     platform: proposal?.platform ?? null,
     state: proposal?.state ?? 'proposed',
   };
+}
+
+/**
+ * The byte-identical text every receiver rebuilds from `proposalPayload`. The manifest's
+ * `content_sha256`/`content_bytes` are checked against this string, not against the JSON envelope,
+ * so a relay-side re-serialization cannot change what "the proposal content" means.
+ */
+function assembledProposalText(payload) {
+  return (Array.isArray(payload?.sections) ? payload.sections : [])
+    .map((section) => `## ${section.title}\n${section.content}`)
+    .join('\n\n');
 }
 
 function reportPayload(report) {
@@ -188,18 +200,17 @@ export class JointRelayControl {
     });
     if (content.ok !== true) return content;
     const payload = proposalPayload(proposal);
+    const assembled = assembledProposalText(payload);
     const body = {
       proposal_id: proposal.proposal_id,
       author_machine_id: this.machineId,
       revision: Number.isSafeInteger(proposal.revision) ? proposal.revision : 1,
       sections_count: payload.sections.length,
-      content_bytes: Number.isSafeInteger(proposal.bytes)
-        ? proposal.bytes
-        : Buffer.byteLength(JSON.stringify(payload), 'utf8'),
+      content_bytes: Buffer.byteLength(assembled, 'utf8'),
       blob_bytes: content.ref.blob_bytes,
       content_sha256: typeof proposal.content_sha256 === 'string'
         ? proposal.content_sha256
-        : sha256(JSON.stringify(payload)),
+        : sha256(assembled),
       blob_sha256: content.ref.blob_sha256,
       platform: String(payload.platform ?? 'unknown').slice(0, 64),
       state: String(payload.state ?? 'proposed').slice(0, 64),
@@ -254,6 +265,11 @@ export class JointRelayControl {
     return this._publish(round, refine ? 'refine_ballot' : 'ballot', body, refs);
   }
 
+  /**
+   * v3.9.8: the tally frame carries the control summary only, so its `state_sha256` is the
+   * projection *without* a final plan. A receiver computes the same value from its own pool and
+   * ballots; the plan is bound later, in `close`.
+   */
   async publishTally(round, tally, { stage = 'initial' } = {}) {
     const refine = stage === 'refine';
     const idKey = refine ? 'candidate_id' : 'proposal_id';
@@ -269,19 +285,15 @@ export class JointRelayControl {
       [refine ? 'winner_candidate_id' : 'winner_proposal_id']: tally?.[refine ? 'winner_candidate_id' : 'winner_proposal_id'] ?? null,
       ranking,
       tally_sha256: String(tally?.tally_sha256 ?? sha256(JSON.stringify(ranking))),
-      state_sha256: projectRound(round).state_sha256,
+      state_sha256: projectRound(round, { status: 'tallied', finalPlanSha256: null }).state_sha256,
     };
     return this._publish(round, refine ? 'refine_tally' : 'tally', body, []);
   }
 
   async publishScoringOpen(round, { gate = null } = {}) {
     return this._publish(round, 'scoring_open', {
-      proposal_ids: (Array.isArray(round?.proposals) ? round.proposals : [])
-        .map((proposal) => String(proposal.proposal_id))
-        .slice(0, 64),
-      proposal_set_sha256: typeof round?.proposal_set_sha256 === 'string'
-        ? round.proposal_set_sha256
-        : sha256(JSON.stringify((round?.proposals ?? []).map((proposal) => proposal.proposal_id))),
+      proposal_ids: sortedProposalIds(round?.proposals).slice(0, 64),
+      proposal_set_sha256: proposalSetSha256ForIds(sortedProposalIds(round?.proposals)),
       scoring_deadline_at: Number(round?.scoring_deadline_at ?? this.now() + 300_000),
       gate_sha256: gate === null ? sha256('null') : sha256(JSON.stringify(gate)),
     }, []);
@@ -335,29 +347,38 @@ export class JointRelayControl {
     return this._publish(round, 'round_state_manifest', roundStateFrameBody(round, { offset: round.relay_offset ?? 0 }), []);
   }
 
+  /**
+   * v3.9.8: `close` binds the final plan by its canonical semantic hash and declares the control
+   * state it closed over. A round with no final plan (grouped, no winner) closes with a null plan:
+   * the hash is then the canonical hash of `null`, not a missing field, so the receiver can verify
+   * "closed without a plan" instead of guessing.
+   */
   async publishClose(round, { status = 'closed', finalPlan = null, winnerProposalId = null } = {}) {
-    if (finalPlan === null || finalPlan === undefined) {
-      return fail('JOINT_CONTENT_REF_MISSING', { kind: 'final_plan' });
-    }
     let refs = [];
-    let finalPlanSha = sha256('');
-    const content = await this.contentStore.publish({
-      roundId: round.round_id,
-      machineId: this.machineId,
-      kind: 'final_plan',
-      id: 'final_plan',
-      payload: finalPlan,
-      maxBytes: 256 * 1024,
-    });
-    if (content.ok !== true) return content;
-    refs = [content.ref];
-    finalPlanSha = sha256(JSON.stringify(finalPlan));
+    let finalPlanRef = null;
+    if (finalPlan !== null && finalPlan !== undefined) {
+      const content = await this.contentStore.publish({
+        roundId: round.round_id,
+        machineId: this.machineId,
+        kind: 'final_plan',
+        id: 'final_plan',
+        payload: finalPlan,
+        maxBytes: 256 * 1024,
+      });
+      if (content.ok !== true) return content;
+      refs = [content.ref];
+      finalPlanRef = 0;
+    }
+    const planSha = finalPlanSha256(finalPlan ?? null);
     return this._publish(round, 'close', {
       status: String(status).slice(0, 32),
       winner_proposal_id: winnerProposalId,
-      final_plan_sha256: finalPlanSha,
-      final_plan_ref: 0,
-      state_sha256: projectRound(round).state_sha256,
+      final_plan_sha256: planSha,
+      final_plan_ref: finalPlanRef,
+      state_sha256: projectRound(round, {
+        status: String(status).slice(0, 32),
+        finalPlanSha256: planSha,
+      }).state_sha256,
       missing_machines: [],
     }, refs);
   }

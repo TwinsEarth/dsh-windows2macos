@@ -35,7 +35,7 @@ function keypair() {
 
 function relayCaps() {
   return {
-    plugin_version: '3.9.7',
+    plugin_version: '3.9.8',
     joint_relay: {
       v: 1,
       transports: ['p2p', 'relay-control'],
@@ -724,7 +724,7 @@ describe('joint relay HTTP route', () => {
     assert.equal(meta.features.joint_relay.max_frame_bytes, 16_384);
     assert.deepEqual(meta.features.joint_relay.transports, ['relay-control']);
     assert.equal(meta.features.joint_relay.frame_types.length, 18);
-    assert.equal(meta.features.joint_relay.min_plugin_version, '3.9.7');
+    assert.equal(meta.features.joint_relay.min_plugin_version, '3.9.8');
     assert.equal(meta.features.joint_relay.offset_base, 1);
     assert.equal(meta.features.joint_relay.read.since, 'exclusive');
     assert.equal(meta.features.joint_relay.read.max_frames, 128);
@@ -770,7 +770,7 @@ describe('joint relay client pull loop (3.9.7)', () => {
     return built.frame;
   }
 
-  async function makePullService({ build, offsetBase = 1, pageSize = 2, seed = null }) {
+  async function makePullService({ build, offsetBase = 1, pageSize = 2, seed = null, memberKeys = [] }) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'w2m-joint-pull-'));
     const store = createFleetJointStore({ stateDir: dir });
     const nowRef = { value: 1_000 };
@@ -805,7 +805,7 @@ describe('joint relay client pull loop (3.9.7)', () => {
     const acks = [];
     const reads = [];
     const bus = {
-      head: async () => ({ ok: true, offset_base: offsetBase, head_offset: headOffset, frame_count: entries.length }),
+      head: async () => ({ ok: true, offset_base: offsetBase, head_offset: headOffset, frame_count: entries.length, member_keys: memberKeys }),
       read: async (id, { since = null, limit = 50 } = {}) => {
         reads.push({ id, since, limit });
         const from = Number.isSafeInteger(since) ? since : offsetBase - 1;
@@ -820,6 +820,7 @@ describe('joint relay client pull loop (3.9.7)', () => {
           has_more: nextOffset < headOffset,
           head_offset: headOffset,
           head_sha256: null,
+          member_keys: memberKeys,
         };
       },
       ack: async (id, offset, sha) => {
@@ -841,6 +842,7 @@ describe('joint relay client pull loop (3.9.7)', () => {
   it('pages to the end of the round and acks the last applied offset', async () => {
     const keys = keypair();
     const { dir, service, roundId, acks, reads } = await makePullService({
+      memberKeys: [{ device_id: 'm2', public_key: keys.publicKeyBase64 }],
       build: (id) => {
         const frames = [];
         let prev = null;
@@ -876,6 +878,7 @@ describe('joint relay client pull loop (3.9.7)', () => {
   it('stops at a rejected frame and never advances the cursor past it', async () => {
     const keys = keypair();
     const { dir, service, roundId, acks } = await makePullService({
+      memberKeys: [{ device_id: 'm2', public_key: keys.publicKeyBase64 }],
       build: (id) => {
         const first = peerFrame({
           roundId: id, from: 'm2', seq: 1, prevSha256: null,
@@ -911,6 +914,7 @@ describe('joint relay client pull loop (3.9.7)', () => {
   it('stops when a sender chain does not continue', async () => {
     const keys = keypair();
     const { dir, service, roundId } = await makePullService({
+      memberKeys: [{ device_id: 'm2', public_key: keys.publicKeyBase64 }],
       build: (id) => {
         const first = peerFrame({
           roundId: id, from: 'm2', seq: 1, prevSha256: null,

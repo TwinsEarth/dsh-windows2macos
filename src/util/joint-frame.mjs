@@ -75,7 +75,7 @@ export const JOINT_RELAY_BODY_FIELDS = Object.freeze({
   ],
   round_state_manifest: [
     'round_status', 'stage', 'proposal_set_sha256', 'proposal_ids', 'ballot_counts',
-    'tally_sha256', 'state_sha256', 'offset',
+    'final_plan_sha256', 'tally_sha256', 'state_sha256', 'offset',
   ],
   report_manifest: [
     'report_id', 'step_id', 'status', 'percent', 'counts', 'error_codes', 'summary_sha256',
@@ -630,21 +630,26 @@ function validateBody(type, body) {
       return { ok: true };
     }
     case 'round_state_manifest': {
-      const required = checkRequired(body, ['round_status', 'stage', 'proposal_set_sha256', 'proposal_ids', 'ballot_counts', 'tally_sha256', 'state_sha256', 'offset'], path);
+      const required = checkRequired(body, ['round_status', 'stage', 'proposal_set_sha256', 'proposal_ids', 'ballot_counts', 'final_plan_sha256', 'tally_sha256', 'state_sha256', 'offset'], path);
       if (required.ok !== true) return required;
       for (const field of ['round_status', 'stage']) {
         const checked = checkString(body[field], path + '.' + field, { max: 32 });
         if (checked.ok !== true) return checked;
       }
-      const set = checkHash(body.proposal_set_sha256, path + '.proposal_set_sha256');
-      if (set.ok !== true) return set;
       const ids = checkIdArray(body.proposal_ids, path + '.proposal_ids', 64);
       if (ids.ok !== true) return ids;
       const counts = checkCounts(body.ballot_counts, path + '.ballot_counts');
       if (counts.ok !== true) return counts;
-      for (const field of ['tally_sha256', 'state_sha256']) {
+      // v3.9.8: `final_plan_sha256` joins the manifest so a subscriber can verify the projection it
+      // is told about instead of adopting the relay's word for it.
+      for (const field of ['proposal_set_sha256', 'final_plan_sha256', 'state_sha256']) {
         const checked = checkHash(body[field], path + '.' + field);
         if (checked.ok !== true) return checked;
+      }
+      // A round that has not been tallied has no tally hash; null is a value here, not a missing field.
+      if (body.tally_sha256 !== null) {
+        const tally = checkHash(body.tally_sha256, path + '.tally_sha256');
+        if (tally.ok !== true) return tally;
       }
       const offset = checkInt(body.offset, path + '.offset');
       if (offset.ok !== true) return offset;
@@ -818,7 +823,7 @@ function validateRefIndexes(body, refs, frame) {
   if (type === 'merge_ready' && body.final_plan_ref >= refs.length) {
     return resultError('JOINT_RELAY_REF_INVALID', { field: 'body.final_plan_ref' });
   }
-  if (type === 'close' && body.final_plan_ref >= refs.length) {
+  if (type === 'close' && body.final_plan_ref !== null && body.final_plan_ref >= refs.length) {
     return resultError('JOINT_RELAY_REF_INVALID', { field: 'body.final_plan_ref' });
   }
   return { ok: true };
