@@ -117,11 +117,16 @@ export class JointRelayBus {
     return this._request('GET', `/v1/joint/head?round_id=${encodeURIComponent(roundId)}`);
   }
 
-  async read(roundId, { afterOffset = -1, limit = 128 } = {}) {
-    return this._request(
-      'GET',
-      `/v1/joint/frames?round_id=${encodeURIComponent(roundId)}&after_offset=${encodeURIComponent(afterOffset)}&limit=${encodeURIComponent(limit)}`,
-    );
+  /**
+   * Page through a round. `since` is exclusive and lives in the round's own offset base, so a
+   * v3.9.7 round is read from the beginning with `since = 0`. `afterOffset` is the pre-3.9.7 name
+   * and is still accepted; when neither is given the relay starts at the round's base.
+   */
+  async read(roundId, { since = null, afterOffset = null, limit = 50 } = {}) {
+    const watermark = since !== null && since !== undefined ? since : afterOffset;
+    const params = new URLSearchParams({ round_id: String(roundId), limit: String(limit) });
+    if (Number.isSafeInteger(watermark)) params.set('since', String(watermark));
+    return this._request('GET', `/v1/joint/frames?${params.toString()}`);
   }
 
   async ack(roundId, offset, frameSha256, reportId = null) {

@@ -277,9 +277,37 @@ function checkCounts(value, path) {
   return { ok: true };
 }
 
+/**
+ * The machine segment of `refs/w2m/joint/<round_id>/<machine_id>`, or null when the ref does not
+ * belong to this round.
+ */
+function refOwner(refName, roundId) {
+  const prefix = `refs/w2m/joint/${roundId}/`;
+  if (typeof refName !== 'string' || !refName.startsWith(prefix)) return null;
+  const owner = refName.slice(prefix.length);
+  return owner === '' ? null : owner;
+}
+
+/**
+ * A frame may only point at its own machine's ref, with one exception: a `proposal_sync_page`
+ * re-announces other authors' manifests, so it may point at the ref of each item's author. The
+ * binding is still exact -- see `validateRefIndexes` -- so a page can never attribute a blob to a
+ * machine that did not publish it in its own ref.
+ */
+function allowedRefOwners(frame) {
+  const owners = new Set([frame.from]);
+  if (frame.type === 'proposal_sync_page' && isObject(frame.body) && Array.isArray(frame.body.items)) {
+    for (const item of frame.body.items) {
+      if (isObject(item) && typeof item.author_machine_id === 'string') owners.add(item.author_machine_id);
+    }
+  }
+  return owners;
+}
+
 function checkRefs(value, frame) {
   const refs = checkArray(value, 'refs', { max: JOINT_RELAY_MAX_REFS });
   if (refs.ok !== true) return refs;
+  const owners = allowedRefOwners(frame);
   for (let i = 0; i < value.length; i += 1) {
     const ref = value[i];
     const path = 'refs[' + i + ']';
@@ -290,7 +318,8 @@ function checkRefs(value, frame) {
     if (repo.ok !== true) return resultError('JOINT_RELAY_REF_INVALID', { field: path + '.repo_id' });
     const refName = checkString(ref.ref, path + '.ref', { max: 512, pattern: REF_RE });
     if (refName.ok !== true) return resultError('JOINT_RELAY_REF_INVALID', { field: path + '.ref' });
-    if (ref.ref !== `refs/w2m/joint/${frame.round_id}/${frame.from}`) {
+    const owner = refOwner(ref.ref, frame.round_id);
+    if (owner === null || !owners.has(owner)) {
       return resultError('JOINT_RELAY_REF_INVALID', { field: path + '.ref' });
     }
     const commit = checkString(ref.commit, path + '.commit', { max: 40, pattern: COMMIT_RE });
@@ -761,9 +790,24 @@ function validateBody(type, body) {
   }
 }
 
-function validateRefIndexes(body, refs, type) {
+function validateRefIndexes(body, refs, frame) {
+  const type = frame.type;
   if (type === 'proposal_manifest' && body.ref >= refs.length) {
     return resultError('JOINT_RELAY_REF_INVALID', { field: 'body.ref' });
+  }
+  if (type === 'proposal_sync_page') {
+    const items = Array.isArray(body.items) ? body.items : [];
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      const field = 'body.items[' + i + '].ref';
+      if (!isObject(item) || !Number.isSafeInteger(item.ref) || item.ref < 0 || item.ref >= refs.length) {
+        return resultError('JOINT_RELAY_REF_INVALID', { field });
+      }
+      // The blob a page points at must live in the ref of the machine the item names as author.
+      if (refOwner(refs[item.ref]?.ref, frame.round_id) !== item.author_machine_id) {
+        return resultError('JOINT_RELAY_REF_INVALID', { field, expected_owner: item.author_machine_id });
+      }
+    }
   }
   if ((type === 'ballot' || type === 'refine_ballot') && 'rationale_ref' in body && body.rationale_ref >= refs.length) {
     return resultError('JOINT_RELAY_REF_INVALID', { field: 'body.rationale_ref' });
@@ -833,7 +877,7 @@ export function validateRelayFrame(frame, { maxFrameBytes = JOINT_RELAY_MAX_FRAM
   if (forbidden.ok !== true) return forbidden;
   const bodyCheck = validateBody(frame.type, frame.body);
   if (bodyCheck.ok !== true) return bodyCheck;
-  const indexCheck = validateRefIndexes(frame.body, refs, frame.type);
+  const indexCheck = validateRefIndexes(frame.body, refs, frame);
   if (indexCheck.ok !== true) return indexCheck;
   const bytes = byteLength(frame);
   if (bytes > maxFrameBytes) {

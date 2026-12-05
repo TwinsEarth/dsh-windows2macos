@@ -29,6 +29,18 @@
 - 拉取循环覆盖所有页；ingest 或链校验失败时停在缺口，不越过失败帧推进 cursor。
 - head/ack/恢复/保留期缺口形成一致语义。
 
+#### 3.9.7 水位迁移规则（本版拍板）
+
+- 新建轮次一律 1 起始：`JOINT_RELAY_OFFSET_BASE = 1`，日志每条 entry 写入显式 `offset`，首帧 `offset = 1`。
+- 旧 3.9.5/3.9.6 日志保持 0 起始且**不重写**：`rebuild()` 由日志自身形状推导基点，缺显式 `offset` 即按 `JOINT_LEGACY_OFFSET_BASE = 0` 读取。
+- 同一日志混用两种形状、首条 `offset ≠ 1`、或显式 `offset` 不连续 → `JOINT_RELAY_HISTORY_GAP`（HTTP 409），不做猜测式修复。
+- `since` 语义为排他水位，以该轮自身基点表达：低于 `base - 1` 的水位夹到起点，高于 head 返回空页；`after_offset` 仅作为 legacy 客户端回落入口。
+- 响应统一返回 `offset_base / since / next_offset / has_more`；读响应上限 64 KiB、默认 50 帧/页、硬上限 128 帧/页。
+- `JOINT_RELAY_MIN_PLUGIN_VERSION` 提到 `3.9.7`：0 基客户端不得进入 1 基新轮，避免水位错位。
+- 客户端持久化 `relay_cursor` 与 `relay_cursor_base`；基点未知或与 `/head` 不一致时 fail-closed 停止，不发起读取。
+- 拉取循环按 `has_more` 翻页（最多 64 页）；链校验或 ingest 失败时停在缺口，cursor 与 ack 都不越过失败帧。
+- `proposal_sync_page` 是唯一允许重新指向他人 ref 的帧：`items[i].ref` 必须等于其位置，且该 ref 的 owner 必须等于 `items[i].author_machine_id`；其余帧仍强制 ref 归属 `frame.from`。
+
 ### 3.9.8 — 接收端独立验证与阶段机完整性
 
 - 接收端不依赖 relay 的可信声明，本机完成成员公钥验签、frame id 和 prev hash 复核。

@@ -2,6 +2,66 @@
 
 All notable changes to this project are documented here.
 
+## [3.9.7] — 2026-12-05
+
+> 本版是五版本计划的第二片：水位规格化、分页读取与提案同步。仅完成开发候选，不代表已获发布审批。
+> relay 仍只传控制元数据，提案正文、评分理由、报告摘要、最终方案、代码、patch、产物和日志只走
+> 私有 git 内容面或本机；内容面、审批与协议失败路径一律 fail-closed。
+
+### 水位与分页
+
+- 新轮 offset 由 0 起始改为 1 起始（`JOINT_RELAY_OFFSET_BASE = 1`），日志每条 entry 写入显式
+  `offset`；`head()`、`summary()`、`appendFrame()`、`readFrames()` 与 ack 记录统一携带 `offset_base`。
+- 旧 3.9.5/3.9.6 日志保持 0 起始且不重写：`rebuild()` 由日志自身形状推导基点，缺显式 `offset`
+  即按 `JOINT_LEGACY_OFFSET_BASE = 0` 读取；混用两种形状、首条 `offset ≠ 1` 或显式 `offset`
+  不连续一律抛 `JOINT_RELAY_HISTORY_GAP`（HTTP 409），不做猜测式修复。
+- 读路径由 `after_offset` 排他改为 `since` 排他（`after_offset` 仅作 legacy 回落）：低于
+  `base - 1` 的水位夹到起点，高于 head 返回空页；响应新增 `offset_base / since / next_offset /
+  has_more`，默认 50 帧/页、硬上限 128 帧/页、响应上限 64 KiB。
+- 读路径不再静默跳过坏行：无法解析的日志行直接 `JOINT_RELAY_LOG_CORRUPT`，与 `rebuild()` 一致。
+- ack 基点感知：`offset < base` 判 `JOINT_RELAY_ACK_INVALID`，重算哈希使用 `lines[offset - base]`。
+- `JOINT_RELAY_MIN_PLUGIN_VERSION` 提到 `3.9.7`，0 基客户端无法进入 1 基新轮；
+  `GET /v1/meta` 的 `joint_relay` 增加 `min_plugin_version`、`offset_base` 与
+  `read:{since:'exclusive',default_limit,max_frames,max_bytes}`。
+
+### 提案同步（控制面）
+
+- `relay-control` 新增 `publishProposalSyncRequest` / `publishProposalSyncPage` / `readRef`，
+  `_publish` 支持 `to` 定向；单页最多 8 项，页内 `ref` 重编为索引。
+- `service` 新增 `requestRelayProposalSync`、`serveRelayProposalSync`、`rememberRelayManifest`；
+  `requestProposalSync` 在 `transport === 'relay-control'` 时改走 relay。
+- `ingestRelayFrame` 消费 `proposal_manifest`（记住 manifest）、`proposal_sync_request`（非发起机
+  `ignored: not_initiator`）与 `proposal_sync_page`（非目标机 `ignored: not_for_me`；逐项校验
+  ref owner === author、按 ref 读内容、合成 PROPOSAL 帧走 `ingestFrame` 的 allowClosed 补拉）。
+- `joint-frame` 的 ref 归属校验由「必须等于 `frame.from`」放宽为「必须属于允许集合」：
+  默认仅 `{frame.from}`，`proposal_sync_page` 额外允许各 `items[i].author_machine_id`，
+  且强制 `items[i].ref` 落在 refs 范围内且 owner 等于该 item 的 author。
+
+### 拉取循环与缺口语义
+
+- `syncRelayRounds` 由「只读一页」改为按 `has_more` 翻页（最多 64 页）；先读 `/head` 取
+  `offset_base`，基点未知或不匹配即 fail-closed 停止（`JOINT_RELAY_CURSOR_BASE_UNKNOWN` /
+  `JOINT_RELAY_CURSOR_BASE_MISMATCH`），不发起读取。
+- 逐帧先 `checkRelayChain`（`JOINT_RELAY_CHAIN_GAP` / `JOINT_RELAY_SEQ_GAP`）再 ingest；
+  任一失败即停在缺口：cursor 不越过失败帧，ack 只到已应用 offset，并落
+  `relay.chain_gap` / `relay.frame_rejected` / `relay.sync_stopped` 审计。
+- 持久化 `relay_cursor`、`relay_cursor_base`、`relay_sender_heads`；返回 `{ok, applied, stopped}`。
+- `joint-relay.results()` 改为按 `has_more/next_offset` 循环（最多 64 页），无进展时返回
+  `JOINT_RELAY_HISTORY_GAP`。
+
+### 测试
+
+- `test/joint-relay.test.mjs` 扩至 26 项（4 个 suite）：新增 1 基 offset 与分页、legacy 0 基日志、
+  mixed/holed 日志 409、sync page 作者 ref 绑定、HTTP `since` 与 legacy `after_offset`、
+  3.9.6 peer 被拒、meta 新字段，以及客户端拉取循环四项（翻页全覆盖并 ack 末帧、停在被拒帧、
+  停在断链、0 基水位对 1 基轮 fail-closed）。
+
+### 尚未纳入本版
+
+接收端本机验签与内容/状态哈希复核、tally/refine/close/abort 消费、ballot 分页、
+report_ack/merge 结果闭环、内容面重试与真机矩阵分别留给 3.9.8—3.9.10；本版不宣称这些项目已完成。
+`proposal_sync_*` 链路目前只有控制面与内存假 bus 级证据，尚未在真实私有 git 内容面与真机上跑通。
+
 ## [3.9.6] — 2026-12-05
 
 > 本版是五版本计划的第一片：多发送者控制链与建轮准入。仅完成开发候选，不代表已获发布审批。

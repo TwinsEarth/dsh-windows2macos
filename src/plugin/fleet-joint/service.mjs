@@ -1420,6 +1420,7 @@ export class FleetJointService {
       gate.round.relay_seq = published.relay_seq;
       gate.round.relay_prev_sha256 = published.relay_prev_sha256;
       gate.round.relay_offset = published.offset ?? gate.round.relay_offset ?? 0;
+      this.rememberRelayManifest(gate.round, published.frame);
       const savedRelay = this.save(gate.round);
       if (savedRelay.ok !== true) return savedRelay;
       this.audit('proposal.received', gate.round, { machine_id: this.machineId });
@@ -1520,9 +1521,16 @@ export class FleetJointService {
   /**
    * 方案池补拉：只把摘要发给发起机，不把本地缺口的正文再绕一圈。
    *
-   * 这条链路完全在 fleet-joint P2P 总线上；relay 的结果通道仍然不承载方案正文。
+   * 这条链路完全在 fleet-joint P2P 总线上；relay 的结果通道仍然不承载方案正文。relay 轮次走
+   * `proposal_sync_request` / `proposal_sync_page` 控制帧，正文仍然只从 git 内容面取。
    */
   requestProposalSync(round, expectation = round.proposal_expectation) {
+    if (round?.transport === 'relay-control') {
+      void this.requestRelayProposalSync(round, { expectation }).catch((error) =>
+        this.log(`fleet-joint: relay proposal sync request failed: ${String(error?.message ?? error)}`),
+      );
+      return;
+    }
     if (this.bus === null || typeof this.bus.sendTo !== 'function') return;
     const initiator = round?.initiator?.machine_id;
     if (typeof initiator !== 'string' || initiator === '' || initiator === this.machineId) return;
@@ -1562,6 +1570,92 @@ export class FleetJointService {
       sent.push({ proposal_id: proposal.proposal_id, ok: result.ok, code: result.code ?? null });
     }
     return { ok: sent.every((entry) => entry.ok), sent };
+  }
+
+  /**
+   * v3.9.7: remember the manifest (body + git ref) of a proposal that crossed the relay, so this
+   * machine can re-announce it in a `proposal_sync_page` without ever touching proposal text.
+   */
+  rememberRelayManifest(round, frame) {
+    if (frame?.type !== 'proposal_manifest') return;
+    const body = frame.body;
+    if (body === null || typeof body !== 'object' || typeof body.proposal_id !== 'string') return;
+    const ref = Array.isArray(frame.refs) ? frame.refs[body.ref] ?? null : null;
+    if (ref === null || typeof ref !== 'object') return;
+    const next = { ...(round.relay_proposal_manifests ?? {}) };
+    next[body.proposal_id] = { body, ref };
+    round.relay_proposal_manifests = next;
+  }
+
+  /**
+   * v3.9.7: relay-mode proposal backfill. The request carries ids and a cursor only; the initiator
+   * answers with manifest pages and the content still comes from the git content plane.
+   */
+  async requestRelayProposalSync(round, { expectation = null, cursor = null } = {}) {
+    if (this.relayControl === null || this.relayControl.available !== true) {
+      return { ok: false, code: 'JOINT_RELAY_UNAVAILABLE' };
+    }
+    const digest = expectation?.proposal_set_sha256 ?? round?.proposal_expectation?.proposal_set_sha256 ?? null;
+    if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest)) {
+      return { ok: false, code: 'JOINT_PROPOSAL_SET_SHA_INVALID' };
+    }
+    const start = Number.isSafeInteger(cursor)
+      ? cursor
+      : (Number.isSafeInteger(round?.relay_sync_cursor) ? round.relay_sync_cursor : 0);
+    const published = await this.relayControl.publishProposalSyncRequest(round, {
+      haveProposalIds: (Array.isArray(round?.proposals) ? round.proposals : []).map((proposal) => proposal.proposal_id),
+      cursor: start,
+      proposalSetSha256: digest,
+      to: round?.initiator?.machine_id ?? '*',
+    });
+    if (published.ok !== true) return published;
+    round.relay_seq = published.relay_seq;
+    round.relay_prev_sha256 = published.relay_prev_sha256;
+    round.relay_offset = published.offset ?? round.relay_offset ?? null;
+    round.relay_sync_cursor = start;
+    round.relay_sync_done = false;
+    this.save(round);
+    this.audit('proposal.sync_requested.relay', round, { cursor: start, have: round.proposals?.length ?? 0 });
+    return published;
+  }
+
+  /**
+   * v3.9.7: initiator side of the relay backfill. One page of at most 8 manifests per frame; an
+   * empty page with an unchanged cursor is the "nothing left" signal.
+   */
+  async serveRelayProposalSync(round, requester, { haveProposalIds = [], cursor = 0 } = {}) {
+    if (round?.initiator?.machine_id !== this.machineId) return { ok: false, code: 'JOINT_SYNC_NOT_INITIATOR' };
+    if (this.relayControl === null || this.relayControl.available !== true) {
+      return { ok: false, code: 'JOINT_RELAY_UNAVAILABLE' };
+    }
+    const have = new Set((Array.isArray(haveProposalIds) ? haveProposalIds : []).map((id) => String(id)));
+    const manifests = round.relay_proposal_manifests ?? {};
+    const ordered = (Array.isArray(round.proposals) ? round.proposals : [])
+      .map((proposal) => String(proposal.proposal_id))
+      .sort((left, right) => left.localeCompare(right))
+      .filter((id) => !have.has(id) && manifests[id] !== undefined);
+    const start = Number.isSafeInteger(cursor) && cursor >= 0 ? cursor : 0;
+    const items = ordered.slice(start, start + 8).map((id) => manifests[id]);
+    const setSha256 = proposalSetSha256(round.proposals);
+    if (typeof setSha256 !== 'string') return { ok: false, code: 'JOINT_PROPOSAL_SET_SHA_INVALID' };
+    const published = await this.relayControl.publishProposalSyncPage(round, {
+      items,
+      nextCursor: start + items.length,
+      setSha256,
+      to: requester,
+    });
+    if (published.ok !== true) return published;
+    round.relay_seq = published.relay_seq;
+    round.relay_prev_sha256 = published.relay_prev_sha256;
+    round.relay_offset = published.offset ?? round.relay_offset ?? null;
+    this.save(round);
+    this.audit('proposal.sync_served.relay', round, {
+      requester,
+      cursor: start,
+      sent: items.length,
+      next_cursor: start + items.length,
+    });
+    return { ok: true, sent: items.length, next_cursor: start + items.length };
   }
 
   /**
@@ -1606,7 +1700,94 @@ export class FleetJointService {
         now: this.now(),
       });
       if (synth.ok !== true) return synth;
-      return this.ingestFrame(synth.frame, incoming.from);
+      const applied = await this.ingestFrame(synth.frame, incoming.from);
+      if (applied.ok !== true) return applied;
+      const latest = this.requireRound(incoming.round_id);
+      if (latest.ok === true) {
+        this.rememberRelayManifest(latest.round, incoming);
+        this.save(latest.round);
+      }
+      return applied;
+    }
+    if (incoming.type === 'proposal_sync_request') {
+      // The request is addressed to the initiator; every other participant must let it pass
+      // without stalling its own pull loop.
+      if (round.initiator?.machine_id !== this.machineId) {
+        return { ok: true, ignored: true, reason: 'not_initiator' };
+      }
+      const served = await this.serveRelayProposalSync(round, incoming.from, {
+        haveProposalIds: incoming.body.have_proposal_ids,
+        cursor: incoming.body.cursor,
+      });
+      if (served.ok !== true) return served;
+      return { ok: true, accepted: false, sync_served: true, sent: served.sent };
+    }
+    if (incoming.type === 'proposal_sync_page') {
+      if (incoming.to !== '*' && incoming.to !== this.machineId) {
+        return { ok: true, ignored: true, reason: 'not_for_me' };
+      }
+      const items = Array.isArray(incoming.body.items) ? incoming.body.items : [];
+      const appliedIds = [];
+      for (let index = 0; index < items.length; index += 1) {
+        const item = items[index];
+        const ref = Array.isArray(incoming.refs) ? incoming.refs[item?.ref] : null;
+        if (ref === null || ref === undefined) {
+          return { ok: false, code: 'JOINT_CONTENT_REF_MISSING', detail: { index } };
+        }
+        // The page may only re-announce a blob that lives in the named author's own ref.
+        const owner = String(ref.ref ?? '').split('/').pop();
+        if (owner !== item.author_machine_id) {
+          return { ok: false, code: 'JOINT_CONTENT_REF_INVALID', detail: { index, owner, author: item.author_machine_id } };
+        }
+        const content = await this.relayControl.readRef(ref, {
+          roundId: incoming.round_id,
+          kind: 'proposal',
+          id: item.proposal_id,
+        });
+        if (content.ok !== true) return content;
+        const payload = content.content.payload ?? {};
+        const current = this.requireRound(incoming.round_id);
+        if (current.ok !== true) return current;
+        const proposal = {
+          proposal_id: item.proposal_id,
+          machine_id: item.author_machine_id,
+          sections: Array.isArray(payload.sections) ? payload.sections : [],
+          platform: payload.platform ?? null,
+          state: payload.state ?? null,
+        };
+        const checked = validateReceivedProposal({ round: current.round, proposal, now: this.now() });
+        if (checked.ok !== true) return checked;
+        const synth = buildFrame({
+          round_id: incoming.round_id,
+          from: item.author_machine_id,
+          type: FRAME_TYPE.PROPOSAL,
+          body: { proposal: checked.proposal },
+          now: this.now(),
+        });
+        if (synth.ok !== true) return synth;
+        const applied = await this.ingestFrame(synth.frame, item.author_machine_id);
+        if (applied.ok !== true) return applied;
+        appliedIds.push(item.proposal_id);
+      }
+      const latest = this.requireRound(incoming.round_id);
+      if (latest.ok !== true) return latest;
+      const requested = Number.isSafeInteger(latest.round.relay_sync_cursor) ? latest.round.relay_sync_cursor : 0;
+      const nextCursor = Number.isSafeInteger(incoming.body.next_cursor) ? incoming.body.next_cursor : requested;
+      const more = items.length > 0 && nextCursor > requested;
+      latest.round.relay_sync_cursor = more ? nextCursor : requested;
+      latest.round.relay_sync_done = more !== true;
+      this.save(latest.round);
+      this.audit(more ? 'proposal.sync_page.relay' : 'proposal.sync_complete.relay', latest.round, {
+        applied: appliedIds.length,
+        next_cursor: nextCursor,
+        more,
+      });
+      if (more) {
+        void this.requestRelayProposalSync(latest.round, { cursor: nextCursor }).catch((error) =>
+          this.log(`fleet-joint: relay proposal sync follow-up failed: ${String(error?.message ?? error)}`),
+        );
+      }
+      return { ok: true, accepted: appliedIds.length > 0, sync_page: { applied: appliedIds.length, next_cursor: nextCursor, more } };
     }
     if (incoming.type === 'ballot' || incoming.type === 'refine_ballot') {
       const scores = (Array.isArray(incoming.body.items) ? incoming.body.items : []).map((item) => ({
@@ -1762,8 +1943,14 @@ export class FleetJointService {
 
   /**
    * Pull every relay-visible PlanB round and ingest frames newer than the local cursor.
-   * Called by the plugin timer. It is deliberately idempotent: frame_ids already applied are
-   * ignored by the protocol, and `relay_cursor` only advances after a successful ingest.
+   *
+   * v3.9.7 semantics:
+   * - `since` is exclusive and lives in the round's own offset base; the base comes from `/head`
+   *   and is stored next to the cursor. A cursor whose base cannot be established is never guessed:
+   *   the round stops instead of reading a 0-based watermark against a 1-based log.
+   * - the loop pages until `has_more === false`, so no frame is left behind a page boundary.
+   * - a frame that fails the per-sender chain check or the ingest stops the round at that offset.
+   *   The cursor never advances past a failed frame, so the next tick retries the same offset.
    */
   async syncRelayRounds({ roundId = null } = {}) {
     if (this.relayControl === null || this.relayControl.available !== true)
@@ -1777,11 +1964,15 @@ export class FleetJointService {
       ids = (Array.isArray(listed.rounds) ? listed.rounds : []).map((round) => round.round_id).filter(Boolean);
     }
     const applied = [];
+    const stopped = [];
     for (const id of ids) {
       let local = this.requireRound(id);
       if (local.ok !== true) {
+        const head = await bus.head(id);
+        if (head.ok !== true) continue;
+        const base = Number.isSafeInteger(head.offset_base) ? head.offset_base : 0;
         // The first frame is the opening manifest; ingest it before anything else.
-        const first = await bus.read(id, { afterOffset: -1, limit: 1 });
+        const first = await bus.read(id, { since: base - 1, limit: 1 });
         if (first.ok !== true) continue;
         const opening = Array.isArray(first.frames) ? first.frames[0] : null;
         if (opening === null) continue;
@@ -1789,37 +1980,129 @@ export class FleetJointService {
         if (ingested.ok !== true) continue;
         local = this.requireRound(id);
         if (local.ok !== true) continue;
+        local.round.relay_cursor_base = base;
+        this.save(local.round);
       }
-      const after = Number.isSafeInteger(local.round.relay_cursor) ? local.round.relay_cursor : -1;
-      const page = await bus.read(id, { afterOffset: after, limit: 128 });
-      if (page.ok !== true) continue;
-      let cursor = after;
+      const head = await bus.head(id);
+      if (head.ok !== true) continue;
+      const base = Number.isSafeInteger(head.offset_base) ? head.offset_base : 0;
+      const storedBase = Number.isSafeInteger(local.round.relay_cursor_base) ? local.round.relay_cursor_base : null;
+      const hasCursor = Number.isSafeInteger(local.round.relay_cursor);
+      if (storedBase === null && hasCursor && base !== 0) {
+        this.audit('relay.cursor_base_unknown', local.round, { cursor: local.round.relay_cursor, offset_base: base });
+        stopped.push({ round_id: id, code: 'JOINT_RELAY_CURSOR_BASE_UNKNOWN' });
+        continue;
+      }
+      if (storedBase !== null && storedBase !== base) {
+        this.audit('relay.cursor_base_mismatch', local.round, { stored: storedBase, offset_base: base });
+        stopped.push({ round_id: id, code: 'JOINT_RELAY_CURSOR_BASE_MISMATCH' });
+        continue;
+      }
+      const fromStart = hasCursor !== true || local.round.relay_cursor < base;
+      let cursor = hasCursor ? Math.max(local.round.relay_cursor, base - 1) : base - 1;
+      const senderHeads = { ...(local.round.relay_sender_heads ?? {}) };
       let ackFrame = null;
-      for (const entry of Array.isArray(page.frames) ? page.frames : []) {
-        if (!Number.isSafeInteger(entry?.offset)) continue;
-        const ingested = await this.ingestRelayFrame(entry.frame);
-        if (ingested.ok !== true) {
-          this.audit('relay.frame_rejected', local.round, {
-            offset: entry.offset,
-            type: entry.frame?.type ?? null,
-            code: ingested.code ?? null,
-          });
-          continue;
+      let stop = null;
+      for (let page = 0; page < 64; page += 1) {
+        const pageSince = cursor;
+        const read = await bus.read(id, { since: pageSince, limit: 128 });
+        if (read.ok !== true) {
+          stop = { code: read.code ?? 'JOINT_RELAY_READ_FAILED', offset: cursor };
+          break;
         }
-        cursor = entry.offset;
-        ackFrame = entry.frame;
-        applied.push({ round_id: id, offset: entry.offset, type: entry.frame?.type ?? null });
-      }
-      if (cursor !== after) {
-        const current = this.requireRound(id);
-        if (current.ok === true) {
-          current.round.relay_cursor = cursor;
-          this.save(current.round);
+        const frames = Array.isArray(read.frames) ? read.frames : [];
+        if (frames.length === 0) break;
+        for (const entry of frames) {
+          if (!Number.isSafeInteger(entry?.offset) || entry.offset <= cursor) {
+            stop = { code: 'JOINT_RELAY_FRAME_INVALID', offset: entry?.offset ?? null };
+            break;
+          }
+          const frame = entry.frame;
+          const chain = this.checkRelayChain(senderHeads, frame, { fromStart });
+          if (chain.ok !== true) {
+            this.audit('relay.chain_gap', local.round, {
+              offset: entry.offset,
+              from: frame?.from ?? null,
+              code: chain.code,
+              detail: chain.detail ?? null,
+            });
+            stop = { code: chain.code, offset: entry.offset, detail: chain.detail ?? null };
+            break;
+          }
+          const ingested = await this.ingestRelayFrame(frame);
+          if (ingested.ok !== true) {
+            this.audit('relay.frame_rejected', local.round, {
+              offset: entry.offset,
+              type: frame?.type ?? null,
+              code: ingested.code ?? null,
+            });
+            stop = { code: ingested.code ?? 'JOINT_RELAY_FRAME_REJECTED', offset: entry.offset };
+            break;
+          }
+          if (frame?.from !== this.machineId) {
+            senderHeads[frame.from] = { seq: frame.seq, sha256: frameSha256(frame) };
+          }
+          cursor = entry.offset;
+          ackFrame = frame;
+          applied.push({ round_id: id, offset: entry.offset, type: frame?.type ?? null });
+        }
+        if (stop !== null) break;
+        if (read.has_more !== true) break;
+        // Progress is measured against the watermark this page was requested with: a page that
+        // returns nothing new is a history gap, not a reason to spin.
+        const nextOffset = Number.isSafeInteger(read.next_offset) ? read.next_offset : cursor;
+        if (nextOffset <= pageSince) {
+          stop = { code: 'JOINT_RELAY_HISTORY_GAP', offset: pageSince };
+          break;
         }
       }
-      if (cursor >= 0 && ackFrame !== null) await bus.ack(id, cursor, frameSha256(ackFrame));
+      const current = this.requireRound(id);
+      if (current.ok === true) {
+        current.round.relay_cursor = cursor;
+        current.round.relay_cursor_base = base;
+        current.round.relay_sender_heads = senderHeads;
+        this.save(current.round);
+      }
+      if (ackFrame !== null && cursor >= base) await bus.ack(id, cursor, frameSha256(ackFrame));
+      if (stop !== null) {
+        this.audit('relay.sync_stopped', local.round, { code: stop.code, offset: stop.offset ?? null });
+        stopped.push({ round_id: id, ...stop });
+      }
     }
-    return { ok: true, applied };
+    return { ok: true, applied, stopped };
+  }
+
+  /**
+   * v3.9.7: per-sender chain continuity on the receiving side. The relay enforces the chain, but a
+   * receiver that trusts it blindly cannot tell a dropped frame from a reordered one. Own frames are
+   * skipped: this machine wrote them and already tracks its chain in `relay_prev_sha256`.
+   *
+   * When the pull resumes mid-log without a remembered head for that sender, the first frame seen is
+   * accepted as the anchor -- the prefix is not verifiable from here -- and continuity is enforced
+   * from that point on.
+   */
+  checkRelayChain(senderHeads, frame, { fromStart = false } = {}) {
+    if (frame === null || typeof frame !== 'object') return { ok: false, code: 'JOINT_RELAY_FRAME_INVALID' };
+    if (frame.from === this.machineId) return { ok: true };
+    const head = senderHeads[frame.from] ?? null;
+    if (head === null && fromStart !== true) return { ok: true };
+    const expectedPrev = head === null ? null : head.sha256;
+    if ((frame.prev_sha256 ?? null) !== expectedPrev) {
+      return {
+        ok: false,
+        code: 'JOINT_RELAY_CHAIN_GAP',
+        detail: { from: frame.from, expected_prev: expectedPrev, actual_prev: frame.prev_sha256 ?? null },
+      };
+    }
+    const expectedSeq = head === null ? 1 : head.seq + 1;
+    if (frame.seq !== expectedSeq) {
+      return {
+        ok: false,
+        code: 'JOINT_RELAY_SEQ_GAP',
+        detail: { from: frame.from, expected_seq: expectedSeq, actual_seq: frame.seq },
+      };
+    }
+    return { ok: true };
   }
 
   async publishRelayClose(round) {

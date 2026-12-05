@@ -88,8 +88,8 @@ import { createFleetMemory } from './fleet-memory.mjs';
 import { createJoinChallenges } from './join-challenge.mjs';
 import { createAdmission } from './admission.mjs';
 import { Persistence } from './persistence.mjs';
-import { JointStore } from './joint-store.mjs';
-import { JointRelay, jointStatusFor } from './joint-relay.mjs';
+import { JointStore, JOINT_READ_DEFAULT_FRAMES, JOINT_READ_MAX_BYTES, JOINT_READ_MAX_FRAMES, JOINT_RELAY_OFFSET_BASE } from './joint-store.mjs';
+import { JointRelay, jointStatusFor, JOINT_RELAY_MIN_PLUGIN_VERSION } from './joint-relay.mjs';
 import { JOINT_RELAY_FRAME_TYPES, JOINT_RELAY_MAX_FRAME_BYTES } from '../util/joint-frame.mjs';
 import { PeerRegistry } from './peers.mjs';
 import { PeerInviteStore } from './state/peer-invites.mjs';
@@ -1192,6 +1192,14 @@ export class RelayServer {
             content_planes: ['git'],
             frame_types: JOINT_RELAY_FRAME_TYPES,
             retention_days: 7,
+            min_plugin_version: JOINT_RELAY_MIN_PLUGIN_VERSION,
+            offset_base: JOINT_RELAY_OFFSET_BASE,
+            read: {
+              since: 'exclusive',
+              default_limit: JOINT_READ_DEFAULT_FRAMES,
+              max_frames: JOINT_READ_MAX_FRAMES,
+              max_bytes: JOINT_READ_MAX_BYTES,
+            },
             open_retention_days: 30,
           },
         },
@@ -2654,11 +2662,13 @@ export class RelayServer {
     }
     if (method === 'GET' && path === '/v1/joint/frames') {
       const roundId = String(url.searchParams.get('round_id') ?? '');
-      const rawAfter = Number(url.searchParams.get('after_offset') ?? '-1');
-      const rawLimit = Number(url.searchParams.get('limit') ?? '128');
-      const afterOffset = Number.isSafeInteger(rawAfter) ? rawAfter : -1;
-      const limit = Number.isSafeInteger(rawLimit) ? rawLimit : 128;
-      return sendJointResult(res, this.jointRelay.read({ roundId, afterOffset, limit, device }));
+      const rawSince = url.searchParams.get('since');
+      const rawAfter = url.searchParams.get('after_offset');
+      const rawLimit = Number(url.searchParams.get('limit') ?? String(JOINT_READ_DEFAULT_FRAMES));
+      const parsedSince = rawSince === null ? (rawAfter === null ? null : Number(rawAfter)) : Number(rawSince);
+      const since = Number.isSafeInteger(parsedSince) ? parsedSince : null;
+      const limit = Number.isSafeInteger(rawLimit) ? rawLimit : JOINT_READ_DEFAULT_FRAMES;
+      return sendJointResult(res, this.jointRelay.read({ roundId, since, afterOffset: null, limit, device }));
     }
     if (method === 'POST' && path === '/v1/joint/ack') {
       const body = takeJson();

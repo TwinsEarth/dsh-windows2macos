@@ -85,13 +85,14 @@ export class JointRelayControl {
     return { repo_id: this.repoId, default_branch: 'main' };
   }
 
-  async _publish(round, type, body, refs = []) {
+  async _publish(round, type, body, refs = [], { to = '*' } = {}) {
     if (!this.available) return fail('JOINT_RELAY_UNAVAILABLE', {});
     if (!JOINT_RELAY_FRAME_TYPES.includes(type)) return fail('JOINT_RELAY_FRAME_INVALID', { type });
     const chain = nextChain(round);
     const built = buildRelayFrame({
       round_id: round.round_id,
       from: this.machineId,
+      to,
       type,
       seq: chain.seq,
       prev_sha256: chain.prev_sha256,
@@ -369,6 +370,54 @@ export class JointRelayControl {
   }
 
   /**
+   * v3.9.7: ask the initiator for the proposal manifests this machine is missing. The request is
+   * control metadata only -- ids and a cursor, never proposal text.
+   */
+  async publishProposalSyncRequest(round, { haveProposalIds = [], cursor = 0, proposalSetSha256, to = '*' } = {}) {
+    if (typeof proposalSetSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(proposalSetSha256)) {
+      return fail('JOINT_PROPOSAL_SET_SHA_INVALID', {});
+    }
+    const ids = (Array.isArray(haveProposalIds) ? haveProposalIds : [])
+      .map((id) => String(id))
+      .filter((id) => id !== '')
+      .slice(0, 64);
+    return this._publish(round, 'proposal_sync_request', {
+      proposal_set_sha256: proposalSetSha256,
+      have_proposal_ids: ids,
+      cursor: Number.isSafeInteger(cursor) && cursor >= 0 ? cursor : 0,
+    }, [], { to });
+  }
+
+  /**
+   * v3.9.7: answer a sync request with at most 8 manifests per frame. Each item keeps the author's
+   * own git ref, so the requester fetches the content from the content plane and the relay still
+   * carries no proposal text. `next_cursor` is the index the requester should ask for next; an
+   * empty page with an unchanged cursor means "nothing left".
+   */
+  async publishProposalSyncPage(round, { items = [], nextCursor = 0, setSha256, to = '*' } = {}) {
+    if (typeof setSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(setSha256)) {
+      return fail('JOINT_PROPOSAL_SET_SHA_INVALID', {});
+    }
+    const page = (Array.isArray(items) ? items : []).slice(0, 8);
+    const refs = [];
+    const bodies = [];
+    for (const item of page) {
+      const body = item?.body ?? null;
+      const ref = item?.ref ?? null;
+      if (body === null || ref === null || typeof body !== 'object' || typeof ref !== 'object') {
+        return fail('JOINT_RELAY_FRAME_INVALID', { field: 'items' });
+      }
+      refs.push(ref);
+      bodies.push({ ...body, ref: refs.length - 1 });
+    }
+    return this._publish(round, 'proposal_sync_page', {
+      items: bodies,
+      next_cursor: Number.isSafeInteger(nextCursor) && nextCursor >= 0 ? nextCursor : 0,
+      set_sha256: setSha256,
+    }, refs, { to });
+  }
+
+  /**
    * Fetch and verify the content a manifest frame points at. The caller supplies the expected
    * kind/id because the relay frame itself is not trusted to name them.
    */
@@ -377,6 +426,18 @@ export class JointRelayControl {
     const ref = Array.isArray(frame?.refs) ? frame.refs[refIndex] : null;
     if (ref === null || ref === undefined) return fail('JOINT_CONTENT_REF_MISSING', { ref_index: refIndex });
     return this.contentStore.fetch(ref, { roundId: frame.round_id, kind, id });
+  }
+
+  /**
+   * v3.9.7: read a stored ref object directly. A `proposal_sync_page` re-announces other authors'
+   * manifests, so the ref comes from the manifest this machine remembered, not from the frame.
+   */
+  async readRef(ref, { roundId, kind, id }) {
+    if (!this.contentStore?.enabled) return fail('JOINT_CONTENT_PLANE_UNAVAILABLE', {});
+    if (ref === null || typeof ref !== 'object' || Array.isArray(ref)) {
+      return fail('JOINT_CONTENT_REF_MISSING', {});
+    }
+    return this.contentStore.fetch(ref, { roundId, kind, id });
   }
 }
 

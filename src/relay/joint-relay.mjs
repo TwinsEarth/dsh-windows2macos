@@ -12,8 +12,9 @@ import {
   validateRelayFrame,
   verifyRelayFrame,
 } from '../util/joint-frame.mjs';
+import { JOINT_READ_DEFAULT_FRAMES, JOINT_READ_MAX_FRAMES } from './joint-store.mjs';
 
-export const JOINT_RELAY_MIN_PLUGIN_VERSION = '3.9.6';
+export const JOINT_RELAY_MIN_PLUGIN_VERSION = '3.9.7';
 
 function versionParts(value) {
   if (typeof value !== 'string') return null;
@@ -128,6 +129,8 @@ export class JointRelay {
     return ok({
       round_id: frame.round_id,
       offset: created.offset,
+      offset_base: created.offset_base ?? null,
+      head_offset: created.head_offset ?? created.offset,
       head_sha256: created.head_sha256,
       participants: frame.body.participants,
     });
@@ -156,18 +159,25 @@ export class JointRelay {
     return ok({
       round_id: roundId,
       offset: appended.offset,
+      offset_base: appended.offset_base ?? null,
+      head_offset: appended.head_offset ?? appended.offset,
       duplicate: appended.duplicate === true,
       head_sha256: appended.head_sha256,
     });
   }
 
-  read({ roundId, afterOffset = -1, limit = 128, device }) {
+  /**
+   * Page through a round. `since` is exclusive and expressed in the round's own offset base;
+   * `afterOffset` is the pre-3.9.7 name for the same watermark and is still accepted so a client
+   * that has not upgraded keeps reading a legacy 0-based round.
+   */
+  read({ roundId, since = null, afterOffset = null, limit = JOINT_READ_DEFAULT_FRAMES, device }) {
     const round = this.store.loadRound(roundId);
     if (round === null) return failure('JOINT_RELAY_ROUND_NOT_FOUND', { round_id: roundId });
     if (!participantIds(round).includes(device?.machine_id)) {
       return failure('JOINT_RELAY_NOT_PARTICIPANT', { machine_id: device?.machine_id ?? null });
     }
-    return this.store.readFrames(roundId, { afterOffset, limit });
+    return this.store.readFrames(roundId, { since, afterOffset, limit });
   }
 
   head({ roundId, device }) {
@@ -215,15 +225,19 @@ export class JointRelay {
       return failure('JOINT_RELAY_NOT_PARTICIPANT', { machine_id: device?.machine_id ?? null });
     }
     const collected = [];
-    let afterOffset = -1;
+    let since = null;
     let last = null;
-    for (let page = 0; page < 8; page += 1) {
-      const read = this.store.readFrames(roundId, { afterOffset, limit: 128 });
+    for (let page = 0; page < 64; page += 1) {
+      const read = this.store.readFrames(roundId, { since, limit: JOINT_READ_MAX_FRAMES });
       if (read.ok !== true) return read;
       last = read;
       collected.push(...read.frames);
-      if (read.frames.length < 128 || read.head_offset <= afterOffset) break;
-      afterOffset = read.head_offset;
+      if (read.has_more !== true) break;
+      const previous = since === null ? read.offset_base - 1 : since;
+      if (read.next_offset <= previous) {
+        return failure('JOINT_RELAY_HISTORY_GAP', { round_id: roundId, since: previous, next_offset: read.next_offset });
+      }
+      since = read.next_offset;
     }
     let merge = null;
     let close = null;
@@ -233,6 +247,7 @@ export class JointRelay {
     }
     return ok({
       round: last?.round ?? null,
+      offset_base: last?.offset_base ?? round.offset_base ?? null,
       merge_result: merge === null ? null : { frame_id: merge.frame_id, body: merge.body, ts: merge.ts },
       close: close === null ? null : { frame_id: close.frame_id, body: close.body, ts: close.ts },
       head_offset: last?.head_offset ?? round.head_offset,
@@ -272,6 +287,7 @@ export const JOINT_ERROR_STATUS = Object.freeze({
   JOINT_RELAY_SEQ_GAP: 409,
   JOINT_RELAY_ACK_INVALID: 400,
   JOINT_RELAY_ACK_REGRESSION: 409,
+  JOINT_RELAY_HISTORY_GAP: 409,
   JOINT_RELAY_REF_INVALID: 422,
   JOINT_RELAY_HASH_INVALID: 422,
   JOINT_RELAY_LOG_CORRUPT: 500,

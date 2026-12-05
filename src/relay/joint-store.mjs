@@ -21,8 +21,17 @@ export const JOINT_ROUND_MAX_BYTES = 2 * 1024 * 1024;
 export const JOINT_MACHINE_MAX_FRAMES = 128;
 export const JOINT_MACHINE_MAX_BYTES = 64 * 1024;
 export const JOINT_READ_MAX_FRAMES = 128;
+export const JOINT_READ_DEFAULT_FRAMES = 50;
+export const JOINT_READ_MAX_BYTES = 64 * 1024;
 export const JOINT_CLOSED_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 export const JOINT_OPEN_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+/**
+ * Offset base of a round. v3.9.7 rounds start at 1 and every log entry carries its own `offset`,
+ * so `since=0` reads from the beginning and a missing prefix is detectable. Logs written by
+ * v3.9.5/v3.9.6 carry no `offset` and stay 0-based; they are never rewritten.
+ */
+export const JOINT_RELAY_OFFSET_BASE = 1;
+export const JOINT_LEGACY_OFFSET_BASE = 0;
 
 function nowMsOf(now) {
   try {
@@ -45,7 +54,23 @@ function failure(code, detail = {}) {
   return { ok: false, code, detail };
 }
 
-function emptyRound(roundId, now) {
+function corruptLog(roundId, message, detail = {}) {
+  const error = new Error(`joint log unusable for ${roundId}: ${message}`);
+  error.code = 'JOINT_RELAY_LOG_CORRUPT';
+  error.round_id = roundId;
+  error.detail = detail;
+  return error;
+}
+
+function historyGap(roundId, detail = {}) {
+  const error = new Error(`joint log has a history gap for ${roundId}`);
+  error.code = 'JOINT_RELAY_HISTORY_GAP';
+  error.round_id = roundId;
+  error.detail = detail;
+  return error;
+}
+
+function emptyRound(roundId, now, offsetBase = JOINT_RELAY_OFFSET_BASE) {
   return {
     round_id: roundId,
     created_at_ms: now,
@@ -55,8 +80,9 @@ function emptyRound(roundId, now) {
     close_status: null,
     frame_count: 0,
     bytes: 0,
+    offset_base: offsetBase,
     head_sha256: null,
-    head_offset: -1,
+    head_offset: offsetBase - 1,
     frame_ids: [],
     machines: {},
     participants: [],
@@ -140,30 +166,51 @@ export class JointStore {
     }
   }
 
-  /** Rebuild a round from its append-only log. */
+  /**
+   * Rebuild a round from its append-only log.
+   *
+   * The offset base is derived from the log itself: a v3.9.7 log carries an explicit `offset` on
+   * every entry and is 1-based; a v3.9.5/v3.9.6 log carries none and is 0-based. Mixing the two
+   * shapes, losing the first entry, or leaving a hole in the explicit offsets is a history gap and
+   * fails closed instead of silently renumbering frames.
+   */
   rebuild(roundId) {
     const log = this.logFile(roundId);
     if (log === null || !fs.existsSync(log)) return null;
-    const round = emptyRound(roundId, nowMsOf(this._now));
     const lines = fs.readFileSync(log, 'utf8').split('\n').filter((line) => line.trim() !== '');
-    for (const line of lines) {
+    let round = null;
+    let explicit = null;
+    for (let index = 0; index < lines.length; index += 1) {
       let entry;
       try {
-        entry = JSON.parse(line);
+        entry = JSON.parse(lines[index]);
       } catch (err) {
-        const corrupt = new Error(`joint log line unreadable for ${roundId}: ${err.message}`);
-        corrupt.code = 'JOINT_RELAY_LOG_CORRUPT';
-        corrupt.round_id = roundId;
-        throw corrupt;
+        throw corruptLog(roundId, `line ${index} unreadable: ${err.message}`, { index });
       }
       if (!isObject(entry) || !isObject(entry.frame)) {
-        const corrupt = new Error(`joint log entry invalid for ${roundId}`);
-        corrupt.code = 'JOINT_RELAY_LOG_CORRUPT';
-        corrupt.round_id = roundId;
-        throw corrupt;
+        throw corruptLog(roundId, `line ${index} is not a frame entry`, { index });
       }
-      applyToIndex(round, entry.frame, Number(entry.bytes) || byteLength(entry.frame), Number(entry.at_ms) || round.created_at_ms);
+      const hasOffset = Object.hasOwn(entry, 'offset');
+      if (explicit === null) explicit = hasOffset;
+      else if (explicit !== hasOffset) {
+        throw historyGap(roundId, { index, reason: 'mixed_offset_shape' });
+      }
+      const base = explicit ? JOINT_RELAY_OFFSET_BASE : JOINT_LEGACY_OFFSET_BASE;
+      if (round === null) round = emptyRound(roundId, nowMsOf(this._now), base);
+      if (hasOffset) {
+        const expected = base + index;
+        if (entry.offset !== expected) {
+          throw historyGap(roundId, { index, expected, actual: entry.offset });
+        }
+      }
+      applyToIndex(
+        round,
+        entry.frame,
+        Number(entry.bytes) || byteLength(entry.frame),
+        Number(entry.at_ms) || round.created_at_ms,
+      );
     }
+    if (round === null) round = emptyRound(roundId, nowMsOf(this._now));
     return round;
   }
 
@@ -223,7 +270,7 @@ export class JointStore {
     const existing = this.loadRound(frame.round_id);
     if (existing !== null) return failure('JOINT_RELAY_ROUND_EXISTS', { round_id: frame.round_id });
     const now = nowMsOf(this._now);
-    const round = emptyRound(frame.round_id, now);
+    const round = emptyRound(frame.round_id, now, JOINT_RELAY_OFFSET_BASE);
     round.participants = frame.body.participants;
     round.relay_id = frame.body.relay_id;
     round.project_id = frame.body.project_id ?? null;
@@ -253,12 +300,14 @@ export class JointStore {
     const round = this.loadRound(frame.round_id);
     if (round === null) return failure('JOINT_RELAY_ROUND_NOT_FOUND', { round_id: frame.round_id });
     if (round.state !== 'open') return failure('JOINT_RELAY_ROUND_CLOSED', { round_id: frame.round_id });
-    const duplicateOffset = round.frame_ids.indexOf(frame.frame_id);
-    if (duplicateOffset >= 0) {
+    const base = round.offset_base ?? JOINT_RELAY_OFFSET_BASE;
+    const duplicateIndex = round.frame_ids.indexOf(frame.frame_id);
+    if (duplicateIndex >= 0) {
       return {
         ok: true,
         duplicate: true,
-        offset: duplicateOffset,
+        offset: base + duplicateIndex,
+        offset_base: base,
         head_offset: round.head_offset,
         head_sha256: round.head_sha256,
       };
@@ -287,7 +336,9 @@ export class JointStore {
       return failure('JOINT_RELAY_SEQ_GAP', { field: 'prev_sha256' });
     }
 
-    const entry = { at_ms: nowMsOf(this._now), bytes, frame };
+    // The offset is written into the entry so a later rebuild can prove the log is contiguous
+    // instead of trusting line order alone.
+    const entry = { at_ms: nowMsOf(this._now), offset: base + round.frame_count, bytes, frame };
     const log = this.logFile(frame.round_id);
     const fd = fs.openSync(log, 'a', 0o600);
     try {
@@ -298,39 +349,70 @@ export class JointStore {
     }
     applyToIndex(round, frame, bytes, entry.at_ms);
     this.saveIndex(round);
-    return { ok: true, offset: round.head_offset, head_sha256: round.head_sha256 };
+    return {
+      ok: true,
+      offset: round.head_offset,
+      offset_base: base,
+      head_offset: round.head_offset,
+      head_sha256: round.head_sha256,
+    };
   }
 
   /**
-   * Read frames after `afterOffset`, with a hard response cap. The relay never returns more than
-   * 128 frames or 128 KiB in one response; a client pages through the round.
+   * Read frames strictly after `since`, with a hard response cap. `since` is exclusive and lives in
+   * the round's own offset base, so `since = offset_base - 1` (0 for a v3.9.7 round, -1 for a
+   * legacy one) reads from the beginning. A watermark below the base is clamped up to the start; a
+   * watermark above the head returns an empty page. The response carries `next_offset` and
+   * `has_more` so a client pages until `has_more === false` instead of guessing from a frame count.
    */
-  readFrames(roundId, { afterOffset = -1, limit = JOINT_READ_MAX_FRAMES } = {}) {
+  readFrames(roundId, { since = null, afterOffset = null, limit = JOINT_READ_DEFAULT_FRAMES } = {}) {
     if (!this.enabled) return failure('JOINT_RELAY_UNAVAILABLE', {});
     const round = this.loadRound(roundId);
     if (round === null) return failure('JOINT_RELAY_ROUND_NOT_FOUND', { round_id: roundId });
+    const base = round.offset_base ?? JOINT_RELAY_OFFSET_BASE;
+    const requested = since !== null && since !== undefined ? since : afterOffset;
+    let from = Number.isSafeInteger(requested) ? requested : base - 1;
+    if (from < base - 1) from = base - 1;
+    if (from > round.head_offset) from = round.head_offset;
+    const capped = Math.min(
+      Math.max(1, Number.isSafeInteger(limit) ? limit : JOINT_READ_DEFAULT_FRAMES),
+      JOINT_READ_MAX_FRAMES,
+    );
     const log = this.logFile(roundId);
     const lines = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter((line) => line.trim() !== '') : [];
     const frames = [];
     let bytes = 0;
-    const headOffset = round.head_offset;
-    const headSha = round.head_sha256;
-    for (let offset = 0; offset < lines.length; offset += 1) {
-      if (offset <= afterOffset) continue;
+    let nextOffset = from;
+    for (let index = 0; index < lines.length; index += 1) {
+      const offset = base + index;
+      if (offset <= from) continue;
+      if (frames.length >= capped) break;
       let entry;
       try {
-        entry = JSON.parse(lines[offset]);
+        entry = JSON.parse(lines[index]);
       } catch {
-        continue;
+        return failure('JOINT_RELAY_LOG_CORRUPT', { round_id: roundId, offset });
       }
-      if (!isObject(entry) || !isObject(entry.frame)) continue;
-      if (frames.length >= Math.min(Math.max(1, limit), JOINT_READ_MAX_FRAMES)) break;
+      if (!isObject(entry) || !isObject(entry.frame)) {
+        return failure('JOINT_RELAY_LOG_CORRUPT', { round_id: roundId, offset });
+      }
       const frameBytes = Number(entry.bytes) || byteLength(entry.frame);
-      if (bytes + frameBytes > 128 * 1024 && frames.length > 0) break;
+      if (bytes + frameBytes > JOINT_READ_MAX_BYTES && frames.length > 0) break;
       frames.push({ offset, frame: entry.frame, bytes: frameBytes });
       bytes += frameBytes;
+      nextOffset = offset;
     }
-    return { ok: true, round: summary(round), frames, head_offset: headOffset, head_sha256: headSha };
+    return {
+      ok: true,
+      round: summary(round),
+      frames,
+      offset_base: base,
+      since: from,
+      next_offset: nextOffset,
+      has_more: nextOffset < round.head_offset,
+      head_offset: round.head_offset,
+      head_sha256: round.head_sha256,
+    };
   }
 
   head(roundId) {
@@ -339,6 +421,7 @@ export class JointStore {
     return {
       ok: true,
       round: summary(round),
+      offset_base: round.offset_base ?? JOINT_RELAY_OFFSET_BASE,
       head_offset: round.head_offset,
       head_sha256: round.head_sha256,
       frame_count: round.frame_count,
@@ -370,17 +453,22 @@ export class JointStore {
   recordAck(roundId, machineId, { offset, frameSha256: expectedFrameSha256 = null, reportId = null } = {}) {
     const round = this.loadRound(roundId);
     if (round === null) return failure('JOINT_RELAY_ROUND_NOT_FOUND', { round_id: roundId });
-    if (!Number.isSafeInteger(offset) || offset < 0 || offset > round.head_offset) {
-      return failure('JOINT_RELAY_ACK_INVALID', { field: 'offset', max: round.head_offset });
+    const base = round.offset_base ?? JOINT_RELAY_OFFSET_BASE;
+    if (!Number.isSafeInteger(offset) || offset < base || offset > round.head_offset) {
+      return failure('JOINT_RELAY_ACK_INVALID', { field: 'offset', min: base, max: round.head_offset });
     }
     if (typeof expectedFrameSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(expectedFrameSha256)) {
       return failure('JOINT_RELAY_HASH_INVALID', { field: 'frame_sha256' });
     }
     const log = this.logFile(roundId);
     const lines = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter((line) => line.trim() !== '') : [];
+    const index = offset - base;
+    if (index < 0 || index >= lines.length) {
+      return failure('JOINT_RELAY_ACK_INVALID', { field: 'offset', max: round.head_offset });
+    }
     let acknowledged;
     try {
-      acknowledged = JSON.parse(lines[offset]);
+      acknowledged = JSON.parse(lines[index]);
     } catch {
       return failure('JOINT_RELAY_LOG_CORRUPT', { round_id: roundId, offset });
     }
@@ -393,6 +481,7 @@ export class JointStore {
     }
     round.acks[machineId] = {
       offset,
+      offset_base: base,
       frame_sha256: expectedFrameSha256,
       report_id: reportId === null ? null : String(reportId).slice(0, 80),
       at_ms: nowMsOf(this._now),
@@ -440,7 +529,7 @@ function applyToIndex(round, frame, bytes, atMs) {
   round.frame_count += 1;
   round.bytes += bytes;
   round.updated_at_ms = atMs;
-  round.head_offset = round.frame_count - 1;
+  round.head_offset = (round.offset_base ?? JOINT_RELAY_OFFSET_BASE) + round.frame_count - 1;
   round.head_sha256 = frameSha256(frame);
   round.frame_ids.push(frame.frame_id);
   if (round.frame_ids.length > 1024) round.frame_ids = round.frame_ids.slice(-1024);
@@ -466,6 +555,7 @@ function summary(round) {
     state: round.state,
     frame_count: round.frame_count,
     bytes: round.bytes,
+    offset_base: round.offset_base ?? JOINT_RELAY_OFFSET_BASE,
     head_offset: round.head_offset,
     head_sha256: round.head_sha256,
     created_at_ms: round.created_at_ms,
