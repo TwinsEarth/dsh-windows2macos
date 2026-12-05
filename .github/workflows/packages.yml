@@ -50,6 +50,11 @@ on:
         description: 'The stable version already in package.json (for example 1.1.17)'
         required: true
         type: string
+      replace:
+        description: 'Delete the same version on GitHub Packages first (a re-mirror of a version already shipped)'
+        required: false
+        type: boolean
+        default: false
   release:
     types: [published]
 
@@ -127,6 +132,30 @@ jobs:
           ( cd artifact && grep " ${asset}\$" SHA256SUMS | sha256sum -c - )
           echo "mirroring ${asset} from release ${tag}"
           sha256sum "artifact/${asset}"
+
+      - name: Delete the same version on this registry, when explicitly asked
+        # Off by default: "a mirror publishes each version once". `replace: true` exists for the one legitimate case --
+        # the mirror itself was wrong (the un-stamped 3.10.0 built from the tree) and the shipped version must be served
+        # correctly. It deletes only versions whose name equals this manifest's version, so a typo cannot clear history.
+        if: github.event_name == 'workflow_dispatch' && (inputs.replace == true || inputs.replace == 'true')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          owner="${GITHUB_REPOSITORY%%/*}"
+          echo "looking for an existing ${version} under ${owner}"
+          ids="$(gh api "users/${owner}/packages/npm/w2m-dsh-plugin/versions?per_page=100" \
+            --jq ".[] | select(.name==\"${version}\") | .id")"
+          if [ -z "${ids}" ]; then
+            echo "nothing to replace"
+            exit 0
+          fi
+          for id in ${ids}; do
+            echo "deleting version id ${id}"
+            gh api -X DELETE "users/${owner}/packages/npm/w2m-dsh-plugin/versions/${id}"
+          done
 
       - name: Publish the released tarball to GitHub Packages (registry overridden here, never in package.json)
         env:
