@@ -16,13 +16,13 @@ English | [中文说明](#中文说明)
 > **请勿下载、安装或使用**，npm 上已对 `@twinsearth/w2m-dsh-plugin@>=3.0.0 <3.4.4` 设置 deprecate 警告。
 > 请安装 **3.5.0 或更高版本**。
 
-> ### 🧹 3.9.2：备份与还原子插件正式下线
+> ### 🧹 「备份&还原」子插件已彻底放弃并删除
 >
-> `dsh-backup`、`dsh-backup-plugin`、`restore` 三个子插件及其服务端、客户端面板、
-> 配置组与 CLI 已从发布包移除，3.9.1 的完整实现归档在 GitHub
-> `archive/backup-restore-v3.9.1`（tag）与 `archive/backup-restore-3.9.1`（branch）。
-> 仍被 fix 与 workspace registry 使用的共享模块已迁至 `src/fix`、`src/util`。
-> 详见 [CHANGELOG](./CHANGELOG.md#392--2026-12-03)。
+> 本插件不再内置任何备份/还原能力。**有一键备份、还原、迁移需求的用户，请安装独立插件
+> 「DSH：时间机器」**（与 W2M 分开维护、独立发布）：
+>
+> - NPM 安装方式：`@twinsearth/timemachine-dsh-plugin`
+> - GitHub 开源地址：https://github.com/TwinsEarth/TimeMachine-dsh-plugin
 
 
 ## W2M是一个开源（MIT）的 AI 智能体舰队编排工具
