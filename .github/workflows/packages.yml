@@ -19,6 +19,22 @@
 # and silently redirect the operator channel to GitHub Packages. The override therefore lives here, on this one command,
 # so the two publications cannot be confused for each other.
 #
+# ## Why the released tarball is published, and not the working tree
+#
+# This job used to run `npm publish` in the checkout, which publishes the *sources* -- and the sources are not the
+# artifact. `src/plugin/tools.mjs` ships a `__W2M_PLUGIN_VERSION__` placeholder that only `scripts/pack.mjs` substitutes
+# with the real version, so the mirror carried a file whose `PLUGIN_VERSION` was a placeholder while the release asset,
+# the SHA256SUMS line and the npm tarball all carried `3.10.0`. Measured on 3.10.0 and again on 3.9.10: every version
+# this channel served was un-stamped, so publishing the tree can never produce the released bytes.
+#
+# The consumer of that placeholder fails safe -- `resolveCurrentVersion` treats a placeholder as *unknown*, so the
+# updater declines to decide and the version gate stays inert -- which is exactly why the defect went unnoticed: nothing
+# broke, the mirror was just quietly not the artifact. A mirror that is not the release is not a mirror.
+#
+# The fix is the rule `release.yml`'s npm job already follows: fetch the asset the release published, verify it against
+# that same release's `SHA256SUMS`, publish *that file*. One artifact, one answer to "which bytes did you install". It
+# also drops the dependency install, because publishing a tarball needs no `node_modules`.
+#
 # ## What it publishes
 #
 # The version already in `package.json` -- and it refuses to publish a prerelease. A beta belongs to a GitHub
@@ -81,10 +97,38 @@ jobs:
             *-*) echo "::error::${manifest} is a prerelease. Betas belong to a GitHub prerelease and must not reach a registry."; exit 1 ;;
           esac
 
-      - name: Install dependencies
-        run: npm install --no-audit --no-fund
+      - name: Fetch the released artifact and verify it against that release's SHA256SUMS
+        # The mirror must be the bytes the release published, so this downloads instead of rebuilding. The tag comes
+        # from the event when a release triggered the run; a dispatch names the version and is assumed to be tagged
+        # `v<version>`, with the bare-version tag tried as a fallback because nothing here enforces the prefix.
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          asset="twinsearth-w2m-dsh-plugin-${version}.tgz"
+          if [ -n "${RELEASE_TAG:-}" ]; then tag="${RELEASE_TAG}"; else tag="v${version}"; fi
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}"
+          mkdir -p artifact
+          # --retry-all-errors matters here: a truncated transfer leaves a short file with curl's exit code non-zero,
+          # and without it a transient reset would surface as "no such release" instead of being retried.
+          fetch() { rm -f "$1"; curl -fsSL --retry 5 --retry-all-errors --max-time 300 -o "$1" "$2"; }
+          if ! fetch "artifact/${asset}" "${base}/${asset}"; then
+            echo "no asset at tag ${tag}; trying the bare-version tag"
+            tag="${version}"
+            base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}"
+            if ! fetch "artifact/${asset}" "${base}/${asset}"; then
+              echo "::error::no release asset ${asset} at ${tag}. Publish the release first: this channel mirrors a release, it does not create one."
+              exit 1
+            fi
+          fi
+          fetch artifact/SHA256SUMS "${base}/SHA256SUMS"
+          ( cd artifact && grep " ${asset}\$" SHA256SUMS | sha256sum -c - )
+          echo "mirroring ${asset} from release ${tag}"
+          sha256sum "artifact/${asset}"
 
-      - name: Publish to GitHub Packages (registry overridden here, never in package.json)
+      - name: Publish the released tarball to GitHub Packages (registry overridden here, never in package.json)
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
@@ -94,8 +138,10 @@ jobs:
             echo "::error::GITHUB_TOKEN is empty; refusing to publish"
             exit 1
           fi
+          version="$(node -p "require('./package.json').version")"
+          asset="artifact/twinsearth-w2m-dsh-plugin-${version}.tgz"
           set +e
-          output="$(npm publish --registry=https://npm.pkg.github.com --no-git-checks 2>&1)"
+          output="$(npm publish "${asset}" --registry=https://npm.pkg.github.com --no-git-checks 2>&1)"
           status=$?
           set -e
           echo "${output}"
@@ -104,19 +150,22 @@ jobs:
             if grep -qi 'scope' <<<"${output}"; then
               echo "::error::npm rejected the scope. GitHub Packages requires the package scope to match the repository owner (TwinsEarth); this package is @twinsearth/w2m-dsh-plugin."
             elif grep -qi 'already exists' <<<"${output}"; then
-              echo "::error::this version is already on GitHub Packages. A mirror publishes each version once; bump or mirror a different release."
+              echo "::error::this version is already on GitHub Packages. A mirror publishes each version once; delete the stale version on the registry before re-mirroring the same version."
             fi
             exit "${status}"
           fi
 
-      - name: Say exactly what was mirrored
+      - name: Say exactly what was mirrored, and prove it is the released bytes
+        shell: bash
         run: |
           set -euo pipefail
           version="$(node -p "require('./package.json').version")"
+          digest="$(sha256sum "artifact/twinsearth-w2m-dsh-plugin-${version}.tgz" | awk '{print $1}')"
           {
             echo "### \`@twinsearth/w2m-dsh-plugin@${version}\` mirrored to GitHub Packages"
             echo ""
             echo "- install: \`npm install @twinsearth/w2m-dsh-plugin@${version} --registry=https://npm.pkg.github.com\`"
+            echo "- mirrored tarball sha256: \`${digest}\` -- the release asset's own bytes; GitHub repacks the archive on receipt, so compare contents, not archive bytes"
             echo "- npm (operator channel) was **not** touched by this workflow"
             echo "- betas are never mirrored: they live as GitHub prereleases"
           } >> "${GITHUB_STEP_SUMMARY}"
