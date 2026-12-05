@@ -10,6 +10,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import crypto from 'node:crypto';
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -20,7 +21,7 @@ import { canonicalString } from '../src/signing.mjs';
 import { createIdempotencyStore } from '../src/collab/idempotency.mjs';
 import { scanTimeouts } from '../src/collab/handlers/queue.mjs';
 
-const TMP_ROOT = process.env.W2M_TEST_ROOT ?? path.join('E:', 'DB', 'W2M', 'tmp', '2026-12-04');
+const TMP_ROOT = process.env.W2M_TEST_ROOT ?? path.join(os.tmpdir(), 'w2m-collab-tests');
 
 function makeKeys(machineId) {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');

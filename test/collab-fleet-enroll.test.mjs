@@ -12,6 +12,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { generateKeyPairSync, sign as edSign } from 'node:crypto';
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -19,7 +20,7 @@ import assert from 'node:assert/strict';
 import { createCollabApp } from '../src/collab/app.mjs';
 import { canonicalString } from '../src/signing.mjs';
 
-const TMP_ROOT = process.env.W2M_TEST_ROOT ?? path.join('E:', 'DB', 'W2M', 'tmp', '2026-12-04');
+const TMP_ROOT = process.env.W2M_TEST_ROOT ?? path.join(os.tmpdir(), 'w2m-collab-tests');
 
 function makeKeyPair(machineId) {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');

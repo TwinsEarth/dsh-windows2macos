@@ -270,7 +270,8 @@ describe('service entry point verification', () => {
       const rejected = await service.ingestRelayFrame(tampered);
       assert.equal(rejected.ok, false);
       assert.equal(rejected.code, 'JOINT_RELAY_FRAME_ID_MISMATCH');
-      const forged = { ...frame, sig: { ...frame.sig, value: frame.sig.value.slice(0, -2) + 'AA' } };
+      const forgedValue = (frame.sig.value[0] === 'A' ? 'B' : 'A') + frame.sig.value.slice(1);
+      const forged = { ...frame, sig: { ...frame.sig, value: forgedValue } };
       const forgedResult = await service.ingestRelayFrame(forged);
       assert.equal(forgedResult.ok, false);
       assert.equal(forgedResult.code, 'JOINT_RELAY_SIGNATURE_INVALID');

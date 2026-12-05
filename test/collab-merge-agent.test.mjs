@@ -3,7 +3,7 @@
  *
  * 边界约束：
  *  - 不访问网络：transport 全部内存注入，远端用本地 bare git 仓库模拟。
- *  - 临时仓库一律落在 `E:\DB\W2M\tmp\2026-12-04\`，测完清理。
+ *  - 临时仓库使用 W2M_TEST_ROOT 或系统临时目录，测完清理。
  *  - 上报体白名单断言：序列化 JSON 不含 `diff --git`、patch 正文、stdout/stderr 文本。
  *  - 私钥不进任何日志或上报体。
  */
@@ -47,13 +47,10 @@ import { canonicalRequestString } from '../src/relay/auth/signature.mjs';
 /* -------------------------------------------------------------------------- */
 
 /**
- * 临时仓库根目录。Windows 固定落在仓库 tmp 下（本机红线）；非 Windows 用系统临时目录，
- * 否则 `E:\...` 会被当成一个含反斜杠的字面文件名，git 在干净 checkout 里应用补丁会
- * 报 MERGE_CONFLICT（Linux CI 实测）。
+ * 临时仓库根目录。可用 W2M_TEST_ROOT 显式指定；默认使用系统临时目录，
+ * 使干净 CI runner 与本机开发环境走同一条路径。
  */
-const TEST_ROOT = process.platform === 'win32'
-  ? 'E:\\DB\\W2M\\tmp\\2026-12-04'
-  : join(tmpdir(), 'w2m-merge-agent-tests');
+const TEST_ROOT = process.env.W2M_TEST_ROOT ?? join(tmpdir(), 'w2m-merge-agent-tests');
 
 function findGit() {
   const candidates = [

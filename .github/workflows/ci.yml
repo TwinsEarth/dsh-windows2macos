@@ -167,6 +167,11 @@ jobs:
         run: npm install --no-audit --no-fund
 
       - name: Unit and release suites (package.json#scripts.test, via npm test)
+        # Node 20 ships the same built-in WebSocket client behind its official
+        # experimental flag. Enable that real implementation instead of skipping
+        # the WebRTC suites or adding a runtime dependency; Node 22 needs no flag.
+        env:
+          NODE_OPTIONS: ${{ matrix.node == '20' && '--experimental-websocket' || '' }}
         # THE LIST IS NOT HERE ON PURPOSE. It used to be: twenty-three paths, hand-maintained,
         # and stale -- six suites that exist, are named by `scripts.test`, and pass on a developer's
         # machine ran in no workflow at all, `test/claims.test.mjs` among them. `npm test` runs

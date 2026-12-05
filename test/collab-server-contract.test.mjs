@@ -10,12 +10,13 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createCollabApp } from '../src/collab/app.mjs';
 
-const TMP_ROOT = process.env.W2M_TEST_ROOT ?? path.join('E:', 'DB', 'W2M', 'tmp', '2026-12-04');
+const TMP_ROOT = process.env.W2M_TEST_ROOT ?? path.join(os.tmpdir(), 'w2m-collab-tests');
 
 function httpReq(app, { method = 'GET', url = '/', body, headers = {} } = {}) {
   const addr = app.httpServer.address();
