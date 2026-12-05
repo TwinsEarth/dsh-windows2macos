@@ -19,7 +19,6 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import zlib from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -29,7 +28,7 @@ import {
   assertZstdHeaderFrame,
   planSessionReframe,
 } from '../src/fix/session-reframe.mjs';
-import { compressFrame, scanFrames } from '../src/fix/zstd.mjs';
+import { compressFrame, decompressFrame, scanFrames } from '../src/fix/zstd.mjs';
 import { futureAppendVerdict } from '../src/fix/future-append.mjs';
 import { diagnoseSessionBuffer } from '../src/util/session-validate.mjs';
 
@@ -124,7 +123,7 @@ function fixture(buffer, name = 'session.v4.jsonl.zstd') {
 function rowStreamSha(buffer) {
   const hash = crypto.createHash('sha256');
   for (const frame of scanFrames(buffer).frames) {
-    hash.update(zlib.zstdDecompressSync(buffer.subarray(frame.start, frame.end)));
+    hash.update(decompressFrame(buffer.subarray(frame.start, frame.end)));
   }
   return hash.digest('hex');
 }
@@ -138,7 +137,7 @@ function tailBytes(buffer, from) {
 /** The decompressed plaintext of frame `index`. */
 function framePlain(buffer, index) {
   const frame = scanFrames(buffer).frames[index];
-  return zlib.zstdDecompressSync(buffer.subarray(frame.start, frame.end));
+  return Buffer.from(decompressFrame(buffer.subarray(frame.start, frame.end)));
 }
 
 /** Names in a directory (temp files must not survive an apply). */

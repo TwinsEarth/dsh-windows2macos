@@ -136,13 +136,12 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import zlib from 'node:zlib';
 
 import { writeFileAtomic } from '../util/atomic.mjs';
 import { futureAppendVerdict } from './future-append.mjs';
 import { buildArtifactFromBuffer, findHarnessInstallation, runtimeValidateBatch } from './runtime-validate.mjs';
 import { diagnoseSessionBuffer } from '../util/session-validate.mjs';
-import { compressFrame, scanFrames, scanFramesFromFile } from './zstd.mjs';
+import { compressFrame, decompressFrame, scanFrames, scanFramesFromFile } from './zstd.mjs';
 
 /** Named refusals and the no-op marker. Greppable on purpose: a report cites a code, not a sentence. */
 export const REFRAME_CODES = Object.freeze({
@@ -279,7 +278,7 @@ function splitRows(plain) {
 
 /** Decompress one frame to BYTES (the repo helper decodes to a string; the split needs bytes). */
 function plainFrame(raw) {
-  return zlib.zstdDecompressSync(raw);
+  return Buffer.from(decompressFrame(raw));
 }
 
 /** The failure shape {@link scanContainer} returns (counts are partial: enough for a report). */

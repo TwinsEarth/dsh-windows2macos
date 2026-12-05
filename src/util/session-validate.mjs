@@ -48,9 +48,9 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import zlib from 'node:zlib';
 
 import { readWorkspaceRegistry, workspaceRegistryPath } from './dsh-workspace.mjs';
+import { decompressFrame } from '../fix/zstd.mjs';
 
 /** Stable finding codes. Greppable on purpose: a report cites a code, not a sentence. */
 export const CODES = Object.freeze({
@@ -110,7 +110,7 @@ export function splitFrames(buf) {
     const frameBuf = buf.subarray(start, next === -1 ? buf.length : next);
     let text = null;
     try {
-      text = zlib.zstdDecompressSync(frameBuf).toString('utf8');
+      text = decompressFrame(frameBuf);
     } catch {
       text = null;
     }

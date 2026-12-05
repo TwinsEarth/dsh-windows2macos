@@ -226,7 +226,7 @@ describe('v3.9.10 network partition', () => {
       sleepImpl: async (ms) => { sleeps.push(ms); },
       timeoutMs: 1_000,
     });
-    let watermark = 0;
+    const watermark = 0;
     const result = await bus.read('jr_partition', { since: watermark });
     assert.equal(result.ok, false);
     assert.equal(result.code, 'JOINT_RELAY_TRANSPORT_ERROR');

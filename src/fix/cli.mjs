@@ -37,7 +37,6 @@ import path from 'node:path';
 import os from 'node:os';
 import { execSync } from 'node:child_process';
 
-import { hasZstd } from './zstd.mjs';
 import { listSessionDirs, pickSessionFile, readSession } from './session.mjs';
 import { applyFix, groupTargets, listBackups, pendingFixes, restoreBackup, BACKUP_MARK } from './repair.mjs';
 import { applySessionReframe, planSessionReframe, REFRAME_CODES } from './session-reframe.mjs';
@@ -966,10 +965,8 @@ export function main(argv) {
   }
   // workspace-registry is pure JSON + directory inspection: it must work on a Node without the zstd API.
   if (opts.command === 'workspace-registry') return runWorkspaceRegistry(opts);
-  if (!hasZstd()) {
-    writeErr(`this Node has no synchronous zstd API (needs >= 22.15 or >= 23); current ${process.version}`);
-    return EXIT.UNSUPPORTED_NODE;
-  }
+  // Node 20 uses the portable raw/RLE codec; native compressed blocks still
+  // produce a named decoder error instead of being mistaken for valid input.
   // Renumber needs only `--file`: it must not require a full `$DSH_HOME` layout the way scan/fix do.
   if (opts.command === 'renumber') return runRenumber(opts);
   // session-reframe reads/writes explicit paths only, for the same reason.

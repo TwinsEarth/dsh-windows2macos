@@ -143,7 +143,7 @@ export class JointContentStore {
       : JOINT_CONTENT_RETRY_BASE_DELAY_MS;
     this.sleep = typeof options.sleep === 'function'
       ? options.sleep
-      : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      : (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
     this.roundMaxBytes = Number.isSafeInteger(options.roundMaxBytes) && options.roundMaxBytes > 0
       ? options.roundMaxBytes
       : JOINT_CONTENT_ROUND_MAX_BYTES;
