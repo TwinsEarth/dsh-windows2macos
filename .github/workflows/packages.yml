@@ -168,7 +168,10 @@ jobs:
             exit 1
           fi
           version="$(node -p "require('./package.json').version")"
-          asset="artifact/twinsearth-w2m-dsh-plugin-${version}.tgz"
+          # The leading "./" is load-bearing. Without it npm parses "artifact/x.tgz" as the GitHub shorthand
+          # "owner/repo" and tries `git ls-remote ssh://git@github.com/artifact/x.tgz.git`, which fails on a runner
+          # without a key -- an error that names git and says nothing about the real mistake.
+          asset="./artifact/twinsearth-w2m-dsh-plugin-${version}.tgz"
           set +e
           output="$(npm publish "${asset}" --registry=https://npm.pkg.github.com --no-git-checks 2>&1)"
           status=$?
