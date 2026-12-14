@@ -1509,7 +1509,7 @@ describe('client bundle: queue journal slots and diagnostics (v3.6.0)', () => {
     assert.equal(diagnostics.slotAttempts.map((attempt) => attempt.slot).join(','), 'conversation.input.left,shell.overlay',
       'every candidate tried is recorded, in order');
     assert.ok(diagnostics.slotAttempts.every((attempt) => attempt.ok === true && attempt.reason === 'accepted'));
-    assert.equal(module.TESTED_DSH_RANGE, '>=0.2.2-rc.1 <0.3.0');
+    assert.equal(module.TESTED_DSH_RANGE, '>=0.2.2-rc.1 <0.4.0');
     const chip = registry.registered.find((entry) => entry.options.name === 'conversation.input.left' && entry.options.id === 'w2m-queue-journal');
     const drawer = registry.registered.find((entry) => entry.options.name === 'shell.overlay');
     assert.ok(chip !== undefined && drawer !== undefined, 'both slotted surfaces are registered');
@@ -1525,10 +1525,10 @@ describe('client bundle: queue journal slots and diagnostics (v3.6.0)', () => {
   });
 
   it('warns about an out-of-range DSH version without hiding the working seat', () => {
-    const newer = applyModule({ dshVersion: '0.3.1' }).diagnostics;
+    const newer = applyModule({ dshVersion: '0.4.0' }).diagnostics;
     assert.equal(newer.status, 'unverified', 'an untested version is a warning state, not a removal');
     assert.equal(newer.surface, 'conversation.input.left+shell.overlay', 'both seats stay reported');
-    assert.ok(newer.reasons.some((reason) => reason.startsWith('dsh-version-unverified:0.3.1')), 'the untested version is stated');
+    assert.ok(newer.reasons.some((reason) => reason.startsWith('dsh-version-unverified:0.4.0')), 'the untested version is stated');
     const unknown = applyModule({}).diagnostics;
     assert.equal(unknown.dshVersion, null);
     assert.equal(unknown.status, 'slotted', 'a version that cannot be read is unknown, not a failure');
@@ -1537,14 +1537,15 @@ describe('client bundle: queue journal slots and diagnostics (v3.6.0)', () => {
     assert.equal(module.__w2mHelpers.jqDshSupported('0.2.2-rc.1'), true);
     assert.equal(module.__w2mHelpers.jqDshSupported('0.2.2-rc.5'), true);
     assert.equal(module.__w2mHelpers.jqDshSupported('0.1.9'), false);
-    assert.equal(module.__w2mHelpers.jqDshSupported('0.3.0'), false);
+    assert.equal(module.__w2mHelpers.jqDshSupported('0.3.0-rc.2'), true, '0.3.0-rc.2 is the host 3.10.1 was tested against');
+    assert.equal(module.__w2mHelpers.jqDshSupported('0.4.0'), false);
     assert.equal(module.__w2mHelpers.jqDshSupported('not-a-version'), false);
   });
 
   it('keeps the drawer and chip visible with a one-line unverified notice and the detected version', () => {
     const mountReact = makeMountReact();
     const bundle = loadWithHooks(mountReact);
-    bundle.window.__DSH_BOOT__ = { release: { version: '0.3.1' } };
+    bundle.window.__DSH_BOOT__ = { release: { version: '0.4.0' } };
     const module = bundle.exports.createQueueJournalModule();
     module.apply({ slots: makeRegistry(), get: () => undefined, effect: (callback) => callback() });
     assert.equal(module.diagnostic().status, 'unverified');
@@ -1556,7 +1557,7 @@ describe('client bundle: queue journal slots and diagnostics (v3.6.0)', () => {
     const notice = findBy(tree, (node) => node.props?.['data-w2m-jq-status'] === 'unverified' && node.props?.className === 'w2mJqNotice');
     assert.equal(notice.length, 1, 'exactly one notice carries data-w2m-jq-status="unverified"');
     const text = collectText(notice[0]).join('\n');
-    assert.match(text, /0\.3\.1/u, 'the notice names the detected version');
+    assert.match(text, /0\.4\.0/u, 'the notice names the detected version');
     assert.match(text, /测试范围/u, 'the notice names the tested range');
     assert.ok(findBy(tree, (node) => node.props?.['data-w2m-jq-drawer'] === '1').length === 1, 'the drawer still renders');
     assert.ok(findBy(tree, (node) => node.props?.['data-w2m-jq-drawer'] === '1')[0].props['data-w2m-jq-status'] === 'unverified', 'the drawer carries the warning state');
@@ -1568,7 +1569,7 @@ describe('client bundle: queue journal slots and diagnostics (v3.6.0)', () => {
     try {
       const chip = findBy(handle.tree, (node) => node.props?.['data-w2m-jq-chip'] === 'primary')[0];
       assert.equal(chip?.props?.['data-w2m-jq-status'], 'unverified', 'the chip reports the warning state and stays visible');
-      assert.match(String(chip?.props?.title ?? ''), /0\.3\.1/u, 'the chip tooltip names the version');
+      assert.match(String(chip?.props?.title ?? ''), /0\.4\.0/u, 'the chip tooltip names the version');
     } finally { handle.unmount(); }
   });
 

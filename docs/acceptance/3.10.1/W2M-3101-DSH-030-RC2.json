@@ -1,0 +1,53 @@
+{
+  "version": "3.10.1",
+  "case": "W2M-3101-DSH-030-RC2",
+  "task_id": "W2M-3101-DSH-030-RC2-2026-12-15",
+  "requirement": "Mount the packed 3.10.1 artifact in a real DeepSeek Harness 0.3.0-rc.2 installation through the real Cordis loader, with every entry active and the client half composed and activated, and keep the package installable on the 0.2.x line it still declares.",
+  "commands": [
+    ["node", "--test", "--test-force-exit", "test/loader-entry.test.mjs"],
+    ["node", "--test", "--test-force-exit", "--test-concurrency=1", "test/client-bundle.test.mjs", "test/client-budget.test.mjs", "test/dsh-page-boot.test.mjs", "test/installed-version.test.mjs", "test/acceptance-doc.test.mjs", "test/moved-module-paths.test.mjs", "test/tools-surface.test.mjs", "test/collab-server-contract.test.mjs", "test/release-check.test.mjs"]
+  ],
+  "executor": "agent",
+  "kind": "positive",
+  "executed_at": "2026-12-15T14:20:00+08:00",
+  "reproduce": "Build the host tree from the pins in .github/workflows/compat.yml (dsh/dsh-app-boot/dsh-client-modules 0.3.0-rc.2, cordis 4.2.0, cordis-plugin-loader 1.2.0, Node 24), point W2M_DSH_ROOT at it and W2M_DSH_RUNTIME at a deepseek-harness shim, then run the first command. Three of its twelve tests are the page half and skip with W2M_DSH_BROWSER=none; the other nine assert the bundle-patch entry, all twelve w2m_* tools, the clientModules composition, the composer route, and that the client entry activates through the real module system. The second command is the client and version-surface regression that the range change touches.",
+  "machines": ["Linux-VM"],
+  "result": {
+    "outcome": "pass_after_four_test_side_adaptations",
+    "assertions": {
+      "loader_gate_030": {
+        "host": "@deepseek-ai/dsh@0.3.0-rc.2",
+        "cordis": "4.2.0",
+        "cordis_plugin_loader": "1.2.0",
+        "node": "v24.24.0",
+        "tests": 12,
+        "pass": 9,
+        "fail": 0,
+        "skipped": 3,
+        "skipped_reason": "W2M_DSH_BROWSER=none: the three real-page tests need a Chromium this machine does not have"
+      },
+      "adaptations": [
+        "tools.schemas() was removed by 0.3.0; the driver reads getAll() when schemas() is absent",
+        "ClientModuleSystem takes staticModules as {id, factory} registrations instead of a name-to-exports map",
+        "React moved from the page seed table to a graph row (@deepseek-ai/dsh-client-ui-react) that provides it; the helper carries that row instead of seeding a stub",
+        "the vm sandbox gets the page globals 0.3.0 bundles use (structuredClone and friends) and the helper prefetches the immediately tier before entries.start, matching the page's own boot order"
+      ],
+      "production_code_changed": false,
+      "regression": {
+        "files": 9,
+        "tests": 141,
+        "pass": 141,
+        "fail": 0
+      },
+      "compatibility": {
+        "engines_dsh": ">=0.2.0 <0.4.0",
+        "client_tested_range": ">=0.2.2-rc.1 <0.4.0",
+        "api_version": "1",
+        "min_client_version": "3.9.3",
+        "client_protocol_bump": false,
+        "session_storage": "jsonl, unchanged from 0.2.2"
+      },
+      "scope": "Local host-tree evidence only, on Linux. The browser half of the gate did not run. CI, the Compat workflow, GitHub Release, npm, GitHub Packages and fleet client upgrades are separate gates and are not claimed by this record."
+    }
+  }
+}

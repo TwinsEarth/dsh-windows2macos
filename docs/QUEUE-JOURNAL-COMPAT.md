@@ -73,7 +73,7 @@ window.__W2M_QUEUE_JOURNAL__ = {
 
 ## 3. 测试范围、版本来源与升级验证
 
-客户端常量 `JQ_TESTED_DSH_RANGE = '>=0.2.2-rc.1 <0.3.0'`（`lib/client.js`，模块上也以
+客户端常量 `JQ_TESTED_DSH_RANGE = '>=0.2.2-rc.1 <0.4.0'`（`lib/client.js`，模块上也以
 `TESTED_DSH_RANGE` 导出）。版本来源按顺序：
 
 1. `window.__DSH_BOOT__.release.version` —— DSH 客户端模块系统写进页面的 WebBootGraph

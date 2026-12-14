@@ -2,6 +2,42 @@
 
 All notable changes to this project are documented here.
 
+## [3.10.1] — 2026-12-15
+
+### DSH 0.3.0-rc.2 适配
+
+- 宿主兼容区间由 `<0.3.0` 放宽到 `<0.4.0`：`package.json` 的 `engines.dsh` 与客户端
+  `JQ_TESTED_DSH_RANGE` 同步，`docs/QUEUE-JOURNAL-COMPAT.md` 的常量抄录一并更新。0.3.0-rc.2 是真机
+  测过的宿主，因此落在范围内；0.4.0 起仍是 `unverified`。
+- 真 Loader 门禁在 0.3.0-rc.2 宿主树上跑通（`test/loader-entry.test.mjs`，Linux 云主机）。四处适配
+  全部在测试侧，插件生产代码未改：
+  1. `tools` 服务删掉了 `schemas()`，改答 `getAll()`；driver 双 API 兼容，0.2.x 仍走投影。
+  2. `ClientModuleSystem` 的 `staticModules` 从 name→exports 表变成 `{id, factory}` 数组。
+  3. React 从页面种子表搬进图表行 —— 由 `@deepseek-ai/dsh-client-ui-react`（`immediately` +
+     `provides`）提供。测试辅助按“谁声明提供”找 provider 行，不再写死包名。
+  4. `vm` 沙箱补了页面全局（`structuredClone` 等），并在 `entries.start` 前复刻页面的
+     `prefetchImmediateTier`：`provides` 在 provider 的 bundle 执行后才登记，缺了这一步会报
+     `required chunk client.react.js before it was registered`。
+- `.github/workflows/compat.yml` 重新钉住：`DSH_HOST_VERSION 0.3.0-rc.2`、cordis `4.2.0`、loader
+  `1.2.0`、Node 24（宿主 `engines.node` 已是 `^24.22.3 || >=26.13.1`，Node 22 不再合规）。钉住策略
+  不变：仍是一个精确版本，不是 dist-tag 或区间。
+- 会话存储仍是 JSONL：`@deepseek-ai/dsh-base/cordis.patch.yml` 的 `session-persistence-jsonl` 行与
+  0.2.2 同一位置，sqlite 只是新增后端（`session-query-sqlite`）。基于会话日志的 backup/renumber
+  不因此改变假设。
+- rc.2 修复的“旧 profile 弃用 `agents` 配置导致启动失败”与 W2M 无直接关系：本插件不写 profile 的
+  `agents`，只读自身 `node_modules` 的 `package.json` 取版本。
+- collab `SERVER_VERSION` 同步到 `3.10.1`，`/status` 与 `package.json` 继续一致；`MIN_CLIENT_VERSION`
+  保持 `3.9.3`、`API_VERSION` 保持 `1`，没有提升客户端协议门槛。
+
+### 验证边界
+
+- 本机实测：0.3.0-rc.2 宿主树上 `test/loader-entry.test.mjs` 12 项 → 9 pass / 0 fail / 3 skipped
+  （三项均为 `W2M_DSH_BROWSER=none` 跳过的浏览器半场：本机没有 Chromium）；客户端与版本面定向回归
+  9 个文件 141 项全通过。
+- **未**在本条目内声明：CI、Compat 工作流、GitHub Release、npm、GitHub Packages 的真实运行结果，
+  以及五机客户端升级。三者以各自的线上结果为准，本条目不预先声称完成。
+- 浏览器半场（真实页面里控件到位）本轮**未**执行，属未验证项，不当作通过。
+
 ## [3.10.0] — 2026-12-05
 
 ### 协作服务版本报告修复
