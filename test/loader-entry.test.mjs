@@ -633,13 +633,16 @@ describe('loader entry: the packed artifact, mounted by the real Loader', () => 
       [CLIENT_PACKAGE],
       'the profile’s own client rows are what this assertion is about',
     );
+    const cause = Array.isArray(activation.failures) && activation.failures.length > 0
+      ? `; module-system failures: ${activation.failures.join(' | ')}`
+      : '';
     for (const row of activation.entries) {
       // v0.5.5 failed here: `failed`, "cannot get property \"locale\" without inject" — composed,
       // mounted, and dead, which is a page that cannot boot.
       assert.equal(
         row.phase,
         'active',
-        `${String(row.module)} ended ${row.phase} (state ${String(row.state)}): ${row.error ?? '(no error recorded on the fiber)'}`,
+        `${String(row.module)} ended ${row.phase} (state ${String(row.state)}): ${row.error ?? '(no error recorded on the fiber)'}${cause}`,
       );
       assert.equal(row.error, null);
     }

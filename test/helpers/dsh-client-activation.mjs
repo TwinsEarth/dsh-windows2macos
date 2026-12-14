@@ -64,6 +64,33 @@ const REACT_STUB = {
 };
 
 /**
+ * The modules this package's client bundle imports from the page, rather than bundling itself.
+ *
+ * `lib/client.js` requires exactly these two, and the composition must supply them either way the
+ * host chooses to — the shell's seed table before 0.3.0, a provider row after it.
+ */
+const EXTERNAL_MODULES = ['react', 'react-dom'];
+
+/**
+ * The page's seed table, in the shape this host's module system takes.
+ *
+ * 0.3.0 iterates `staticModules` as a list of `{ id, factory }` registrations and moved React out
+ * of it; 0.2.x read a name → exports map and seeded React there. A provider row in the graph is
+ * what tells the two apart: when the host supplies React through the graph it no longer seeds it
+ * here, so the seed is empty and the provider answers `require('react')`.
+ *
+ * @param {object[]} providers - graph rows that provide the external modules.
+ * @returns {object[]|object} the seed table for this host.
+ */
+function staticSeed(providers) {
+  if (providers.length > 0) return [];
+  return {
+    react: REACT_STUB,
+    'react/jsx-runtime': { jsx: REACT_STUB.createElement, jsxs: REACT_STUB.createElement },
+  };
+}
+
+/**
  * One spelling of a path: its real path.
  *
  * macOS reports its temp directory as `/var/folders/…`, which is a symbolic link to `/private/var/folders/…`, and a
@@ -120,6 +147,51 @@ function narrowGraph(graph, rows) {
 }
 
 /**
+ * The rows a narrowed graph needs besides the package under test: whatever provides the modules its
+ * bundle imports.
+ *
+ * 0.3.0 removed React from the page's static seed table and moved it into an ordinary graph row
+ * (`@deepseek-ai/dsh-client-ui-react`: `immediately`, `provides: { react, react-dom, … }`). A
+ * narrowed graph carrying only this package's row would answer `require('react')` with nothing, and
+ * the failure would read as a plugin defect rather than the composition difference it is.
+ *
+ * The provider is found by what a row *declares*, not by a package name: only an `immediately` row
+ * may provide module ids (the host rejects the rest), so those are the only candidates, and a
+ * candidate counts only when its own registration names one of the modules wanted. A composition
+ * that swaps the provider for another still works; a host that stops providing these modules fails
+ * here instead of in a user's browser.
+ *
+ * @param {object} graph - the composed graph the Host serves.
+ * @param {object} registry - the live `clientModules` service, for each row's bundle path.
+ * @param {string} profileDir - the profile directory whose packages are under test.
+ * @param {string[]} wanted - external module names this package's bundle imports.
+ * @returns {object[]} graph rows that must travel with the package for those modules to resolve.
+ */
+function providerRows(graph, registry, profileDir, wanted) {
+  const rows = [];
+  for (const row of graph.entries) {
+    if (row.immediately !== true) continue;
+    const file = registry.clientPath(row.id);
+    if (typeof file !== 'string' || belongsToProfile(file, profileDir)) continue;
+    let source;
+    try {
+      source = fs.readFileSync(file, 'utf8');
+    } catch {
+      continue;
+    }
+    const at = source.indexOf('provides:');
+    if (at < 0) continue;
+    // A registration names its provided ids as object keys; only the head of the file matters and
+    // the whole table sits there, so this stays a bounded read rather than a scan of the bundle.
+    const table = source.slice(at, at + 2_000);
+    if (wanted.some((name) => table.includes(`\`${name}\`:`) || table.includes(`'${name}':`) || table.includes(`"${name}":`))) {
+      rows.push(row);
+    }
+  }
+  return rows;
+}
+
+/**
  * Fetch one bundle's served bytes from the Host registry — the Host's own bundle server, not disk.
  *
  * @param {object} registry - the live `clientModules` service.
@@ -169,7 +241,19 @@ export async function activateClientEntries({ packages, registry, profileDir }) 
   if (queueRow === undefined) throw new Error('the Host composed no registration-queue injection for the page');
 
   // One page-shaped realm: every script shares the `window` the queue installs, as in a document.
-  const sandbox = { window: {}, console };
+  // A `vm` context carries only the language's own globals, while the bundles run against a page's —
+  // `structuredClone` is the first one 0.3.0 needs (its synced-config entry clones the values it
+  // holds), and a browser has had it since 2022. Adding the page's own globals is the difference
+  // between measuring this package and measuring the sandbox.
+  const sandbox = {
+    window: {},
+    console,
+    structuredClone: globalThis.structuredClone,
+    AbortController,
+    AbortSignal,
+    TextEncoder,
+    TextDecoder,
+  };
   const realm = vm.createContext(sandbox);
   vm.runInContext(queueRow.text, realm, { filename: 'dsh-client-modules:queue.js', timeout: 5_000 });
 
@@ -182,13 +266,17 @@ export async function activateClientEntries({ packages, registry, profileDir }) 
   const facade = sandbox.window.__ModuleLoader__;
   if (typeof facade?.create !== 'function') throw new Error('the registration queue did not install window.__ModuleLoader__.create');
 
-  // The shell's own call. `staticModules` is the platform seed table, stubbed at its boundary.
+  // The rows under test, plus whatever provides the modules their bundles import. On 0.2.x that
+  // provider was the shell's own seed table and this list was empty; on 0.3.0 it is a graph row, and
+  // leaving it out would strand `require('react')` inside the package under test.
+  const providers = providerRows(graph, registry, profileDir, EXTERNAL_MODULES);
+  const carried = [...owned, ...providers.filter((row) => !owned.some((own) => own.id === row.id))];
+  const seed = staticSeed(providers);
+
+  // The shell's own call. `staticModules` is the platform seed table, in the shape this host takes.
   const modules = facade.create({
-    boot: narrowGraph(graph, owned),
-    staticModules: {
-      react: REACT_STUB,
-      'react/jsx-runtime': { jsx: REACT_STUB.createElement, jsxs: REACT_STUB.createElement },
-    },
+    boot: narrowGraph(graph, carried),
+    staticModules: seed,
     loadBundle: async (url) => {
       const source = await fetchServed(registry, url);
       vm.runInContext(source, realm, { filename: url, timeout: 5_000 });
@@ -220,7 +308,16 @@ export async function activateClientEntries({ packages, registry, profileDir }) 
 
   let unsettled = false;
   let entries = [];
+  let failures = [];
   try {
+    // The shell prefetches every `immediately` row before it creates any entry, and that is the only
+    // thing that orders a provider's chunks ahead of its consumers: `provides` is registered when the
+    // provider's bundle runs, and its own chunks arrive after that. Skipping this step made the
+    // provider answer `required chunk client.react.js before it was registered` — a boot order the
+    // page always has and a test that drives the module system by hand has to reproduce.
+    await Promise.all(
+      modules.manifest.plugins.filter((row) => row.immediately === true).map((row) => modules.prefetch(row.id).catch(() => {})),
+    );
     await Promise.race([
       (async () => {
         await modules.entries.start(loader, modules.manifest);
@@ -246,9 +343,17 @@ export async function activateClientEntries({ packages, registry, profileDir }) 
         error: reason === null ? null : String(reason?.message ?? reason),
       };
     });
+    // The module system keeps its own reconciliation failures, and they are the reason an entry can
+    // be *absent* rather than failed: `entries.start` records a row it could not import instead of
+    // throwing, so the loader never learns about it. Reporting them turns "state null" into a cause.
+    failures = (modules.entries?.state?.getSnapshot?.()?.failures ?? []).map((row) => `${row.id}: ${row.message}`);
+    for (const row of owned) {
+      const importError = typeof modules.importError === 'function' ? modules.importError(row.id) : undefined;
+      if (importError !== undefined) failures.push(`${row.id} (import): ${String(importError?.message ?? importError)}`);
+    }
   } finally {
     await root.fiber.dispose().catch(() => {});
   }
 
-  return { mounted: [...owned.map((row) => row.id)], entries, seats, skipped: null };
+  return { mounted: [...owned.map((row) => row.id)], entries, seats, failures, skipped: null };
 }

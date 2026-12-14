@@ -183,14 +183,20 @@ function failedFiberReport(ctx) {
 /**
  * Ask the `tools` service which tools a model would see.
  *
+ * The accessor moved: 0.2.x answers `schemas()` (the model-facing projection), 0.3.0 removed it and
+ * answers `getAll()` over the root the scope selects. Both are the *same question* — what the model
+ * is offered, not what the plugin registered — so the gate reads whichever this host speaks and
+ * keeps measuring one thing. Reading `getAll()` as a fallback rather than preferring it is
+ * deliberate: on a 0.2.x host `schemas()` is the projection the model actually receives.
+ *
  * @param {object} ctx - The booted root context.
  * @returns {string[]}
  */
 function toolReport(ctx) {
   const tools = ctx.get('tools');
   if (tools === undefined) return [];
-  return tools
-    .schemas()
+  const listed = typeof tools.schemas === 'function' ? tools.schemas() : tools.getAll();
+  return listed
     .map((schema) => schema?.name)
     .filter((name) => typeof name === 'string')
     .sort();
