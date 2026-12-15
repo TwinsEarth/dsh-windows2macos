@@ -181,6 +181,45 @@ function failedFiberReport(ctx) {
 }
 
 /**
+ * The URL a browser should open, with this process's launch token on it.
+ *
+ * Two host generations answer this differently, and opening the wrong one still loads a page --
+ * just not the app: an unauthenticated browser gets the "Connect to this Host" screen, which looks
+ * exactly like "the plugin never rendered" and sends the reader hunting a defect that is not there.
+ *
+ *   - 0.2.x: the `connection` service exposes `authenticatedUrl(baseUrl)`.
+ *   - 0.3.0: it does not. The token now rides on the web server's own `webserver/entry-url` event
+ *     (`@deepseek-ai/dsh-web-app` emits it with the app root and
+ *     `@deepseek-ai/dsh-host-authentication-token` pushes the `dsh web` entry carrying `?token=`).
+ *     Asking the same event the host asks is the supported route; reading the token provider's
+ *     private field would be a guess about its shape.
+ *
+ * The source is reported so a future host that answers neither is visible as `raw` in the report.
+ *
+ * @param {object} ctx - the booted root context.
+ * @param {object} webServer - the live `webServer` service (the event's `this`).
+ * @param {string} rawUrl - the listener URL without credentials.
+ * @returns {{url: string, source: string}} the URL to open and which contract answered.
+ */
+function pageUrl(ctx, webServer, rawUrl) {
+  const connection = ctx.get('connection');
+  if (typeof connection?.authenticatedUrl === 'function') {
+    return { url: connection.authenticatedUrl(rawUrl), source: 'connection.authenticatedUrl' };
+  }
+  const entries = [];
+  try {
+    ctx.emit(webServer, 'webserver/entry-url', rawUrl, entries);
+  } catch {
+    return { url: rawUrl, source: 'raw (entry-url threw)' };
+  }
+  const authenticated = entries.find(
+    (entry) => typeof entry?.url === 'string' && /[?&]token=/u.test(entry.url),
+  );
+  if (authenticated !== undefined) return { url: authenticated.url, source: 'webserver/entry-url' };
+  return { url: rawUrl, source: 'raw' };
+}
+
+/**
  * Ask the `tools` service which tools a model would see.
  *
  * The accessor moved: 0.2.x answers `schemas()` (the model-facing projection), 0.3.0 removed it and
@@ -320,12 +359,13 @@ try {
   let clientPage;
   if (browser.executable === null) {
     clientPage = { skipped: browser.reason };
-  } else if (webServer === undefined || connection === undefined) {
+  } else if (webServer === undefined) {
     clientPage = { skipped: 'this composition serves no Web app, so there is no page to open' };
   } else {
     const rawUrl = `http://127.0.0.1:${String(webServer.port ?? 0)}`;
-    const url = typeof connection.authenticatedUrl === 'function' ? connection.authenticatedUrl(rawUrl) : rawUrl;
+    const { url, source: urlSource } = pageUrl(ctx, webServer, rawUrl);
     clientPage = await bootPage({ url, executable: browser.executable });
+    clientPage.urlSource = urlSource;
     // v3.6.0: the queue journal's persistence is a file, so read the file the page's own host wrote.
     // This is the assertion a route mock cannot make: the draft really landed under
     // `$DSH_HOME/xclient/queue-journal`, the location the subplugin documents.

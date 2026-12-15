@@ -659,7 +659,14 @@ describe('loader entry: the packed artifact, mounted by the real Loader', () => 
     assert.ok(page !== undefined, 'the driver reported no page boot');
     if (typeof page.skipped === 'string') return t.skip(page.skipped);
     const surfaces = page.surfaces;
-    assert.ok(surfaces !== null && surfaces?.diag !== null, `the page exposed no surface diagnostics: ${JSON.stringify(surfaces)}`);
+    // A missing diagnostics object is the page's own verdict that this package's client entry never ran,
+    // and the sentence that explains it is almost always in the console, not in the shape of the object.
+    const pageErrors = [...(page.consoleErrors ?? []), ...(page.exceptions ?? [])];
+    assert.ok(
+      surfaces !== null && surfaces?.diag !== null,
+      `the page exposed no surface diagnostics: ${JSON.stringify(surfaces)}` +
+        (pageErrors.length === 0 ? '; the page logged nothing' : `; the page logged: ${pageErrors.join(' | ')}`),
+    );
     const { available = {}, fallback } = surfaces.diag;
     for (const key of ['gpw', 'desktop', 'journal', 'decisions']) {
       assert.equal(typeof available[key], 'boolean', `__W2M_SURFACES__.available.${key} is a boolean`);
@@ -751,7 +758,7 @@ describe('loader entry: the packed artifact, mounted by the real Loader', () => 
     assert.equal(
       page.arrived,
       true,
-      `the control never reached the page (${page.arrivedSelector} absent after ${String(page.settledAfterMs)}ms; ` +
+      `the control never reached the page at ${String(page.url)} (${page.arrivedSelector} absent after ${String(page.settledAfterMs)}ms; ` +
         `boot overlay: ${String(page.bootOverlay)}; body: ${String(page.bodyText ?? '').slice(0, 300)}; ` +
         `console errors: ${JSON.stringify(page.consoleErrors ?? [])})`,
     );

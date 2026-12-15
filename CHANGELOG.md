@@ -9,8 +9,8 @@ All notable changes to this project are documented here.
 - 宿主兼容区间由 `<0.3.0` 放宽到 `<0.4.0`：`package.json` 的 `engines.dsh` 与客户端
   `JQ_TESTED_DSH_RANGE` 同步，`docs/QUEUE-JOURNAL-COMPAT.md` 的常量抄录一并更新。0.3.0-rc.2 是真机
   测过的宿主，因此落在范围内；0.4.0 起仍是 `unverified`。
-- 真 Loader 门禁在 0.3.0-rc.2 宿主树上跑通（`test/loader-entry.test.mjs`，Linux 云主机）。四处适配
-  全部在测试侧，插件生产代码未改：
+- 真 Loader 门禁在 0.3.0-rc.2 宿主树上跑通，**12 项全通过**（`test/loader-entry.test.mjs`，Linux 云
+  主机 + Chromium 146，含真实页面半场）。五处适配全部在测试侧，插件生产代码未改：
   1. `tools` 服务删掉了 `schemas()`，改答 `getAll()`；driver 双 API 兼容，0.2.x 仍走投影。
   2. `ClientModuleSystem` 的 `staticModules` 从 name→exports 表变成 `{id, factory}` 数组。
   3. React 从页面种子表搬进图表行 —— 由 `@deepseek-ai/dsh-client-ui-react`（`immediately` +
@@ -18,6 +18,11 @@ All notable changes to this project are documented here.
   4. `vm` 沙箱补了页面全局（`structuredClone` 等），并在 `entries.start` 前复刻页面的
      `prefetchImmediateTier`：`provides` 在 provider 的 bundle 执行后才登记，缺了这一步会报
      `required chunk client.react.js before it was registered`。
+  5. 页面地址的令牌约定也换了：0.2.x 由 `connection.authenticatedUrl()` 给出带 `?token=` 的地址，
+     0.3.0 的 `connection` 不再有这个方法，令牌改由 web server 的 `webserver/entry-url` 事件发出
+     （`dsh web` 条目）。驱动改用同一事件取地址，并在报告里记 `urlSource`。此前落到裸地址时页面
+     只显示「Connect to this Host」，看起来像插件没渲染，实际是测试没带令牌——这条曾让 CI 的页面
+     半场红在错误的方向上。
 - `.github/workflows/compat.yml` 重新钉住：`DSH_HOST_VERSION 0.3.0-rc.2`、cordis `4.2.0`、loader
   `1.2.0`、Node 24（宿主 `engines.node` 已是 `^24.22.3 || >=26.13.1`，Node 22 不再合规）。钉住策略
   不变：仍是一个精确版本，不是 dist-tag 或区间。
@@ -31,12 +36,12 @@ All notable changes to this project are documented here.
 
 ### 验证边界
 
-- 本机实测：0.3.0-rc.2 宿主树上 `test/loader-entry.test.mjs` 12 项 → 9 pass / 0 fail / 3 skipped
-  （三项均为 `W2M_DSH_BROWSER=none` 跳过的浏览器半场：本机没有 Chromium）；客户端与版本面定向回归
+- 本机实测：0.3.0-rc.2 宿主树上 `test/loader-entry.test.mjs` **12 项 → 12 pass / 0 fail / 0 skipped**，
+  包括真实页面半场（浏览器里 composer 控件到位、两个 UI 行随开关出现/消失）；客户端与版本面定向回归
   9 个文件 141 项全通过。
-- **未**在本条目内声明：CI、Compat 工作流、GitHub Release、npm、GitHub Packages 的真实运行结果，
-  以及五机客户端升级。三者以各自的线上结果为准，本条目不预先声称完成。
-- 浏览器半场（真实页面里控件到位）本轮**未**执行，属未验证项，不当作通过。
+- **未**在本条目内声明：Compat 工作流在 GitHub 上的运行结果、四机真实升级。待推送后以线上结果为准。
+- 该门禁的红灯首现于 GitHub 的 Compat：当时的失败是上面的第 5 条（测试侧令牌约定），不是插件缺陷；
+  修好后本机 12/12，线上复跑结果见紧接着的提交。
 
 ## [3.10.0] — 2026-12-05
 
