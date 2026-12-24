@@ -1,0 +1,50 @@
+{
+  "version": "3.11.0",
+  "case": "W2M-3110-TEAMAGENT",
+  "task_id": "W2M-3110-TEAMAGENT-2026-12-24",
+  "requirement": "Add the opt-in TeamAgent sub-plugin (dsh-team-agent, ./dsh-team-agent, w2m-team-agent CLI) to W2M: 10 executors, configurable roles, SOP graph with five node types and failure rollback / validation / versions / publish, Docker-socket or local sandbox, human gates and needs-review inbox, chat workbench with three permission modes and an independent reviewer, requirement-to-delivery tracking, AI schedules with parameterized templates, insights and token cost export, RSI retrospective, tracker adapters and LoopForge Local host installs.",
+  "commands": [
+    [
+      "npm",
+      "run",
+      "test:team-agent"
+    ]
+  ],
+  "executor": "agent",
+  "kind": "positive",
+  "executed_at": "2026-12-24T20:41:50+08:00",
+  "reproduce": "From a clean checkout of tag v3.10.1 with the 3.11.0 TeamAgent tree applied, run `npm run test:team-agent`. It executes the four files test/team-agent-core.test.mjs, test/team-agent-engine.test.mjs, test/team-agent-service.test.mjs and test/team-agent-plugin.test.mjs through `node --test --test-force-exit`. Core covers the ten executor ids and aliases, four built-in roles, four built-in SOPs, parseReferences and risk assessment, cron and template rendering, and parseRemote rejections. Engine covers the bugfix SOP end to end, ARTIFACT_MISSING, rollback and rollback limits, human gate decisions, pause/resume/takeover/cancel, script/preview/sub_sop nodes and artifact snapshots. Service covers dispatch actions, chat permission modes including the independent reviewer, schedule tick in the process local timezone, delivery merge tracking, tracker failure codes and retrospective prescription application. Plugin covers package wiring, the disabled cordis row, eleven tool registrations without side effects on mount, input validation, the CLI local install for seven hosts and CLI status.",
+  "machines": [
+    "MacMini"
+  ],
+  "result": {
+    "outcome": "pass",
+    "assertions": {
+      "suite": {
+        "files": 4,
+        "tests": 71,
+        "suites": 14,
+        "pass": 71,
+        "fail": 0,
+        "skipped": 0,
+        "node": "v22.23.2"
+      },
+      "by_file": {
+        "test/team-agent-core.test.mjs": 29,
+        "test/team-agent-engine.test.mjs": 15,
+        "test/team-agent-service.test.mjs": 15,
+        "test/team-agent-plugin.test.mjs": 12
+      },
+      "bugs_fixed_via_tests": [
+        "engine.mjs handleNodeFailure wrote failed status onto the SOP definition instead of run.nodes[node.id]",
+        "engine.mjs advance() treated a freshly driven sub_sop child as a stuck parent node",
+        "engine.mjs createRun() let an empty repoPath override the plugin-level repoPath",
+        "service.mjs schedule.template.render called .then on a synchronous result",
+        "rsi.mjs applyPrescription read loaded.value instead of loaded.retro",
+        "chat.mjs saveSession omitted the new session id from chats/index.json; bin/w2m-team-agent.mjs compared URL pathname instead of fileURLToPath"
+      ],
+      "scope": "Local single-machine evidence on MacMini (macOS, Node 22.23.2). The Docker transport is exercised with an injected socket transport, not a live Docker daemon; coding-CLI binaries, GitHub/GitLab/Gitee/gongfeng network calls and a browser UI were not exercised. Claims, accepted-orphans, teams-plugin and release-check are separate gates and are not claimed by this record."
+    },
+    "scope": "Local single-machine evidence on MacMini; no live Docker daemon, external tracker network calls, published package or git push are claimed."
+  }
+}

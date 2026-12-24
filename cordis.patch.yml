@@ -369,3 +369,30 @@
         dataRetryDelayMs: 1000
         # Reserved: mount never opens a socket, so enabling a row is still an explicit operator act.
         autoStart: false
+
+
+    # TeamAgent 子插件 (dsh-team-agent): opt-in 团队级 AI 编程智能体舰队协作（对标 Tencent LoopForge）。
+    # 五个核心对象：Executor(10 种编程 CLI) / Role(提示词+执行器+模型+规则+Skills+MCP+产物+审批门) /
+    # SOP(agent|script|human_gate|sub_sop|preview 五类节点，DAG 依赖、失败回退、版本与发布) /
+    # Sandbox(默认宿主机 Docker Socket 起容器挂真实仓库，可切 local) / Human gate(Needs review 收件箱)。
+    # 挂载只注册 11 个 `w2m_team_agent_*` 工具，不开 socket、不拉容器、不启动任何编程 CLI，直到工具被调用。
+    # Docs: docs/TEAMAGENT.md, skills/team-agent/SKILL.md.
+    - id: dsh-team-agent
+      name: '@twinsearth/w2m-dsh-plugin/dsh-team-agent'
+      disabled: true
+      config:
+        # Empty state_dir = ~/.dsh/team-agent (or DSH_HOME/team-agent). JSON store for roles/sops/runs/gates/chats.
+        state_dir: ''
+        # Repository mounted into the workspace sandbox (real checkout). Empty = caller passes repo_path per run.
+        repo_path: ''
+        default_branch: ''
+        # auto = Docker Socket when reachable, otherwise local host; docker = require Docker; local = no container.
+        sandbox_mode: auto
+        image: 'node:22-bookworm'
+        # Empty docker_socket = W2M_DOCKER_SOCKET, then /var/run/docker.sock (or \.\pipe\docker_engine on Windows).
+        docker_socket: ''
+        # confirm = every mutating step waits for a human; auto-review = independent reviewer model approves routine
+        # writes/commands (only the current actor's text is shown to it); full-auto = run through, stop on destructive.
+        permission_mode: confirm
+        actor: human
+        max_rollbacks: 5

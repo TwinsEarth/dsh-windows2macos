@@ -1,0 +1,472 @@
+/**
+ * TeamAgent service facade: wires storage, roles, SOPs, sandbox, engine, chat, cost, schedule,
+ * delivery, retro and the team features (projects, members, notifications, Needs review inbox)
+ * into one object that the sub-plugin tools and the local CLI both call.
+ */
+
+import { TEAM_AGENT_SCHEMA, TEAM_AGENT_CODE, clampText, createClock, createJsonStore, fail, isPlainObject, isValidId, newId, resolveTeamAgentRoot } from './shared.mjs';
+import { PERMISSION_MODES, isExecutorId, listExecutors } from './executors.mjs';
+import { createRoleRepository } from './roles.mjs';
+import { createSopRepository } from './sop.mjs';
+import { DEFAULT_SANDBOX_IMAGE, createSandboxManager } from './sandbox.mjs';
+import { createRunEngine } from './engine.mjs';
+import { createChatService } from './chat.mjs';
+import { createCostService } from './cost.mjs';
+import { createScheduleService } from './schedule.mjs';
+import { createDeliveryService } from './delivery.mjs';
+import { createRsiService } from './rsi.mjs';
+
+export const MEMBER_ROLES = Object.freeze(['owner', 'maintainer', 'developer', 'viewer']);
+
+export function createTeamAgentService(options = {}) {
+  const {
+    stateDir,
+    now,
+    sandboxMode = 'auto',
+    image = DEFAULT_SANDBOX_IMAGE,
+    socketPath,
+    transport,
+    localRunner,
+    runner,
+    spawnImpl,
+    repoPath = '',
+    defaultBranch = '',
+    permissionMode = 'confirm',
+    executorOverrides,
+    runAgent,
+    artifactProbe,
+    hooks = {},
+    autoRetro = true,
+    httpJson,
+    token,
+    trackerFactory,
+    chatRespond,
+    dispatchRole,
+    reviewer,
+    priceTable,
+    maxRollbacks,
+  } = options;
+
+  if (permissionMode !== undefined && !PERMISSION_MODES.includes(permissionMode)) {
+    throw new TypeError(`permissionMode must be one of ${PERMISSION_MODES.join('|')}`);
+  }
+
+  const root = resolveTeamAgentRoot(stateDir);
+  const store = createJsonStore(root);
+  const clock = createClock(now);
+  const roleRepo = createRoleRepository({ store, now: clock });
+  const sopRepo = createSopRepository({ store, now: clock });
+  const sandboxManager = options.sandboxManager ?? createSandboxManager({
+    mode: sandboxMode,
+    image,
+    socketPath,
+    transport,
+    localRunner,
+    runner,
+    spawnImpl,
+    now: clock,
+  });
+
+  // ------------------------------------------------------------ notifications
+
+  function notify({ type = 'info', title, detail, runId = null, gateId = null } = {}) {
+    const entry = { id: newId('ntf'), type, title: String(title ?? ''), detail: detail === undefined ? null : String(detail), runId, gateId, at: clock() };
+    store.appendJsonl('notifications.jsonl', entry);
+    return entry;
+  }
+
+  function listNotifications({ limit = 50 } = {}) {
+    const read = store.readJsonl('notifications.jsonl');
+    const values = read.ok ? read.values : [];
+    return { ok: true, notifications: values.slice(-limit).reverse() };
+  }
+
+  // ------------------------------------------------------------ engine hooks
+
+  const engineHooks = {
+    async onGateRequested(gate, run, node) {
+      notify({ type: 'gate', title: `Human gate pending: ${node.label ?? node.id}`, detail: gate.prompt, runId: run.id, gateId: gate.id });
+      if (typeof hooks.onGateRequested === 'function') {
+        try {
+          await hooks.onGateRequested(gate, run, node);
+        } catch {
+          /* hook errors are not run errors */
+        }
+      }
+    },
+    async onRunFinished(run) {
+      notify({ type: 'run_finished', title: `Run ${run.status}: ${run.title ?? run.id}`, detail: run.error ? `${run.error.code ?? ''} ${run.error.detail ?? ''}`.trim() : null, runId: run.id });
+      if (autoRetro && !run.parentRunId) {
+        try {
+          await rsi.retrospect(run.id);
+        } catch {
+          /* retro is best-effort */
+        }
+      }
+      if (typeof hooks.onRunFinished === 'function') {
+        try {
+          await hooks.onRunFinished(run);
+        } catch {
+          /* hook errors are not run errors */
+        }
+      }
+    },
+  };
+
+  const engine = createRunEngine({
+    store,
+    now: clock,
+    sopRepo,
+    roleRepo,
+    sandboxManager,
+    repoPath,
+    defaultBranch,
+    permissionMode,
+    executorOverrides,
+    runAgent,
+    artifactProbe,
+    hooks: engineHooks,
+    maxRollbacks,
+  });
+
+  const chat = createChatService({ store, now: clock, engine, roleRepo, sopRepo, chatRespond, dispatchRole, reviewer });
+  const cost = createCostService({ store, engine, now: clock, ...(priceTable ? { priceTable } : {}) });
+  const schedule = createScheduleService({ store, engine, now: clock, repoPath });
+  const delivery = createDeliveryService({ store, engine, now: clock, httpJson, token, trackerFactory, defaultRepoPath: repoPath });
+  const rsi = createRsiService({ store, now: clock, sopRepo, roleRepo, engine });
+
+  // ------------------------------------------------------------ team: projects & members
+
+  function createProject(input = {}) {
+    if (!isPlainObject(input)) return fail(TEAM_AGENT_CODE.INPUT_INVALID, 'project must be an object');
+    const name = typeof input.name === 'string' ? input.name.trim() : '';
+    if (name === '') return fail(TEAM_AGENT_CODE.INPUT_INVALID, 'name is required');
+    const project = {
+      id: newId('proj'),
+      name,
+      description: typeof input.description === 'string' ? input.description : '',
+      repoPath: typeof input.repoPath === 'string' ? input.repoPath : '',
+      remote: typeof input.remote === 'string' ? input.remote : '',
+      createdAt: clock(),
+    };
+    store.write(`projects/${project.id}.json`, project);
+    const index = store.read('projects/index.json');
+    const ids = new Set(index.ok && Array.isArray(index.value?.ids) ? index.value.ids : []);
+    ids.add(project.id);
+    store.write('projects/index.json', { ids: [...ids].sort() });
+    return { ok: true, project };
+  }
+
+  function listProjects() {
+    const index = store.read('projects/index.json');
+    const ids = index.ok && Array.isArray(index.value?.ids) ? index.value.ids : [];
+    const projects = [];
+    for (const id of ids) {
+      const loaded = store.read(`projects/${id}.json`);
+      if (loaded.ok) projects.push(loaded.value);
+    }
+    return { ok: true, projects };
+  }
+
+  function getProject(id) {
+    if (!isValidId(id)) return fail(TEAM_AGENT_CODE.INPUT_INVALID, String(id));
+    const loaded = store.read(`projects/${id}.json`);
+    if (!loaded.ok) return fail(TEAM_AGENT_CODE.NOT_FOUND, `project ${id}`);
+    return { ok: true, project: loaded.value };
+  }
+
+  function readMembers() {
+    const loaded = store.read('members.json');
+    return loaded.ok && Array.isArray(loaded.value?.members) ? loaded.value.members : [];
+  }
+
+  function addMember({ projectId, name, role = 'developer', actor = 'human' } = {}) {
+    const project = projectId ? getProject(projectId) : { ok: true, project: null };
+    if (!project.ok) return project;
+    if (typeof name !== 'string' || name.trim() === '') return fail(TEAM_AGENT_CODE.INPUT_INVALID, 'member name is required');
+    if (!MEMBER_ROLES.includes(role)) return fail(TEAM_AGENT_CODE.INPUT_INVALID, `role must be one of ${MEMBER_ROLES.join('|')}`);
+    const members = readMembers();
+    const member = { id: newId('mem'), projectId: projectId ?? null, name: name.trim(), role, addedBy: actor, createdAt: clock() };
+    members.push(member);
+    store.write('members.json', { members });
+    return { ok: true, member, members: members.filter((item) => item.projectId === (projectId ?? null)) };
+  }
+
+  function listMembers(projectId) {
+    const members = readMembers();
+    return { ok: true, members: projectId ? members.filter((item) => item.projectId === projectId) : members };
+  }
+
+  function canMember(actor, projectId, minimum = 'developer') {
+    if (!projectId) return { ok: true, allowed: true };
+    const members = readMembers().filter((item) => item.projectId === projectId && item.name === actor);
+    if (members.length === 0) return { ok: false, allowed: false, code: TEAM_AGENT_CODE.INPUT_INVALID, detail: `${actor} is not a member of ${projectId}` };
+    const order = MEMBER_ROLES.indexOf(members[0].role);
+    return { ok: true, allowed: order <= MEMBER_ROLES.indexOf(minimum), member: members[0] };
+  }
+
+  // ------------------------------------------------------------ Needs review inbox
+
+  async function inbox() {
+    const items = [];
+    const gates = await engine.listGates({ status: 'pending' });
+    for (const gateEntry of gates.gates) {
+      const runLoaded = await engine.loadRun(gateEntry.runId);
+      if (!runLoaded.ok) continue;
+      const run = runLoaded.run;
+      const gate = run.gates?.[gateEntry.gateId];
+      if (!gate || gate.status !== 'pending') continue;
+      items.push({
+        kind: 'gate',
+        gateId: gate.id,
+        runId: run.id,
+        nodeId: gate.nodeId,
+        title: run.title ?? run.id,
+        prompt: gate.prompt,
+        childRun: Boolean(run.parentRunId),
+        createdAt: gate.createdAt,
+      });
+    }
+    const runs = await engine.listRuns({});
+    for (const summary of runs.runs) {
+      if (summary.status !== 'succeeded') continue;
+      if (summary.parentRunId) continue;
+      if (store.has(`runs/${summary.id}/ack.json`)) continue;
+      items.push({
+        kind: 'run_review',
+        runId: summary.id,
+        title: summary.title,
+        sopId: summary.sopId,
+        sopVersion: summary.sopVersion,
+        createdAt: summary.finishedAt ?? summary.createdAt,
+      });
+    }
+    items.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    return { ok: true, items, count: items.length };
+  }
+
+  function ack(runId, { by = 'human' } = {}) {
+    if (typeof runId !== 'string' || runId === '') return fail(TEAM_AGENT_CODE.RUN_NOT_FOUND, String(runId));
+    if (!store.has(`runs/${runId}.json`)) return fail(TEAM_AGENT_CODE.RUN_NOT_FOUND, runId);
+    store.write(`runs/${runId}/ack.json`, { runId, by, at: clock() });
+    return { ok: true, runId, ackedBy: by };
+  }
+
+  // ------------------------------------------------------------ status
+
+  async function status() {
+    const roles = roleRepo.list();
+    const sops = sopRepo.list();
+    const runs = await engine.listRuns({});
+    const gates = await engine.listGates({ status: 'pending' });
+    const requirements = delivery.listRequirements();
+    const jobs = schedule.listJobs();
+    const templates = schedule.listTemplates();
+    const projects = listProjects();
+    return {
+      ok: true,
+      schema: TEAM_AGENT_SCHEMA,
+      root,
+      repoPath: repoPath || null,
+      sandbox: {
+        mode: sandboxManager.requestedMode,
+        resolved: sandboxManager.resolved(),
+        image: sandboxManager.image,
+      },
+      permissionMode,
+      executors: listExecutors().map((executor) => executor.id),
+      permissionModes: [...PERMISSION_MODES],
+      counts: {
+        roles: roles.ok ? roles.roles.length : 0,
+        sops: sops.ok ? sops.sops.length : 0,
+        runs: runs.runs.length,
+        pendingGates: gates.gates.length,
+        requirements: requirements.requirements.length,
+        schedules: jobs.jobs.length,
+        templates: templates.templates.length,
+        projects: projects.projects.length,
+        chats: chat.listSessions().sessions.length,
+      },
+      recentRuns: runs.runs.slice(0, 10),
+    };
+  }
+
+  // ------------------------------------------------------------ dispatch helper
+
+  /** One entry point for the plugin tool: action-based dispatch with a uniform envelope. */
+  async function dispatch(action, payload = {}) {
+    try {
+      switch (action) {
+        case 'status':
+          return await status();
+        case 'executors':
+          return { ok: true, executors: listExecutors(), detected: listExecutors() };
+        case 'role.list':
+          return roleRepo.list();
+        case 'role.get':
+          return roleRepo.get(payload.id, payload.version);
+        case 'role.save': {
+          const saved = roleRepo.save(payload.role ?? payload, { actor: payload.actor });
+          return saved;
+        }
+        case 'sop.list':
+          return sopRepo.list();
+        case 'sop.get':
+          return payload.published ? sopRepo.getPublished(payload.id) : sopRepo.get(payload.id, payload.version);
+        case 'sop.validate':
+          return sopRepo.validate(payload.sop ?? payload);
+        case 'sop.save':
+          return sopRepo.save(payload.sop ?? payload, { actor: payload.actor, publish: payload.publish !== false });
+        case 'sop.publish':
+          return sopRepo.publish(payload.id, payload.version);
+        case 'run.start': {
+          const created = await engine.createRun({
+            sopId: payload.sopId ?? payload.sop,
+            version: payload.version,
+            prompt: payload.prompt ?? payload.requirement,
+            title: payload.title,
+            repoPath: payload.repoPath,
+            branch: payload.branch,
+            requirementId: payload.requirementId ?? null,
+            actor: payload.actor ?? 'human',
+            permissionMode: payload.permissionMode,
+          });
+          if (!created.ok) return created;
+          const advanced = await engine.advance(created.run.id);
+          return advanced.ok ? { ...advanced, run: advanced.run, id: created.run.id } : advanced;
+        }
+        case 'run.advance':
+          return engine.advance(payload.runId ?? payload.id);
+        case 'run.get':
+          return engine.loadRun(payload.runId ?? payload.id);
+        case 'run.list':
+          return engine.listRuns({ status: payload.status, limit: payload.limit });
+        case 'run.pause':
+          return engine.pauseRun(payload.runId ?? payload.id, { by: payload.by ?? payload.actor });
+        case 'run.resume':
+          return engine.resumeRun(payload.runId ?? payload.id, { by: payload.by ?? payload.actor });
+        case 'run.takeover':
+          return engine.takeoverRun(payload.runId ?? payload.id, { by: payload.by ?? payload.actor });
+        case 'run.cancel':
+          return engine.cancelRun(payload.runId ?? payload.id, { by: payload.by ?? payload.actor, reason: payload.reason });
+        case 'gate.list':
+          return engine.listGates({ status: payload.status ?? 'pending' });
+        case 'gate.decide':
+          return engine.decideGate(payload.gateId ?? payload.id, {
+            decision: payload.decision,
+            by: payload.by ?? payload.actor,
+            comment: payload.comment,
+          });
+        case 'inbox':
+          return inbox();
+        case 'inbox.ack':
+          return ack(payload.runId ?? payload.id, { by: payload.by ?? payload.actor });
+        case 'chat.create':
+          return chat.createSession(payload);
+        case 'chat.list':
+          return chat.listSessions();
+        case 'chat.get':
+          return chat.getSession(payload.sessionId ?? payload.id);
+        case 'chat.patch':
+          return chat.patchSession(payload.sessionId ?? payload.id, payload.patch ?? payload);
+        case 'chat.send':
+          return chat.sendMessage(payload.sessionId ?? payload.id, { text: payload.text, author: payload.author, actor: payload.actor });
+        case 'chat.steer':
+          return chat.steer(payload.sessionId ?? payload.id, { text: payload.text, author: payload.author, actor: payload.actor });
+        case 'chat.files':
+          return chat.listFiles(payload.sessionId ?? payload.id);
+        case 'chat.file':
+          return chat.readFile(payload.sessionId ?? payload.id, payload.path);
+        case 'retro.get':
+          return rsi.getRetro(payload.runId ?? payload.id);
+        case 'retro.list':
+          return rsi.listRetros();
+        case 'retro.apply':
+          return rsi.applyPrescription(payload.runId ?? payload.id, payload.prescriptionId, { actor: payload.actor });
+        case 'insights':
+          return cost.insights();
+        case 'insights.export':
+          return payload.format === 'svg' ? cost.exportSvg() : cost.exportHtml();
+        case 'insights.ledger':
+          return cost.ledger();
+        case 'schedule.template.list':
+          return schedule.listTemplates();
+        case 'schedule.template.save':
+          return schedule.saveTemplate(payload.template ?? payload, { actor: payload.actor });
+        case 'schedule.template.render': {
+          const loaded = schedule.getTemplate(payload.id, payload.version);
+          return loaded.ok ? schedule.renderTemplate(loaded.template, payload.params ?? {}) : loaded;
+        }
+        case 'schedule.create':
+          return schedule.createJob(payload);
+        case 'schedule.list':
+          return schedule.listJobs();
+        case 'schedule.update':
+          return schedule.updateJob(payload.id, payload.patch ?? payload);
+        case 'schedule.delete':
+          return schedule.deleteJob(payload.id);
+        case 'schedule.tick':
+          return schedule.tick(payload.at);
+        case 'delivery.requirement.list':
+          return delivery.listRequirements();
+        case 'delivery.requirement.get':
+          return delivery.getRequirement(payload.id ?? payload.requirementId);
+        case 'delivery.requirement.create':
+          return delivery.createRequirement(payload);
+        case 'delivery.requirement.update':
+          return delivery.updateRequirement(payload.id ?? payload.requirementId, payload.patch ?? payload);
+        case 'delivery.requirement.start':
+          return delivery.startRequirement(payload.id ?? payload.requirementId, payload);
+        case 'delivery.pull.track':
+          return delivery.trackPull(payload);
+        case 'delivery.pull.refresh':
+          return delivery.refreshDelivery(payload.requirementId ?? payload.id, payload.deliveryId);
+        case 'delivery.branch.merge':
+          return delivery.mergeBranch(payload);
+        case 'project.list':
+          return listProjects();
+        case 'project.create':
+          return createProject(payload);
+        case 'member.list':
+          return listMembers(payload.projectId);
+        case 'member.add':
+          return addMember(payload);
+        case 'notifications':
+          return listNotifications(payload);
+        default:
+          return fail(TEAM_AGENT_CODE.INPUT_INVALID, `unknown action ${action}`);
+      }
+    } catch (error) {
+      return fail(TEAM_AGENT_CODE.INPUT_INVALID, error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  return {
+    root,
+    store,
+    clock,
+    sandboxManager,
+    roleRepo,
+    sopRepo,
+    engine,
+    chat,
+    cost,
+    schedule,
+    delivery,
+    rsi,
+    notify,
+    listNotifications,
+    createProject,
+    listProjects,
+    getProject,
+    addMember,
+    listMembers,
+    canMember,
+    inbox,
+    ack,
+    status,
+    dispatch,
+    isExecutorId,
+    clampText,
+  };
+}

@@ -32,7 +32,7 @@ English | [中文说明](#中文说明)
 
 2.Agent（每台机器上跑、执行白名单命令）
 
-3.Plugin（给 Agent 用的 41 个工具：21 个核心工具 + 4 个 P2P WebRTC + 9 个 Teams + 7 个 P2P V2 文件面）
+3.Plugin（给 Agent 用的 53 个工具：21 个核心工具 + 4 个 P2P WebRTC + 10 个 Teams + 7 个 P2P V2 文件面 + 11 个 TeamAgent）
 
 ## 八大核心功能
 
@@ -95,9 +95,9 @@ Copyright (c) 2026 HumanLayer。
 
 ## 安装
 
-Every install path below registers 21 tools in the fleet plugin; enabling the opt-in sub-plugins adds 19 more (40 across the package).
+Every install path below registers 21 tools in the fleet plugin; enabling the opt-in sub-plugins adds 32 more (53 across the package).
 
-五种方式，最终都会在你的 fleet agent 里注册 21 个工具；opt-in 子插件另加 19 个，整个包共 40 个。任选其一。
+五种方式，最终都会在你的 fleet agent 里注册 21 个工具；opt-in 子插件另加 32 个，整个包共 53 个。任选其一。
 
 ### 1. DSH 插件（推荐，零配置）
 
@@ -194,6 +194,8 @@ replicate 在每台在线机器上运行，只有所有机器返回相同结果�
 
 `w2m_team_status` · `w2m_team_room` · `w2m_team_artifact` · `w2m_team_orchestrate` · `w2m_team_verify` · `w2m_team_cost` · `w2m_team_evolve` · `w2m_team_frameworks` · `w2m_team_skills`
 
+`w2m_team_agent_status` · `w2m_team_agent_executors` · `w2m_team_agent_roles` · `w2m_team_agent_sops` · `w2m_team_agent_run` · `w2m_team_agent_gate` · `w2m_team_agent_chat` · `w2m_team_agent_retro` · `w2m_team_agent_schedule` · `w2m_team_agent_insights` · `w2m_team_agent_delivery`
+
 `w2m_intent` 把结构化意图（run-tests、node-version、git-status、git-head、fleet-facts、shard-probe）映射到白名单命令；未知意图按名字拒绝，绝不猜测。
 
 P2P WebRTC 是显式启用的第二传输栈（`webrtc-v1`），默认关闭：DataChannel 承载经 Noise_IK_25519_ChaChaPoly_SHA256 加密的 RPC/事件流，独立 WebSocket 信令服务器交换 SDP/ICE，ICE/STUN 直连、TURN 中继降级，失败时保留 UDP/relay 路径。零 WebRTC 运行时依赖，真实引擎通过外部 provider 子进程接入。多机编队通过 `WebRtcTransportPool`（`./p2p-webrtc-pool`）按 peer pair 管理 1:1 transport：机器 ID 字典序决定 host/client，哈希生成确定性房间，relay 的 `peer.static_key` 作为 Noise 固定密钥。架构、配置与 provider 协议见 [docs/P2P-WEBRTC.md](./docs/P2P-WEBRTC.md)。多 TURN 的部署、pair 级主节点选择与验收口径见 [docs/DUAL-TURN.md](./docs/DUAL-TURN.md)。生产部署、signal/provider 安装与 `bin/w2m-desktop-readiness.mjs` 只读验收见 [docs/DESKTOP-PRODUCTION.md](./docs/DESKTOP-PRODUCTION.md)。
@@ -201,6 +203,8 @@ P2P WebRTC 是显式启用的第二传输栈（`webrtc-v1`），默认关闭：D
 P2P V2 文件面（`dsh-p2p-v2`，package 子路径 `./dsh-p2p-v2`）默认关闭：WebTorrent 负责多 peer 分片，V1 共享 pool 只搬运带标签的加密字节。它不替换任务分发、不新建调度器、文件字节不走 relay；`webtorrent` 不进运行时依赖，由操作者外部安装。安装、生产启用、配额/续传/回滚与示例见 [docs/P2P-V2.md](./docs/P2P-V2.md)，设计见 [docs/design/P2P-V2-WEBTORRENT.md](./docs/design/P2P-V2-WEBTORRENT.md)。
 
 Teams 也是显式启用的子插件（`dsh-teams`），默认关闭，提供 `w2m_team_status` / `w2m_team_room` 两个只读视图、`w2m_team_artifact` 一个 WebRTC 数据面发送工具，Teams V2 的五个本地工具（`w2m_team_orchestrate` / `w2m_team_verify` / `w2m_team_cost` / `w2m_team_evolve` / `w2m_team_frameworks`），以及 `w2m_team_skills`（只读列出、读取并按动作路由六个编队协作 `SKILL.md`，不执行派发）：它把共享项目房间、成员/心跳可见性和既有五类协作工具（`w2m_joint_plan`、`w2m_joint_status`、`w2m_run`、`w2m_council`、`w2m_tasks`）组合成统一的编队视图，但不新增审批或派发入口。传输策略固定为控制面（心跳/用户信息/计划/审批/租约）走 Relay TCP，数据面（图片/文件/artifact/数据同步）走 WebRTC DataChannel（同一个 `WebRtcTransportPool`）；固定最多 33 次，全部失败即放弃并告警，**不回落 Relay**。artifact 接收端写入 artifact sink，`w2m-joint merge --peer` 的补丁清单也走同一数据面。Teams V2 只新增本地任务账本、隔离验证、缓存优先成本账本和可回滚的提示词演化，不接管调度。派发仍须 `w2m-joint` 的 Ed25519 人签审批与显式 `target_machines`。见 [docs/TEAMS.md](./docs/TEAMS.md)。
+
+TeamAgent 是另一支显式启用的子插件（`dsh-team-agent`，package 子路径 `./dsh-team-agent`，CLI `w2m-team-agent`），默认关闭，对标 Tencent LoopForge 的团队级 AI 编程智能体舰队协作：10 种 Executor（CodeBuddy / Codex / Claude Code / OpenCode / Cursor CLI / Antigravity / Kimi Code / Pi / DeepSeek Harness / ZCode）、带提示词/执行器/模型/规则/Skills/MCP 工具/产物/审批门的可复用 Role、由 agent / script / human_gate / sub_sop / preview 五类节点组成且支持 DAG 依赖、失败回退、校验、版本与发布的 SOP（内置 backend / frontend / bugfix / product 四套）、默认经宿主机 Docker Socket 起容器并挂真实仓库的 Sandbox（可切 local）、暂停等人批准/补充/打回重做的 Human gate，以及共享 Chat 工作台（队列、Steer、@角色/Skills/需求/SOP/仓库、三档权限与独立审查代批）、Needs review 收件箱、AI 定时任务与参数化模板市场、Token/成本洞察（导出 HTML/SVG）、需求→PR/MR 交付跟踪（GitHub / GitLab / Gitee / 工蜂）和工程级 RSI 复盘处方。挂载只注册工具，不开 socket、不拉容器、不启动任何编程 CLI；`w2m-team-agent local install` 把 `/start-devflow` 交付流程装进 Claude Code / CodeBuddy / Codex / Cursor / Pi / DeepSeek Harness / Hermes Agent 等宿主，无需服务端。见 [docs/TEAMAGENT.md](./docs/TEAMAGENT.md)。
 
 ## Security posture
 

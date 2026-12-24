@@ -2,6 +2,45 @@
 
 All notable changes to this project are documented here.
 
+## [3.11.0] — 2026-12-24
+
+### TeamAgent 子插件：团队级 AI 编程智能体舰队协作
+
+- 新增显式启用的子插件 `dsh-team-agent`（package 子路径 `./dsh-team-agent`，CLI `w2m-team-agent`），
+  对标 Tencent LoopForge 的五个核心对象：10 种 Executor（`codebuddy`、`codex`、`claude-code`、
+  `opencode`、`cursor`、`antigravity`、`kimi`、`pi`、`dsh`、`zcode`）、可复用 Role（内置
+  `planner` / `implementer` / `tester` / `reviewer`，提示词、执行器、模型、规则、Skills、MCP 工具、
+  产物与门禁均可配置）、可视化 SOP 图（`agent` / `script` / `human_gate` / `sub_sop` / `preview`
+  五类节点，产物与依赖、失败回退边、校验、版本与发布；内置 `backend` / `frontend` / `bugfix` /
+  `product` 四套）、Sandbox（`docker` 经宿主机 Docker Socket 起容器并挂真实仓库、`local` 走本机
+  工具链、`auto` ping 一次再决定）与 Human gate（暂停等人 `approved` / `rework` / `rejected`）。
+- 挂载只注册 11 个工具，不开 socket、不拉镜像、不 spawn 编程 CLI：`w2m_team_agent_status`、
+  `w2m_team_agent_executors`、`w2m_team_agent_roles`、`w2m_team_agent_sops`、
+  `w2m_team_agent_run`、`w2m_team_agent_gate`、`w2m_team_agent_chat`、`w2m_team_agent_retro`、
+  `w2m_team_agent_schedule`、`w2m_team_agent_insights`、`w2m_team_agent_delivery`。
+- Chat 工作台：每会话独立选执行器、模型与三档权限（`confirm` / `auto-review` / `full-auto`），
+  `@role:` 等引用、忙时排队、`steer` 立即打断；`auto-review` 的独立审查只看当前发起人文本，
+  `full-auto` 对破坏性命令仍强制 `ask`。
+- 需求到交付闭环（需求 CRUD、PR/MR 跟踪、分支合并）、Needs review 收件箱、周期性 AI 定时任务与
+  版本化参数化模板市场、Token/成本账本与静态 HTML/SVG 导出、工程级 RSI 复盘处方写回角色或 SOP，
+  以及 `w2m-team-agent local install` 把 `/start-devflow` 流程装进七个宿主。
+- `cordis.patch.yml` 追加默认关闭的 `dsh-team-agent` 行（无 token/secret/password 字段）。
+
+### 修复（测试驱动发现）
+
+- `engine.mjs`：节点失败状态写到 run 的节点状态而非 SOP 定义；`sub_sop` 驱动子运行后重扫父节点
+  而非误判 stuck；`createRun` 空 `repoPath` 回落到插件配置。
+- `service.mjs` / `rsi.mjs` / `chat.mjs`：`schedule.template.render` 调同步接口；`applyPrescription`
+  读 `retro`；`saveSession` 索引包含新会话。
+- `bin/w2m-team-agent.mjs`：直接执行判断改用 `fileURLToPath`，兼容带空格路径。
+
+### 验证边界
+
+- `npm run test:team-agent`：4 个测试文件 71 个测试全部通过（core 29、engine 15、service 15、
+  plugin 12），macOS + Node 22 实测。真 Docker 守护进程、真编程 CLI、真 GitHub/GitLab/Gitee/工蜂
+  网络调用与 Web 界面未实机验证，Docker 传输以注入 transport 覆盖；证据见
+  `docs/acceptance/3.11.0/W2M-3110-TEAMAGENT.json`。
+
 ## [3.10.1] — 2026-12-15
 
 ### DSH 0.3.0-rc.2 适配

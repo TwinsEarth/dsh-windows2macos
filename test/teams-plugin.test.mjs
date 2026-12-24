@@ -165,7 +165,7 @@ describe('dsh-teams wiring', () => {
     assert.equal(pkg.exports['./dsh-teams'], './lib/teams-plugin.js');
     assert.ok(existsSync(join(ROOT, 'lib/teams-plugin.js')));
     assert.ok(existsSync(join(ROOT, 'src/plugin/teams-plugin.mjs')));
-    assert.match(pkg.description, /41 tools/);
+    assert.match(pkg.description, /53 tools/);
     assert.equal(
       pkg.scripts['test:teams'],
       'node --test --test-force-exit test/teams-data-plane.test.mjs test/teams-plugin.test.mjs test/teams-policy.test.mjs test/teams-presence.test.mjs test/teams-v2.test.mjs test/teams-skill-registry.test.mjs test/teams-skills-tool.test.mjs test/team-approval-stage.test.mjs test/langgraph-adapter.test.mjs',

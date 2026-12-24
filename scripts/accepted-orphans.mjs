@@ -175,6 +175,12 @@ export const ACCEPTED_ORPHANS = Object.freeze([
     why: 'the opt-in dsh-teams sub-plugin composition root, loaded through cordis.patch.yml and exported as lib/teams-plugin.js; it is deliberately not re-exported from lib/index.js so a fleet install performs no relay read for Teams',
     removedBy: 'an import edge from lib/index.js, which would make the Teams room and roster mount on every fleet install rather than only when the operator enables the row',
   },
+  {
+    file: 'src/plugin/team-agent-plugin.mjs',
+    reason: REASON.LIBRARY,
+    why: 'the opt-in dsh-team-agent sub-plugin composition root, loaded through cordis.patch.yml and exported as lib/team-agent.js; it is deliberately not re-exported from lib/index.js so a fleet install opens no Docker socket and spawns no coding CLI',
+    removedBy: 'an import edge from lib/index.js, which would mount the TeamAgent tool row on every fleet install rather than only when the operator enables the dsh-team-agent row',
+  },
 ]);
 
 /** The accepted paths, as a Set, for the checker. */
