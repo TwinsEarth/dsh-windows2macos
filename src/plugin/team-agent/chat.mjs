@@ -29,7 +29,7 @@ export function parseReferences(text) {
 }
 
 const DESTRUCTIVE = [
-  /rm\s+-rf\s+[\/~]/,
+  /rm\s+-rf\s+[/~]/,
   /git\s+push\s+.*--force/,
   /git\s+reset\s+--hard/,
   /drop\s+(table|database)/i,
@@ -47,7 +47,7 @@ export function assessRisk(text) {
   return { level: hits.length > 0 ? 'high' : 'low', hits };
 }
 
-export function createChatService({ store, now = () => new Date().toISOString(), engine, roleRepo, sopRepo, chatRespond, dispatchRole, reviewer } = {}) {
+export function createChatService({ store, now = () => new Date().toISOString(), engine, roleRepo, chatRespond, dispatchRole, reviewer } = {}) {
   if (!store) throw new TypeError('store is required');
   if (!engine) throw new TypeError('engine is required');
   const stamp = () => (typeof now === 'function' ? now() : new Date().toISOString());

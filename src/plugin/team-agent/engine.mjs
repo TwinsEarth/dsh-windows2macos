@@ -752,7 +752,7 @@ export function createRunEngine(deps = {}) {
 
   // ---------------------------------------------------------------- advance
 
-  async function advance(runId, options = {}) {
+  async function advance(runId, _options = {}) {
     const loaded = await loadRun(runId);
     if (!loaded.ok) return loaded;
     const run = loaded.run;

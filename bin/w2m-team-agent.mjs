@@ -49,7 +49,7 @@ function hostFile(host) {
   return { path: '.hermes/skills/start-devflow/SKILL.md', body };
 }
 
-function cmdLocalInstall(options, positionals) {
+function cmdLocalInstall(options, _positionals) {
   const target = resolve(options.target ?? process.cwd());
   const hosts = String(options.hosts ?? HOSTS.join(','))
     .split(',')
