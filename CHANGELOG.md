@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here.
 
-## [3.11.0] — 2026-12-24
+## [3.11.1] — 2026-12-24
 
 ### TeamAgent 子插件：团队级 AI 编程智能体舰队协作
 
@@ -47,10 +47,10 @@ All notable changes to this project are documented here.
 
 ### 验证边界
 
-- `npm run test:team-agent`：4 个测试文件 71 个测试全部通过（core 29、engine 15、service 15、
-  plugin 12），macOS + Node 22 实测。真 Docker 守护进程、真编程 CLI、真 GitHub/GitLab/Gitee/工蜂
+- `npm run test:team-agent`：4 个测试文件 76 个测试全部通过（core 29、engine 18、service 17、
+  plugin 12），Windows + Node 22 实测（TOFUTURE，Node v22.23.2；首轮亦在 macOS 通过）。真 Docker 守护进程、真编程 CLI、真 GitHub/GitLab/Gitee/工蜂
   网络调用与 Web 界面未实机验证，Docker 传输以注入 transport 覆盖；证据见
-  `docs/acceptance/3.11.0/W2M-3110-TEAMAGENT.json`。
+  `docs/acceptance/3.11.1/W2M-3111-TEAMAGENT.json`。
 
 ## [3.10.1] — 2026-12-15
 

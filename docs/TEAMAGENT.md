@@ -1,6 +1,6 @@
 # TeamAgent：团队级 AI 编程智能体舰队协作
 
-Status: **implemented slice in 3.11.0 (2026-12-24)**. TeamAgent is an opt-in sub-plugin (`dsh-team-agent`,
+Status: **implemented slice in 3.11.1 (2026-12-24)**. TeamAgent is an opt-in sub-plugin (`dsh-team-agent`,
 package subpath `./dsh-team-agent`, CLI `w2m-team-agent`), disabled by default. It is modelled on
 Tencent LoopForge (https://github.com/Tencent/LoopForge, https://loopforge.cn/) and brings its five
 core objects — Executor, Role, SOP, Sandbox, Human gate — into W2M as a local-first, file-backed
@@ -153,7 +153,7 @@ Harness, Hermes Agent) and records `.team-agent/team-agent.json`; no server is r
 - What was **not** exercised: a real Docker daemon (the Docker transport is covered with an injected
   socket transport; `auto`/`docker` fallback logic is tested but no container was spawned), real
   coding-CLI binaries, real GitHub/GitLab/Gitee/工蜂 network calls, and the interactive web UI. Those
-  boundaries are recorded in `docs/acceptance/3.11.0/`.
+  boundaries are recorded in `docs/acceptance/3.11.1/`.
 
 ## 10. Upstream
 

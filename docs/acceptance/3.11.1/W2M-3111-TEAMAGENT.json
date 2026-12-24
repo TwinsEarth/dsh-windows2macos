@@ -1,0 +1,50 @@
+{
+  "version": "3.11.1",
+  "case": "W2M-3111-TEAMAGENT",
+  "task_id": "W2M-3111-TEAMAGENT-2026-12-24",
+  "requirement": "Add the opt-in TeamAgent sub-plugin (dsh-team-agent, ./dsh-team-agent, w2m-team-agent CLI) to W2M: 10 executors, 7 single-responsibility roles with irreversible red lines on the prompt's first line, SOP graph with five node types, verify exit-code commands and failure rollback / validation / versions / publish, Docker-socket or local sandbox, human gates with decision packets and needs-review inbox, chat workbench with three permission modes, chat.promote to draft SOPs, an independent reviewer, schedule tick dedupe and queue watermark, requirement-to-delivery tracking, AI schedules with parameterized templates, insights and token cost export, RSI retrospective, tracker adapters and LoopForge Local host installs.",
+  "commands": [
+    [
+      "npm",
+      "run",
+      "test:team-agent"
+    ]
+  ],
+  "executor": "agent",
+  "kind": "positive",
+  "executed_at": "2026-12-24T21:49:25+08:00",
+  "reproduce": "From a clean checkout of tag v3.11.1, run `npm run test:team-agent`. It executes the four files test/team-agent-core.test.mjs, test/team-agent-engine.test.mjs, test/team-agent-service.test.mjs and test/team-agent-plugin.test.mjs through `node --test --test-force-exit`. Core covers the ten executor ids and aliases, seven built-in roles and the red-line first line, four built-in SOPs and verify validation, parseReferences and risk assessment including direct main push / merge / issue close, cron and template rendering, and parseRemote rejections. Engine covers the bugfix SOP end to end, ARTIFACT_MISSING, rollback and rollback limits, human gate decisions and decision packets, pause/resume/takeover/cancel, script/preview/sub_sop nodes, node verify exit-code gating with retry evidence and artifact snapshots. Service covers dispatch actions, chat permission modes including the independent reviewer and chat.promote drafts, schedule tick dedupe and queue watermark, delivery merge tracking and protected-branch refusal, tracker failure codes and retrospective prescription application. Plugin covers package wiring, the disabled cordis row, eleven tool registrations without side effects on mount, input validation, gate packets, chat promote, schedule max_queued, CLI local install for seven hosts and CLI status.",
+  "machines": [
+    "TOFUTURE"
+  ],
+  "result": {
+    "outcome": "pass",
+    "assertions": {
+      "suite": {
+        "files": 4,
+        "tests": 76,
+        "suites": 14,
+        "pass": 76,
+        "fail": 0,
+        "skipped": 0,
+        "node": "v22.23.2"
+      },
+      "by_file": {
+        "test/team-agent-core.test.mjs": 29,
+        "test/team-agent-engine.test.mjs": 18,
+        "test/team-agent-service.test.mjs": 17,
+        "test/team-agent-plugin.test.mjs": 12
+      },
+      "bugs_fixed_via_tests": [
+        "engine.mjs handleNodeFailure wrote failed status onto the SOP definition instead of run.nodes[node.id]",
+        "engine.mjs advance() treated a freshly driven sub_sop child as a stuck parent node",
+        "engine.mjs createRun() let an empty repoPath override the plugin-level repoPath",
+        "service.mjs schedule.template.render called .then on a synchronous result",
+        "rsi.mjs applyPrescription read loaded.value instead of loaded.retro",
+        "chat.mjs saveSession omitted the new session id from chats/index.json; bin/w2m-team-agent.mjs compared URL pathname instead of fileURLToPath"
+      ],
+      "scope": "Local single-machine evidence on TOFUTURE (Windows, Node 22.23.2); first pass also passed on MacMini (macOS). The Docker transport is exercised with an injected socket transport, not a live Docker daemon; coding-CLI binaries, GitHub/GitLab/Gitee/gongfeng network calls and a browser UI were not exercised. Claims, accepted-orphans, teams-plugin and release-check are separate gates and are not claimed by this record."
+    },
+    "scope": "Local single-machine evidence on TOFUTURE; no live Docker daemon, external tracker network calls, published package or git push are claimed."
+  }
+}
