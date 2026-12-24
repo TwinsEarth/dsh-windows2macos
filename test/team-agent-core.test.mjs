@@ -11,7 +11,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import {
   TEAM_AGENT_CODE,
@@ -101,7 +101,7 @@ describe('TeamAgent shared: schema, ids and the JSON store', () => {
   });
 
   it('resolves the state root under an explicit dir or ~/.dsh', () => {
-    assert.equal(resolveTeamAgentRoot('/tmp/ta'), join('/tmp/ta', 'team-agent'));
+    assert.equal(resolveTeamAgentRoot('/tmp/ta'), join(resolve('/tmp/ta'), 'team-agent'));
     assert.equal(resolveTeamAgentRoot(''), join(homedir(), '.dsh', 'team-agent'));
   });
 
