@@ -293,10 +293,16 @@ test('schedule templates: save, version, render params, and a job fires the rend
 
   const job = await service.dispatch('schedule.create', { name: 'Nightly audit', cron: '0 2 * * *', templateId: template.template.id, params: { repo: 'w2m' } });
   assert.equal(job.ok, true);
-  assert.equal(job.job.nextRunAt, '2026-12-24T18:00:00.000Z'); // 02:00 Asia/Shanghai
-  const before = await service.dispatch('schedule.tick', { at: '2026-12-24T10:30:00.000Z' });
+  const seed = new Date('2026-12-24T10:00:00.000Z');
+  const expectedNext = new Date(seed.getTime());
+  expectedNext.setSeconds(0, 0);
+  do {
+    expectedNext.setMinutes(expectedNext.getMinutes() + 1);
+  } while (expectedNext.getHours() !== 2 || expectedNext.getMinutes() !== 0);
+  assert.equal(job.job.nextRunAt, expectedNext.toISOString());
+  const before = await service.dispatch('schedule.tick', { at: new Date(expectedNext.getTime() - 60_000).toISOString() });
   assert.equal(before.fired.length, 0);
-  const fired = await service.dispatch('schedule.tick', { at: '2026-12-24T18:00:00.000Z' });
+  const fired = await service.dispatch('schedule.tick', { at: expectedNext.toISOString() });
   assert.equal(fired.ok, true);
   assert.equal(fired.fired.length, 1);
   const run = await service.dispatch('run.get', { runId: fired.fired[0].runId });

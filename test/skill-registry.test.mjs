@@ -43,7 +43,7 @@ describe('skill registry', () => {
   it('discovers every immediate skill directory and reports no problems', () => {
     const registry = loadSkillRegistry(DEFAULT_SKILL_ROOT);
     assert.equal(registry.problems.length, 0, registry.problems.join('\n'));
-    assert.ok(registry.skills.length >= 13);
+    assert.ok(registry.skills.length >= 14);
     assert.deepEqual(
       registry.skills.map((skill) => skill.name),
       [
@@ -53,6 +53,7 @@ describe('skill registry', () => {
         'resource-schedule',
         'session-ref',
         'show-me',
+        'team-agent',
         'team-dispatch',
         'team-reconcile',
         'team-retro',
