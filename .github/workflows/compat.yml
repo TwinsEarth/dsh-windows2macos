@@ -119,20 +119,21 @@ concurrency:
 env:
   # The host release this gate is about. See "THE PIN IS DELIBERATE" above.
   DSH_HOST_VERSION: '0.3.0-rc.2'
-  # ## Why these two moved from 4.1.0 / 1.1.0 to 4.2.0 / 1.2.0
+  # ## Why these two are 4.2.1 / 1.2.1
   #
   # They follow the host, not a local preference: `@deepseek-ai/dsh@0.3.0-rc.2` declares
   # `@deepseek-ai/cordis@~4.2.0` and `@deepseek-ai/cordis-plugin-loader@~1.2.0`, so the synthetic tree
   # has to carry versions that satisfy those ranges or `npm install` fails to resolve the tree before
-  # the gate measures anything.
+  # the gate measures anything. Upstream `cordis-plugin-group@1.2.1` and `cordis-plugin-include@1.2.1`
+  # now declare peers at `~4.2.1` / `~1.2.1`, so pinning 4.2.0 / 1.2.0 makes npm fail with ERESOLVE
+  # before the gate runs; 4.2.1 / 1.2.1 satisfy both the host's ranges and those transitive peers.
   #
   # Measured rather than reasoned about: `@deepseek-ai/dsh@0.3.0-rc.2` installed into an empty
-  # directory resolves `cordis@4.2.0` and `cordis-plugin-loader@1.2.0`, and that tree booted this
-  # package's packed artifact through the real Loader with every entry active (3.10.1, twelve tools,
-  # client half composed and activated). The previous pins (4.1.0 / 1.1.0) belong to the
-  # `0.2.2-rc.2` generation.
-  DSH_CORDIS_VERSION: '4.2.0'
-  DSH_CORDIS_LOADER_VERSION: '1.2.0'
+  # directory booted this package's packed artifact through the real Loader with every entry active
+  # (3.10.1, twelve tools, client half composed and activated). The previous pins (4.1.0 / 1.1.0)
+  # belong to the `0.2.2-rc.2` generation.
+  DSH_CORDIS_VERSION: '4.2.1'
+  DSH_CORDIS_LOADER_VERSION: '1.2.1'
   # The version the Desktop installation bundles at `resources/runtime/pnpm`; `dsh plugin add` forwards
   # to pnpm in the profile directory and fails with exit 127 without one on PATH. 11.28.5 installs this
   # package into the 0.3.0-rc.2 profile unchanged; the version is a runner concern, not a host claim.
