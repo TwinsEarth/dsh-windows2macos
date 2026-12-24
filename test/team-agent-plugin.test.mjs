@@ -7,18 +7,21 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
   apply,
   buildTools,
   DEFAULT_IMAGE,
+  DEFAULT_NOVICE_SANDBOX_MODE,
   DEFAULT_PERMISSION_MODE,
   DEFAULT_SANDBOX_MODE,
+  DEFAULT_TEAM_AGENT_MODE,
   describeConfig,
   normalizePluginConfig,
   ROW_ID,
+  TEAM_AGENT_MODES,
   TOOL_NAMES,
 } from '../src/plugin/team-agent-plugin.mjs';
 import { createTeamAgentService } from '../src/plugin/team-agent/service.mjs';
@@ -112,12 +115,13 @@ describe('dsh-team-agent wiring', () => {
     for (const dir of ['lib', 'bin', 'src', 'docs', 'skills']) assert.ok(pkg.files.includes(dir), `files must include ${dir}`);
   });
 
-  it('ships the patch row disabled with Docker-socket defaults and no secrets', () => {
+  it('ships the patch row disabled with novice defaults and no secrets', () => {
     const row = patchRow(ROW_ID);
     assert.equal(ROW_ID, 'dsh-team-agent');
     assert.match(row, /name: '@twinsearth\/w2m-dsh-plugin\/dsh-team-agent'/);
     assert.match(row, /disabled: true/);
-    assert.match(row, /sandbox_mode: auto/);
+    assert.match(row, /mode: novice/);
+    assert.match(row, /sandbox_mode: local/);
     assert.match(row, /image: 'node:22-bookworm'/);
     assert.match(row, /permission_mode: confirm/);
     assert.match(row, /max_rollbacks: 5/);
@@ -152,22 +156,41 @@ describe('dsh-team-agent wiring', () => {
 
   it('normalizes camelCase and snake_case config, and never echoes a token', () => {
     const defaults = normalizePluginConfig({});
-    assert.equal(defaults.sandbox_mode, DEFAULT_SANDBOX_MODE);
+    assert.deepEqual([...TEAM_AGENT_MODES], ['novice', 'advanced']);
+    assert.equal(defaults.mode, DEFAULT_TEAM_AGENT_MODE);
+    assert.equal(defaults.mode, 'novice');
+    assert.equal(defaults.sandbox_mode, DEFAULT_NOVICE_SANDBOX_MODE);
     assert.equal(defaults.image, DEFAULT_IMAGE);
     assert.equal(defaults.permission_mode, DEFAULT_PERMISSION_MODE);
     assert.equal(defaults.actor, 'human');
-    const camel = normalizePluginConfig({ stateDir: 'C:/state', repoPath: 'C:/repo', sandboxMode: 'docker', socketPath: '/var/run/docker.sock', maxRollbacks: 3 });
+    const noviceForced = normalizePluginConfig({ mode: 'novice', permissionMode: 'full-auto', sandboxMode: 'docker' });
+    assert.equal(noviceForced.permission_mode, 'confirm');
+    assert.equal(noviceForced.sandbox_mode, 'docker');
+    const advancedDefaults = normalizePluginConfig({ mode: 'advanced' });
+    assert.equal(advancedDefaults.sandbox_mode, DEFAULT_SANDBOX_MODE);
+    const camel = normalizePluginConfig({
+      stateDir: 'C:/state',
+      repoPath: 'C:/repo',
+      sandboxMode: 'docker',
+      socketPath: '/var/run/docker.sock',
+      maxRollbacks: 3,
+    });
     assert.equal(camel.state_dir, 'C:/state');
     assert.equal(camel.repo_path, 'C:/repo');
     assert.equal(camel.sandbox_mode, 'docker');
     assert.equal(camel.docker_socket, '/var/run/docker.sock');
     assert.equal(camel.max_rollbacks, 3);
     const fallback = normalizePluginConfig({ sandboxMode: 'weird', permissionMode: 'yolo' });
-    assert.equal(fallback.sandbox_mode, 'auto');
+    assert.equal(fallback.mode, 'novice');
+    assert.equal(fallback.sandbox_mode, 'local');
     assert.equal(fallback.permission_mode, 'confirm');
     const described = describeConfig({ stateDir: '/tmp/x' });
     assert.equal(JSON.stringify(described).includes('token'), false);
     assert.equal(described.state_dir, '/tmp/x');
+    assert.equal(described.mode, 'novice');
+    const describedAdvanced = describeConfig({ mode: 'advanced', permissionMode: 'full-auto' });
+    assert.equal(describedAdvanced.mode, 'advanced');
+    assert.equal(describedAdvanced.permission_mode, 'full-auto');
   });
 });
 
@@ -269,6 +292,55 @@ describe('dsh-team-agent tools', () => {
     assert.equal(promoted.sop.status, 'draft');
     assert.equal(promoted.sop.nodes[promoted.sop.nodes.length - 1].type, 'human_gate');
     assert.ok(promoted.sop.nodes.some((node) => node.role === 'planner' && node.type === 'agent'));
+  });
+
+  it('novice mode: guide, quickstart, forced confirm and one-sentence SOP dispatch', async () => {
+    const { byName, repo } = makeTools({
+      mode: 'novice',
+      executorDetector: () => [
+        { id: 'codex', available: true },
+        { id: 'claude-code', available: false },
+      ],
+    });
+    const guide = json(await byName.w2m_team_agent_status.execute({ action: 'guide' }));
+    assert.equal(guide.ok, true);
+    assert.equal(guide.mode, 'novice');
+    assert.equal(guide.steps.length, 3);
+    assert.equal(guide.executor, 'codex');
+    assert.deepEqual(guide.detectedExecutors, ['codex']);
+    assert.equal(guide.next.kind, 'quickstart');
+
+    const quick = json(await byName.w2m_team_agent_chat.execute({ action: 'quickstart', repo_path: repo, sop_id: 'bugfix', title: '我的第一个需求' }));
+    assert.equal(quick.ok, true);
+    assert.equal(quick.mode, 'novice');
+    assert.equal(quick.executor, 'codex');
+    assert.equal(quick.executorAvailable, true);
+    assert.equal(quick.session.permissionMode, 'confirm');
+    assert.equal(quick.session.repoPath, repo);
+    assert.match(quick.welcome, /\/sop bugfix/);
+    assert.equal(quick.steps.length, 3);
+    assert.equal(quick.next.kind, 'send');
+    assert.equal(quick.next.sessionId, quick.session.id);
+
+    const forced = json(await byName.w2m_team_agent_chat.execute({ action: 'create', title: 'x', permission_mode: 'full-auto' }));
+    assert.equal(forced.session.permissionMode, 'confirm');
+    const refused = json(await byName.w2m_team_agent_chat.execute({ action: 'patch', session_id: quick.session.id, permission_mode: 'full-auto' }));
+    assert.equal(refused.ok, false);
+    assert.equal(refused.code, 'TEAM_AGENT_CHAT_INVALID');
+
+    const sent = json(await byName.w2m_team_agent_chat.execute({ action: 'send', session_id: quick.session.id, text: '/sop bugfix fix crash' }));
+    assert.equal(sent.ok, true);
+    assert.equal(sent.run.status, 'succeeded');
+    const after = json(await byName.w2m_team_agent_status.execute({ action: 'guide' }));
+    assert.equal(after.next.kind, 'send');
+    assert.equal(typeof after.next.sessionId, 'string');
+    assert.ok(after.next.args.text.startsWith('/sop backend '));
+
+    const gated = json(await byName.w2m_team_agent_run.execute({ action: 'start', sop_id: 'product', prompt: '写一份方案' }));
+    assert.equal(gated.run.status, 'waiting_gate');
+    const waiting = json(await byName.w2m_team_agent_status.execute({ action: 'guide' }));
+    assert.equal(waiting.next.kind, 'gate');
+    assert.ok(waiting.next.gateId);
   });
 
   it('schedule, insights and delivery tools round-trip through the service', async () => {
@@ -390,9 +462,40 @@ describe('LoopForge Local CLI', () => {
     assert.equal(config.schema, 'w2m.team-agent/1');
     assert.equal(config.trigger, '/start-devflow');
     assert.equal(config.defaultSop, 'backend');
+    assert.equal(config.mode, 'novice');
     assert.equal(config.repoPath, target);
     const bad = spawnSync(process.execPath, [join(ROOT, 'bin/w2m-team-agent.mjs'), 'local', 'install', '--target', target, '--hosts', 'nope'], { encoding: 'utf8' });
     assert.equal(json(bad.stdout).ok, false);
+  });
+
+  it('quickstart command creates a novice chat session and prints the 3-step guide', () => {
+    const target = mkdtempSync(join(tmpdir(), 'w2m-teamagent-quickstart-'));
+    const stateDir = join(target, 'state');
+    const result = spawnSync(
+      process.execPath,
+      [join(ROOT, 'bin/w2m-team-agent.mjs'), 'quickstart', '--repo', target, '--state-dir', stateDir, '--sop', 'bugfix', '--executor', 'codex'],
+      { encoding: 'utf8' },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    const payload = json(result.stdout);
+    assert.equal(payload.ok, true);
+    assert.equal(payload.mode, 'novice');
+    assert.equal(payload.executor, 'codex');
+    assert.equal(payload.session.permissionMode, 'confirm');
+    assert.equal(payload.session.repoPath, resolve(target));
+    assert.equal(payload.steps.length, 3);
+    assert.match(payload.welcome, /\/sop bugfix/);
+
+    const status = spawnSync(process.execPath, [join(ROOT, 'bin/w2m-team-agent.mjs'), 'status', '--state-dir', stateDir], { encoding: 'utf8' });
+    assert.equal(status.status, 0, status.stderr);
+    const statusPayload = json(status.stdout);
+    assert.equal(statusPayload.mode, 'novice');
+    assert.equal(statusPayload.counts.chats, 1);
+
+    const bad = spawnSync(process.execPath, [join(ROOT, 'bin/w2m-team-agent.mjs'), 'quickstart', '--repo', join(target, 'missing')], { encoding: 'utf8' });
+    assert.equal(bad.status, 1);
+    assert.equal(json(bad.stdout).ok, false);
+    assert.equal(json(bad.stdout).code, 'TEAM_AGENT_INPUT_INVALID');
   });
 
   it('status command runs against a state dir and prints the schema', () => {

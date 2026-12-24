@@ -4,8 +4,8 @@
  * into one object that the sub-plugin tools and the local CLI both call.
  */
 
-import { TEAM_AGENT_SCHEMA, TEAM_AGENT_CODE, clampText, createClock, createJsonStore, fail, isPlainObject, isValidId, newId, resolveTeamAgentRoot } from './shared.mjs';
-import { PERMISSION_MODES, isExecutorId, listExecutors } from './executors.mjs';
+import { TEAM_AGENT_SCHEMA, TEAM_AGENT_CODE, TEAM_AGENT_MODES, DEFAULT_TEAM_AGENT_MODE, clampText, createClock, createJsonStore, fail, isPlainObject, isValidId, newId, resolveTeamAgentRoot } from './shared.mjs';
+import { PERMISSION_MODES, isExecutorId, listExecutors, detectExecutors } from './executors.mjs';
 import { createRoleRepository } from './roles.mjs';
 import { createSopRepository } from './sop.mjs';
 import { DEFAULT_SANDBOX_IMAGE, createSandboxManager } from './sandbox.mjs';
@@ -20,6 +20,7 @@ export const MEMBER_ROLES = Object.freeze(['owner', 'maintainer', 'developer', '
 
 export function createTeamAgentService(options = {}) {
   const {
+    mode = 'advanced',
     stateDir,
     now,
     sandboxMode = 'auto',
@@ -45,11 +46,14 @@ export function createTeamAgentService(options = {}) {
     reviewer,
     priceTable,
     maxRollbacks,
+    executorDetector,
   } = options;
 
   if (permissionMode !== undefined && !PERMISSION_MODES.includes(permissionMode)) {
     throw new TypeError(`permissionMode must be one of ${PERMISSION_MODES.join('|')}`);
   }
+  const agentMode = TEAM_AGENT_MODES.includes(mode) ? mode : DEFAULT_TEAM_AGENT_MODE;
+  const effectivePermissionMode = agentMode === 'novice' ? 'confirm' : (permissionMode ?? 'confirm');
 
   const root = resolveTeamAgentRoot(stateDir);
   const store = createJsonStore(root);
@@ -121,7 +125,7 @@ export function createTeamAgentService(options = {}) {
     sandboxManager,
     repoPath,
     defaultBranch,
-    permissionMode,
+    permissionMode: effectivePermissionMode,
     executorOverrides,
     runAgent,
     artifactProbe,
@@ -255,6 +259,135 @@ export function createTeamAgentService(options = {}) {
 
   // ------------------------------------------------------------ status
 
+  function detectedExecutorIds() {
+    const detected = typeof executorDetector === 'function' ? executorDetector() : detectExecutors();
+    return Array.isArray(detected) ? detected.filter((item) => item?.available).map((item) => item.id) : [];
+  }
+
+  async function noviceGuide({ session, sopId = 'backend', chosenExecutor } = {}) {
+    const available = detectedExecutorIds();
+    const recommended = chosenExecutor ?? available[0] ?? 'codebuddy';
+    const sessionText = session?.id ?? '<session_id>';
+    const steps = [
+      {
+        step: 1,
+        title: '创建新手会话',
+        tool: 'w2m_team_agent_chat',
+        args: { action: 'quickstart', repo_path: repoPath || '' },
+        cli: `w2m-team-agent quickstart --repo ${repoPath || '<repo>'}`,
+        why: '自动选一个本机可用的编程执行器，并把权限固定为“先问我”。',
+      },
+      {
+        step: 2,
+        title: '用一句话提需求',
+        tool: 'w2m_team_agent_chat',
+        args: { action: 'send', session_id: sessionText, text: `/sop ${sopId} 你的需求` },
+        cli: `w2m-team-agent chat send ${sessionText} "/sop ${sopId} 你的需求"`,
+        why: '直接发 “/sop 你的需求”，主流程会自己跑；不需要先懂角色和节点。',
+      },
+      {
+        step: 3,
+        title: '只做人工拍板',
+        tool: 'w2m_team_agent_gate',
+        args: { action: 'list' },
+        cli: 'w2m-team-agent gate inbox',
+        why: '流程停下时会给你产物、退出码和审查摘要；通过、打回或拒绝都由你决定。',
+      },
+    ];
+    return {
+      ok: true,
+      mode: agentMode,
+      title: 'TeamAgent 新手模式',
+      summary: '3 步完成：创建会话 → 发 “/sop 你的需求” → 人工拍板。',
+      executor: recommended,
+      detectedExecutors: available,
+      repoPath: repoPath || null,
+      sopId,
+      steps,
+      next: await nextGuideAction({ session, available, sopId }),
+    };
+  }
+
+  async function nextGuideAction({ session, available, sopId = 'backend' } = {}) {
+    const gates = await engine.listGates({ status: 'pending' });
+    if (gates.gates.length > 0) {
+      const gate = gates.gates[0];
+      return {
+        step: 3,
+        kind: 'gate',
+        title: '有待审批的人工门',
+        tool: 'w2m_team_agent_gate',
+        args: { action: 'packet', gate_id: gate.gateId },
+        gateId: gate.gateId,
+        runId: gate.runId,
+      };
+    }
+    const sessions = chat.listSessions().sessions;
+    const targetSession = session ?? sessions[0];
+    if (!targetSession) {
+      return {
+        step: 1,
+        kind: 'quickstart',
+        title: '先创建一个新手会话',
+        tool: 'w2m_team_agent_chat',
+        args: { action: 'quickstart', repo_path: repoPath || '' },
+      };
+    }
+    if (available.length === 0) {
+      return {
+        step: 2,
+        kind: 'install-executor',
+        title: '还没有检测到编程 CLI',
+        tool: 'w2m_team_agent_executors',
+        args: { action: 'detect' },
+        text: '请先安装 CodeBuddy / Codex / Claude Code 等任一执行器，再发送 /sop 需求。',
+      };
+    }
+    return {
+      step: 2,
+      kind: 'send',
+      title: '发送你的第一个需求',
+      tool: 'w2m_team_agent_chat',
+      args: { action: 'send', session_id: targetSession.id, text: `/sop ${sopId} 你的需求` },
+      sessionId: targetSession.id,
+    };
+  }
+
+  async function guide() {
+    const sessions = chat.listSessions().sessions;
+    return noviceGuide({ session: sessions[0] ?? null });
+  }
+
+  async function quickstartChat({ repoPath: requestedRepo, title, executor, sopId = 'backend', actor = 'human' } = {}) {
+    const effectiveRepo = typeof requestedRepo === 'string' && requestedRepo.trim() !== '' ? requestedRepo.trim() : repoPath;
+    const effectiveSop = typeof sopId === 'string' && sopId.trim() !== '' ? sopId.trim() : 'backend';
+    const published = sopRepo.getPublished(effectiveSop);
+    if (!published.ok) return published;
+    const available = detectedExecutorIds();
+    let chosenExecutor;
+    if (typeof executor === 'string' && executor.trim() !== '') {
+      if (!isExecutorId(executor.trim())) return fail(TEAM_AGENT_CODE.EXECUTOR_UNKNOWN, String(executor));
+      chosenExecutor = executor.trim();
+    } else {
+      chosenExecutor = available[0] ?? 'codebuddy';
+    }
+    const created = chat.createSession({
+      title: typeof title === 'string' && title.trim() !== '' ? title.trim() : 'TeamAgent 新手会话',
+      executor: chosenExecutor,
+      permissionMode: 'confirm',
+      repoPath: effectiveRepo,
+      actor,
+    });
+    if (!created.ok) return created;
+    const guideResult = await noviceGuide({ session: created.session, sopId: effectiveSop, chosenExecutor });
+    return {
+      ...guideResult,
+      session: created.session,
+      executorAvailable: available.includes(chosenExecutor),
+      welcome: `已创建新手会话。直接发送：/sop ${effectiveSop} 你的需求；停下来时用 w2m_team_agent_gate 审批。`,
+    };
+  }
+
   async function status() {
     const roles = roleRepo.list();
     const sops = sopRepo.list();
@@ -267,6 +400,7 @@ export function createTeamAgentService(options = {}) {
     return {
       ok: true,
       schema: TEAM_AGENT_SCHEMA,
+      mode: agentMode,
       root,
       repoPath: repoPath || null,
       sandbox: {
@@ -274,7 +408,7 @@ export function createTeamAgentService(options = {}) {
         resolved: sandboxManager.resolved(),
         image: sandboxManager.image,
       },
-      permissionMode,
+      permissionMode: effectivePermissionMode,
       executors: listExecutors().map((executor) => executor.id),
       permissionModes: [...PERMISSION_MODES],
       counts: {
@@ -392,6 +526,10 @@ export function createTeamAgentService(options = {}) {
       switch (action) {
         case 'status':
           return await status();
+        case 'guide':
+          return await guide();
+        case 'chat.quickstart':
+          return await quickstartChat(payload);
         case 'executors':
           return { ok: true, executors: listExecutors(), detected: listExecutors() };
         case 'role.list':
@@ -456,14 +594,22 @@ export function createTeamAgentService(options = {}) {
           return inbox();
         case 'inbox.ack':
           return ack(payload.runId ?? payload.id, { by: payload.by ?? payload.actor });
-        case 'chat.create':
-          return chat.createSession(payload);
+        case 'chat.create': {
+          const createPayload = { ...payload };
+          if (agentMode === 'novice') createPayload.permissionMode = 'confirm';
+          return chat.createSession(createPayload);
+        }
         case 'chat.list':
           return chat.listSessions();
         case 'chat.get':
           return chat.getSession(payload.sessionId ?? payload.id);
-        case 'chat.patch':
-          return chat.patchSession(payload.sessionId ?? payload.id, payload.patch ?? payload);
+        case 'chat.patch': {
+          const patch = payload.patch ?? payload;
+          if (agentMode === 'novice' && patch.permissionMode !== undefined && patch.permissionMode !== 'confirm') {
+            return fail(TEAM_AGENT_CODE.CHAT_INVALID, 'novice mode only allows permissionMode=confirm; switch mode=advanced to change it');
+          }
+          return chat.patchSession(payload.sessionId ?? payload.id, patch);
+        }
         case 'chat.send':
           return chat.sendMessage(payload.sessionId ?? payload.id, { text: payload.text, author: payload.author, actor: payload.actor });
         case 'chat.steer':
@@ -547,6 +693,7 @@ export function createTeamAgentService(options = {}) {
 
   return {
     root,
+    mode: agentMode,
     store,
     clock,
     sandboxManager,
@@ -569,6 +716,8 @@ export function createTeamAgentService(options = {}) {
     inbox,
     ack,
     status,
+    guide,
+    quickstart: quickstartChat,
     dispatch,
     isExecutorId,
     clampText,

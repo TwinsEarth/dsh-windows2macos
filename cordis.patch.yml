@@ -381,13 +381,17 @@
       name: '@twinsearth/w2m-dsh-plugin/dsh-team-agent'
       disabled: true
       config:
+        # novice = 小白模式（推荐首次使用）：默认 local 沙箱、强制 confirm 权限，并提供 quickstart/guide 引导。
+        # advanced = 专家模式：保留 auto 沙箱、auto-review/full-auto 权限和完整 Runner 配置。
+        mode: novice
         # Empty state_dir = ~/.dsh/team-agent (or DSH_HOME/team-agent). JSON store for roles/sops/runs/gates/chats.
         state_dir: ''
         # Repository mounted into the workspace sandbox (real checkout). Empty = caller passes repo_path per run.
         repo_path: ''
         default_branch: ''
+        # 小白模式默认 local（本机目录直接跑，不需要 Docker）；需要容器时可改为 auto 或 docker。
         # auto = Docker Socket when reachable, otherwise local host; docker = require Docker; local = no container.
-        sandbox_mode: auto
+        sandbox_mode: local
         image: 'node:22-bookworm'
         # Empty docker_socket = W2M_DOCKER_SOCKET, then /var/run/docker.sock (or \.\pipe\docker_engine on Windows).
         docker_socket: ''

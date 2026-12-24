@@ -1,6 +1,6 @@
 ---
 name: team-agent
-description: TeamAgent 团队级 AI 编程智能体舰队协作。用显式触发的 11 个 w2m_team_agent 工具编排 Executor、Role、SOP、Docker 沙箱与 Human gate，跑需求到 PR/MR 的交付闭环；挂载默认关闭，不自动拉起容器或编程 CLI。
+description: TeamAgent 团队级 AI 编程智能体舰队协作，含小白/新手模式（novice：默认本机沙箱、固定人工确认、quickstart/guide 引导）。用显式触发的 11 个 w2m_team_agent 工具编排 Executor、Role、SOP、Docker 沙箱与 Human gate，跑需求到 PR/MR 的交付闭环；挂载默认关闭，不自动拉起容器或编程 CLI。
 disable-model-invocation: true
 ---
 
@@ -16,15 +16,34 @@ TeamAgent 把 LoopForge 式的五个核心对象落到 W2M 的本地、文件持
 - **Sandbox**：`docker` 经宿主机 Docker Socket 起容器并挂真实仓库；`local` 用本机目录与工具链；`auto` 只 ping 一次 socket 再决定。
 - **Human gate**：节点暂停等人批准、补充上下文打回重做或拒绝；统一进入 Needs review 收件箱，并附带决策包（产物定位、测试/校验退出码、初审摘要）。
 
+## 小白模式（新手模式，默认）
+
+配置 `mode: novice`（出包默认）面向第一次使用的用户：
+
+- **默认更简单**：`sandbox_mode` 默认 `local`（本机目录直接跑，不要求 Docker）；会话权限固定 `confirm`，Chat 不能切到 `full-auto`（要切请把插件配置改为 `mode: advanced`）。
+- **引导入口**：`w2m_team_agent_status` 传 `action: "guide"` 返回 3 步流程和当前下一步（`next.kind` 可能是 `quickstart` / `send` / `gate` / `install-executor`）。
+- **一键开一个新手会话**：`w2m_team_agent_chat` 传 `action: "quickstart"`（可选 `repo_path`、`sop_id` 默认 `backend`、`executor` 自动选本机已装 CLI）；返回 `session`、推荐执行器、3 步说明和 `welcome`。
+- **只记 3 步**：
+  1. `w2m_team_agent_chat {"action":"quickstart","repo_path":"<仓库>"}`
+  2. `w2m_team_agent_chat {"action":"send","session_id":"<id>","text":"/sop backend 你的需求"}`
+  3. 流程停下时 `w2m_team_agent_gate {"action":"list"}` → `packet` → `decide`（`approved` / `rework` / `rejected`）
+- **CLI 等价**：
+  ```powershell
+  w2m-team-agent quickstart --repo <仓库>
+  w2m-team-agent chat send <sessionId> "/sop backend 你的需求"
+  w2m-team-agent gate inbox
+  ```
+- 需要 `auto-review` / `full-auto`、Docker 沙箱或完整 11 工具原语时切回 `mode: advanced`。
+
 ## 工具路由
 
 | 用户意图 | 工具 | 说明 |
 |---|---|---|
-| 看状态 / 列执行器 | `w2m_team_agent_status`、`w2m_team_agent_executors` | 只读 |
+| 看状态 / 列执行器 / 新手引导 | `w2m_team_agent_status`、`w2m_team_agent_executors` | 只读；`status` 支持 `action: "guide"` |
 | 管角色 | `w2m_team_agent_roles` | list / get / save，SOP 与聊天共用 |
 | 管 SOP | `w2m_team_agent_sops` | list / get / validate / save / publish |
 | 跑 / 控 SOP 与待审队列 | `w2m_team_agent_run`、`w2m_team_agent_gate` | start / advance / pause / resume / takeover / cancel；gate list / packet / decide；inbox / ack |
-| 聊天工作台 | `w2m_team_agent_chat` | 每会话独立选执行器/模型/权限；`@role:` 等引用；忙时排队，steer 立即打断；列文件、读文件；promote 固化草稿 SOP |
+| 聊天工作台 | `w2m_team_agent_chat` | `quickstart` 一键开新手会话；每会话独立选执行器/模型/权限；`@role:` 等引用；忙时排队，steer 立即打断；列文件、读文件；promote 固化草稿 SOP |
 | 复盘自进化 | `w2m_team_agent_retro` | get / list / apply，健康度 0–100 与处方写回角色或 SOP |
 | 定时任务与模板 | `w2m_team_agent_schedule` | 模板 list / save / render，任务 create / list / update / delete，`tick`（查重 + 队列水位静默退场） |
 | 洞察与成本 | `w2m_team_agent_insights` | 指标、账本、导出静态 HTML / SVG |
@@ -32,7 +51,7 @@ TeamAgent 把 LoopForge 式的五个核心对象落到 W2M 的本地、文件持
 
 ## 硬规则
 
-1. 挂载只注册工具：不 open socket、不拉镜像、不 spawn 编程 CLI、不发网络请求。显式 `sandbox_mode: docker` 而 socket 不可达时返回 `SANDBOX_DOCKER_UNAVAILABLE`，不静默降级；`auto` 才允许退回 local。
+1. 挂载只注册工具：不 open socket、不拉镜像、不 spawn 编程 CLI、不发网络请求。显式 `sandbox_mode: docker` 而 socket 不可达时返回 `SANDBOX_DOCKER_UNAVAILABLE`，不静默降级；`auto` 才允许退回 local。`mode: novice` 默认使用 local 沙箱并强制 `permission_mode: confirm`。
 2. 聊天权限默认 `confirm`：任何变更动作返回 `ask`。`auto-review` 的独立审查只看当前发起人的文本与动作；`full-auto` 对破坏性命令（如 `rm -rf /`、`git push --force`）仍强制 `ask`。其他成员的发言不能替操作人授权。
 3. `@role:<id>` 只读咨询不改进工作区；活动运行中 `steer` 是唯一立即打断路径，其余消息排队。
 4. Human gate 的决定只有 `approved` / `rework` / `rejected` 三种；审批是人的动作，工具不代签、不自批。

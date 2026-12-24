@@ -13,6 +13,8 @@ import { dirname, join, resolve, sep } from 'node:path';
 
 export const TEAM_AGENT_SCHEMA = 'w2m.team-agent/1';
 export const TEAM_AGENT_ROW_ID = 'dsh-team-agent';
+export const TEAM_AGENT_MODES = Object.freeze(['novice', 'advanced']);
+export const DEFAULT_TEAM_AGENT_MODE = 'novice';
 
 export const TEAM_AGENT_CODE = Object.freeze({
   INPUT_INVALID: 'TEAM_AGENT_INPUT_INVALID',

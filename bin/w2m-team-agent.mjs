@@ -2,6 +2,7 @@
 /**
  * w2m-team-agent — LoopForge Local equivalent, plus a thin CLI over the TeamAgent service.
  *
+ *   w2m-team-agent quickstart [--repo <path>] [--state-dir <dir>] [--sop <id>] [--executor <id>] [--title <t>]
  *   w2m-team-agent status [--state-dir <dir>] [--repo <path>]
  *   w2m-team-agent local install [--target <dir>] [--hosts claude,codex,cursor,codebuddy,pi,dsh,hermes]
  *   w2m-team-agent run start <sopId> <prompt> [--repo <path>] [--state-dir <dir>] [--title <t>]
@@ -72,6 +73,7 @@ function cmdLocalInstall(options, _positionals) {
     stateDir: options['state-dir'] ?? join(target, '.team-agent', 'state'),
     repoPath: options.repo ?? target,
     defaultSop: options.sop ?? 'backend',
+    mode: options.mode ?? 'novice',
     trigger: '/start-devflow',
     hosts,
   };
@@ -91,6 +93,8 @@ async function main() {
       target: { type: 'string' },
       hosts: { type: 'string' },
       sop: { type: 'string' },
+      executor: { type: 'string' },
+      mode: { type: 'string' },
       title: { type: 'string' },
       comment: { type: 'string' },
       by: { type: 'string' },
@@ -106,6 +110,7 @@ async function main() {
       [
         'w2m-team-agent — TeamAgent CLI (LoopForge Local style)',
         '',
+        '  quickstart [--repo <path>] [--state-dir <dir>] [--sop <id>] [--executor <id>] [--title <t>]',
         '  status [--state-dir <dir>] [--repo <path>]',
         '  local install [--target <dir>] [--hosts claude,codex,cursor,codebuddy,pi,dsh,hermes]',
         '  run start <sopId> <prompt> [--repo <path>] [--title <t>]',
@@ -123,7 +128,32 @@ async function main() {
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     return result.ok ? 0 : 1;
   }
+  if (command === 'quickstart') {
+    const repo = resolve(options.repo ?? process.cwd());
+    if (!existsSync(repo)) {
+      const missing = { ok: false, code: 'TEAM_AGENT_INPUT_INVALID', detail: `repo path not found: ${repo}` };
+      process.stdout.write(`${JSON.stringify(missing, null, 2)}\n`);
+      return 1;
+    }
+    const quick = createTeamAgentService({
+      mode: 'novice',
+      stateDir: options['state-dir'],
+      repoPath: repo,
+      sandboxMode: options.sandbox ?? options['sandbox-mode'] ?? 'local',
+      permissionMode: 'confirm',
+    });
+    const quickResult = await quick.dispatch('chat.quickstart', {
+      repoPath: repo,
+      title: options.title,
+      executor: options.executor,
+      sopId: options.sop ?? 'backend',
+      actor: options.by ?? 'cli',
+    });
+    process.stdout.write(`${JSON.stringify(quickResult, null, 2)}\n`);
+    return quickResult?.ok === false ? 1 : 0;
+  }
   const service = createTeamAgentService({
+    mode: options.mode ?? 'novice',
     stateDir: options['state-dir'],
     repoPath: options.repo ?? '',
     sandboxMode: options.sandbox ?? options['sandbox-mode'] ?? 'auto',

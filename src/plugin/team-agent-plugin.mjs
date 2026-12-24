@@ -11,7 +11,7 @@ import { loadDefineTool } from './tools/shared.mjs';
 import { createJsonOutput } from './show-me.mjs';
 import { createTeamAgentService } from './team-agent/service.mjs';
 import { detectExecutors, listExecutors } from './team-agent/executors.mjs';
-import { TEAM_AGENT_ROW_ID, TEAM_AGENT_SCHEMA, TEAM_AGENT_CODE } from './team-agent/shared.mjs';
+import { TEAM_AGENT_ROW_ID, TEAM_AGENT_SCHEMA, TEAM_AGENT_CODE, TEAM_AGENT_MODES, DEFAULT_TEAM_AGENT_MODE } from './team-agent/shared.mjs';
 
 const DEFAULT_RESULT_OUTPUT = createJsonOutput({ enabled: true });
 const json = (value) => JSON.stringify(value, null, 2);
@@ -35,8 +35,10 @@ export const TOOL_NAMES = [
 ];
 
 export const DEFAULT_SANDBOX_MODE = 'auto';
+export const DEFAULT_NOVICE_SANDBOX_MODE = 'local';
 export const DEFAULT_IMAGE = 'node:22-bookworm';
 export const DEFAULT_PERMISSION_MODE = 'confirm';
+export { TEAM_AGENT_MODES, DEFAULT_TEAM_AGENT_MODE };
 
 function pick(obj, ...keys) {
   for (const key of keys) {
@@ -48,11 +50,20 @@ function pick(obj, ...keys) {
 /** Normalize the row config, accepting both camelCase and snake_case. */
 export function normalizePluginConfig(config = {}) {
   const source = config && typeof config === 'object' ? config : {};
-  const sandboxModeRaw = pick(source, 'sandboxMode', 'sandbox_mode', 'sandbox') ?? DEFAULT_SANDBOX_MODE;
-  const sandboxMode = ['auto', 'docker', 'local'].includes(sandboxModeRaw) ? sandboxModeRaw : DEFAULT_SANDBOX_MODE;
+  const modeRaw = pick(source, 'mode', 'experienceMode', 'experience_mode') ?? DEFAULT_TEAM_AGENT_MODE;
+  const mode = TEAM_AGENT_MODES.includes(modeRaw) ? modeRaw : DEFAULT_TEAM_AGENT_MODE;
+  const defaultSandbox = mode === 'novice' ? DEFAULT_NOVICE_SANDBOX_MODE : DEFAULT_SANDBOX_MODE;
+  const sandboxModeRaw = pick(source, 'sandboxMode', 'sandbox_mode', 'sandbox') ?? defaultSandbox;
+  const sandboxMode = ['auto', 'docker', 'local'].includes(sandboxModeRaw) ? sandboxModeRaw : defaultSandbox;
   const permissionRaw = pick(source, 'permissionMode', 'permission_mode') ?? DEFAULT_PERMISSION_MODE;
-  const permissionMode = ['confirm', 'auto-review', 'full-auto'].includes(permissionRaw) ? permissionRaw : DEFAULT_PERMISSION_MODE;
+  const permissionMode =
+    mode === 'novice'
+      ? DEFAULT_PERMISSION_MODE
+      : ['confirm', 'auto-review', 'full-auto'].includes(permissionRaw)
+        ? permissionRaw
+        : DEFAULT_PERMISSION_MODE;
   return {
+    mode,
     state_dir: String(pick(source, 'stateDir', 'state_dir') ?? ''),
     repo_path: String(pick(source, 'repoPath', 'repo_path') ?? ''),
     default_branch: String(pick(source, 'defaultBranch', 'default_branch', 'branch') ?? ''),
@@ -70,6 +81,7 @@ export function describeConfig(config = {}) {
   const cfg = normalizePluginConfig(config);
   return {
     schema: TEAM_AGENT_SCHEMA,
+    mode: cfg.mode,
     state_dir: cfg.state_dir || '(default ~/.dsh/team-agent)',
     repo_path: cfg.repo_path || '(unset)',
     default_branch: cfg.default_branch || '(unset)',
@@ -101,16 +113,17 @@ export function buildTools({ service, defineTool, output, executors } = {}) {
     defineTool({
       name: 'w2m_team_agent_status',
       description:
-        'TeamAgent fleet status and team surface. action=status reports schema, state root, sandbox mode, ' +
+        'TeamAgent fleet status and team surface. action=status reports schema, mode (novice|advanced), state root, sandbox mode, ' +
         'executor ids, counts (roles/sops/runs/pendingGates/requirements/schedules/templates/projects/chats) and recent runs. ' +
+        'action=guide returns the novice-friendly 3-step walkthrough and the single next action for the current state. ' +
         'action=inbox lists the unified Needs-review inbox (pending human gates + succeeded runs awaiting ack). ' +
         'action=ack acknowledges a finished run. action=project_create/project_list/member_add/member_list manage ' +
         'team projects and members; action=notifications lists the notification log. Read-mostly; writes only for ack/project/member.',
       parameters: {
         action: {
           type: 'string',
-          enum: ['status', 'inbox', 'ack', 'project_create', 'project_list', 'member_add', 'member_list', 'notifications'],
-          description: 'status (default) | inbox | ack | project_create | project_list | member_add | member_list | notifications',
+          enum: ['status', 'guide', 'inbox', 'ack', 'project_create', 'project_list', 'member_add', 'member_list', 'notifications'],
+          description: 'status (default) | guide | inbox | ack | project_create | project_list | member_add | member_list | notifications',
         },
         run_id: { type: 'string', description: 'ack: run id to acknowledge' },
         by: { type: 'string', description: 'ack/member_add: actor name' },
@@ -125,6 +138,7 @@ export function buildTools({ service, defineTool, output, executors } = {}) {
       async execute(args = {}) {
         const action = String(args.action ?? 'status');
         return safe(() => {
+          if (action === 'guide') return service.dispatch('guide', {});
           if (action === 'inbox') return service.dispatch('inbox', {});
           if (action === 'ack') return service.dispatch('inbox.ack', { runId: args.run_id, by: args.by });
           if (action === 'project_create') return service.dispatch('project.create', { name: args.name, description: args.description, repoPath: args.repo_path });
@@ -294,16 +308,17 @@ export function buildTools({ service, defineTool, output, executors } = {}) {
     defineTool({
       name: 'w2m_team_agent_chat',
       description:
-        'Shared Chat workbench (Main Bot). action=create/list/get/patch sessions (executor, model, permissionMode); ' +
+        'Shared Chat workbench (Main Bot). action=quickstart creates a novice-ready session (detects an installed executor, ' +
+        'keeps permissionMode=confirm) and returns the 3-step guide. action=create/list/get/patch sessions (executor, model, permissionMode); ' +
         'action=send posts a message (parsed @role:/@skill:/@requirement:/@sop:/@repo: references; `/sop <id> ...` starts ' +
         'a run; messages during an active run are queued); action=steer interrupts and pushes the text into the run ' +
         'feedback; action=files/file list and read the run artifacts for the sidebar; action=promote freezes the roles ' +
         'consulted in the chat (`@role:`) into a draft SOP with a human approval gate. permissionMode=auto-review uses ' +
         'an independent reviewer that only sees the current initiator text.',
       parameters: {
-        action: { type: 'string', enum: ['create', 'list', 'get', 'patch', 'send', 'steer', 'files', 'file', 'promote'], description: 'create (default) | list | get | patch | send | steer | files | file | promote' },
+        action: { type: 'string', enum: ['quickstart', 'create', 'list', 'get', 'patch', 'send', 'steer', 'files', 'file', 'promote'], description: 'quickstart | create (default) | list | get | patch | send | steer | files | file | promote' },
         session_id: { type: 'string', description: 'session id' },
-        sop_id: { type: 'string', description: 'promote: target SOP id' },
+        sop_id: { type: 'string', description: 'quickstart: SOP id to suggest (default backend); promote: target SOP id' },
         name: { type: 'string', description: 'promote: SOP name' },
         publish: { type: 'boolean', description: 'promote: publish immediately (default false → draft)' },
         text: { type: 'string', description: 'send/steer: message text' },
@@ -320,6 +335,15 @@ export function buildTools({ service, defineTool, output, executors } = {}) {
       async execute(args = {}) {
         const action = String(args.action ?? 'create');
         return safe(() => {
+          if (action === 'quickstart') {
+            return service.dispatch('chat.quickstart', {
+              repoPath: args.repo_path,
+              title: args.title,
+              executor: args.executor,
+              sopId: args.sop_id,
+              actor: args.actor,
+            });
+          }
           if (action === 'list') return service.dispatch('chat.list', {});
           if (action === 'get') return service.dispatch('chat.get', { sessionId: args.session_id });
           if (action === 'patch') {
@@ -558,6 +582,7 @@ export async function apply(ctx, config = {}, deps = {}) {
   const cfg = normalizePluginConfig(config);
   const service =
     deps.service ?? createTeamAgentService({
+      mode: cfg.mode,
       stateDir: cfg.state_dir,
       repoPath: cfg.repo_path,
       defaultBranch: cfg.default_branch,
@@ -570,7 +595,7 @@ export async function apply(ctx, config = {}, deps = {}) {
       ...(deps.serviceOptions ?? {}),
     });
   ctx?.logger?.info?.(
-    `${name}: configured; sandbox=${cfg.sandbox_mode} image=${cfg.image} repo=${cfg.repo_path || '(unset)'} permission=${cfg.permission_mode}`,
+    `${name}: configured; mode=${cfg.mode} sandbox=${cfg.sandbox_mode} image=${cfg.image} repo=${cfg.repo_path || '(unset)'} permission=${cfg.permission_mode}`,
   );
 
   let disposed = false;

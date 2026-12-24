@@ -20,19 +20,46 @@ directory the operator configured.
 | Sandbox | workspace host: `docker` spawns a container through the host Docker socket with the real repository bind-mounted; `local` runs against a local directory with the host toolchain; `auto` pings the socket once and falls back to local | `src/plugin/team-agent/sandbox.mjs` |
 | Human gate | a node that pauses the run, yields a `needs_review` item and attaches a decision packet (changed artifact/source pointers, verify/test exit codes, review excerpt); a human approves, reworks (with extra context, sent back to an upstream node) or rejects | `engine.mjs`, `service.mjs` |
 
+## 1.1 Novice mode (小白模式 / 新手模式)
+
+`mode: novice` is the shipped default and is meant for a first run:
+
+- **Simpler defaults**: `sandbox_mode` defaults to `local` (no Docker required); chat
+  sessions are fixed to `permissionMode: confirm` (trying to patch to `full-auto` returns
+  `TEAM_AGENT_CHAT_INVALID`). Switch to `mode: advanced` to use `auto-review` / `full-auto`,
+  `auto`/`docker` sandboxes and the full advanced surface.
+- **Guided entry**: `w2m_team_agent_status` with `action: "guide"` returns the 3-step
+  walkthrough and the single `next` action for the current state (`quickstart`, `send`,
+  `gate`, or `install-executor`).
+- **One-call quickstart**: `w2m_team_agent_chat` with `action: "quickstart"` creates a
+  ready session with the first executor found on PATH (or `codebuddy` as fallback), keeps
+  `confirm` permission, and returns `session`, `executor`, `detectedExecutors`, `welcome`
+  and the 3-step guide. `sop_id` defaults to `backend`; `repo_path` is optional if the
+  plugin already has one configured.
+- **Three steps to remember**:
+  1. `w2m_team_agent_chat {"action":"quickstart","repo_path":"<repo>"}` (or CLI
+     `w2m-team-agent quickstart --repo <repo>`)
+  2. `w2m_team_agent_chat {"action":"send","session_id":"<id>","text":"/sop backend 你的需求"}`
+     (or `w2m-team-agent chat send <id> "/sop backend 你的需求"`)
+  3. `w2m_team_agent_gate {"action":"list"}` → `packet` → `decide` with `approved`,
+     `rework` or `rejected` (or CLI `w2m-team-agent gate inbox` / `gate approve <id>`)
+- `w2m-team-agent quickstart` validates the repo directory exists before creating the
+  session; `w2m-team-agent local install` records `"mode": "novice"` in
+  `.team-agent/team-agent.json`.
+
 ## 2. Tool surface
 
 Eleven tools, registered only when the `dsh-team-agent` row is enabled:
 
 | tool | capability |
 | --- | --- |
-| `w2m_team_agent_status` | state-dir summary: runs, inbox count, chat sessions, schedules, config |
+| `w2m_team_agent_status` | state-dir summary: mode, runs, inbox count, chat sessions, schedules, config; `action=guide` returns the novice 3-step walkthrough and current `next` action |
 | `w2m_team_agent_executors` | list the ten executors and their aliases |
 | `w2m_team_agent_roles` | list / get / save roles (SOP and chat share the same definitions) |
 | `w2m_team_agent_sops` | list / get / validate / save / publish SOPs, including version history |
 | `w2m_team_agent_run` | start / advance / get / list / pause / resume / takeover / cancel a SOP run; gate list & decide; needs-review inbox and ack |
 | `w2m_team_agent_gate` | dedicated entry for the Needs review inbox: list items, fetch the decision packet (`packet`), approve / rework / reject a gate, acknowledge an item |
-| `w2m_team_agent_chat` | Chat workbench sessions: create / list / get / patch (executor, model, permission mode), send, steer, list files, read a file, `promote` (freeze consulted roles into a draft SOP + human gate) |
+| `w2m_team_agent_chat` | Chat workbench sessions: `quickstart` for a novice-ready session, create / list / get / patch (executor, model, permission mode), send, steer, list files, read a file, `promote` (freeze consulted roles into a draft SOP + human gate) |
 | `w2m_team_agent_retro` | per-run retrospective (`health` 0–100, prescriptions), list, apply a prescription back to a role or SOP as a new version |
 | `w2m_team_agent_schedule` | AI scheduled tasks over parameterized templates, template list / save / render, create / list / update / delete, and `tick` |
 | `w2m_team_agent_insights` | engineering metrics, business-domain report, token / cost ledger at list prices, export as static HTML or SVG |
@@ -125,10 +152,11 @@ the role or SOP as a new version and is idempotent (`alreadyApplied` on a second
   name: "@twinsearth/w2m-dsh-plugin/dsh-team-agent"
   disabled: true
   config:
+    mode: novice
     state_dir: ''
     repo_path: ''
     default_branch: ''
-    sandbox_mode: auto
+    sandbox_mode: local
     image: 'node:22-bookworm'
     docker_socket: ''
     permission_mode: confirm
@@ -136,20 +164,26 @@ the role or SOP as a new version and is idempotent (`alreadyApplied` on a second
     max_rollbacks: 5
 ```
 
-`normalizePluginConfig` rejects unknown enum values and falls back to defaults (`auto`, `confirm`,
-`node:22-bookworm`, `max_rollbacks: 5`). The row carries no token, secret or password field.
+`normalizePluginConfig` rejects unknown enum values. In `novice` mode the defaults are
+`sandbox_mode=local` and `permission_mode=confirm` (forced even if `full-auto` is supplied);
+in `advanced` mode the defaults are `auto` / `confirm` and `auto-review`/`full-auto` are
+honoured. Unknown mode values fall back to `novice`. The row carries no token, secret or password field.
 
 ## 8. LoopForge Local equivalent
 
+`w2m-team-agent quickstart [--repo <dir>] [--state-dir <dir>] [--sop <id>] [--executor <id>]`
+creates a novice chat session (defaulting to the `backend` SOP), detects installed executors
+and prints the 3-step guide as JSON.
 `w2m-team-agent local install --state-dir <dir> [--hosts ...]` writes the `/start-devflow`
 delivery flow into the seven supported hosts (Claude Code, CodeBuddy, Codex, Cursor, Pi, DeepSeek
-Harness, Hermes Agent) and records `.team-agent/team-agent.json`; no server is required.
-`w2m-team-agent status --state-dir <dir>` prints the state summary as JSON.
+Harness, Hermes Agent) and records `.team-agent/team-agent.json` (including `"mode": "novice"`);
+no server is required.
+`w2m-team-agent status --state-dir <dir>` prints the state summary as JSON (including `mode`).
 
 ## 9. Verification boundary
 
-- `npm run test:team-agent` — 76 tests across 4 files (core 29, engine 18, service 17, plugin 12), all
-  passing on Windows with Node 22 (also verified on macOS in the first pass).
+- `npm run test:team-agent` — 78 tests across 4 files (core 29, engine 18, service 17, plugin 14),
+  all passing on Windows with Node 22 (also verified on macOS in the first pass).
 - What was **not** exercised: a real Docker daemon (the Docker transport is covered with an injected
   socket transport; `auto`/`docker` fallback logic is tested but no container was spawned), real
   coding-CLI binaries, real GitHub/GitLab/Gitee/工蜂 network calls, and the interactive web UI. Those
