@@ -37,7 +37,7 @@ test('status reports schema, executors, permission modes and live counts', async
   assert.equal(status.executors.length, 10);
   assert.deepEqual(status.permissionModes, ['confirm', 'auto-review', 'full-auto']);
   assert.equal(status.sandbox.resolved, 'local');
-  assert.equal(status.counts.roles, 4);
+  assert.equal(status.counts.roles, 7);
   assert.equal(status.counts.sops, 4);
   assert.equal(status.counts.runs, 0);
   const executors = await service.dispatch('executors');
@@ -61,7 +61,7 @@ test('dispatch saves roles and SOPs, validates and publishes versions', async ()
   assert.equal(saved.ok, true);
   assert.equal(saved.role.version, 1);
   const listedRoles = await service.dispatch('role.list');
-  assert.equal(listedRoles.roles.length, 5);
+  assert.equal(listedRoles.roles.length, 8);
 
   const draft = await service.dispatch('sop.save', {
     id: 'security-audit',
@@ -97,7 +97,17 @@ test('run.start executes agents up to the human gate; inbox lists it; gate appro
   assert.equal(inbox.items.length, 1);
   assert.equal(inbox.items[0].kind, 'gate');
   assert.equal(inbox.items[0].nodeId, 'approve');
+  assert.ok(inbox.items[0].packet, 'inbox gate carries the decision packet');
+  assert.ok(inbox.items[0].packet.artifacts.some((item) => item.path === 'review.md'));
+  assert.ok(inbox.items[0].packet.review.excerpt.includes('produced by reviewer'));
   const gateId = inbox.items[0].gateId;
+  const packet = await service.dispatch('gate.packet', { gateId });
+  assert.equal(packet.ok, true);
+  assert.equal(packet.packet.runId, started.run.id);
+  assert.match(packet.packet.review.excerpt, /produced by reviewer/);
+  const gates = await service.dispatch('gate.list', { status: 'pending' });
+  assert.equal(gates.gates.length, 1);
+  assert.ok(gates.gates[0].packet);
 
   const approved = await service.dispatch('gate.decide', { gateId, decision: 'approved', by: 'lead', comment: 'LGTM' });
   assert.equal(approved.ok, true);
@@ -164,6 +174,10 @@ test('chat: confirm mode asks, auto-review consults the isolated reviewer, full-
   assert.match(direct.reply, /Main Bot/);
   const blocked = await service.dispatch('chat.send', { sessionId: id, text: 'git push --force', actor: 'bob' });
   assert.equal(blocked.pendingApproval.decision, 'ask');
+  const blockedMain = await service.dispatch('chat.send', { sessionId: id, text: 'git push origin main', actor: 'bob' });
+  assert.equal(blockedMain.pendingApproval.decision, 'ask');
+  const blockedMerge = await service.dispatch('chat.send', { sessionId: id, text: 'gh pr merge 12', actor: 'bob' });
+  assert.equal(blockedMerge.pendingApproval.decision, 'ask');
 });
 
 test('chat: reviewer override sees only the initiator text and @role is a read-only consult', async () => {
@@ -323,6 +337,13 @@ test('delivery: requirement → SOP run → PR created, refreshed and merged', a
   assert.ok(requests.some((request) => request.method === 'POST' && request.url.endsWith('/repos/acme/app/pulls')));
   assert.equal(requests[0].headers, undefined);
 
+  const blocked = await service.dispatch('delivery.branch.merge', { requirementId: created.requirement.id, head: 'teamagent/fix', base: 'main', title: 'Fix checkout crash', actor: 'agent:scheduler' });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.code, TEAM_AGENT_CODE.PROTECTED_BRANCH);
+  const autonomous = await service.dispatch('delivery.branch.merge', { requirementId: created.requirement.id, head: 'teamagent/fix', base: 'main', title: 'Fix checkout crash', autonomous: true });
+  assert.equal(autonomous.ok, false);
+  assert.equal(autonomous.code, TEAM_AGENT_CODE.PROTECTED_BRANCH);
+  assert.equal(requests.some((request) => request.method === 'PUT' && request.url.endsWith('/pulls/12/merge')), false);
   const merged = await service.dispatch('delivery.branch.merge', { requirementId: created.requirement.id, head: 'teamagent/fix', base: 'main', title: 'Fix checkout crash' });
   assert.equal(merged.ok, true);
   assert.equal(merged.merged, true);
@@ -393,6 +414,95 @@ test('rsi: failed run produces a retrospective whose prescription can be applied
   assert.equal(sop.sop.nodes.find((node) => node.id === 'verify').onFailure, 'build');
   const again = await service.dispatch('retro.apply', { runId: started.id, prescriptionId: prescription.id });
   assert.equal(again.alreadyApplied, true);
+});
+
+test('chat.promote freezes the roles consulted in chat into a draft SOP with a human gate', async () => {
+  const { service } = makeService();
+  const created = await service.dispatch('chat.create', { title: 'Research room', actor: 'alice' });
+  const id = created.session.id;
+  const empty = await service.dispatch('chat.promote', { sessionId: id });
+  assert.equal(empty.ok, false);
+  assert.equal(empty.code, TEAM_AGENT_CODE.CHAT_INVALID);
+
+  await service.dispatch('chat.send', { sessionId: id, text: '@role:researcher inspect the parser', actor: 'alice' });
+  await service.dispatch('chat.send', { sessionId: id, text: '@role:architect check module boundaries', actor: 'alice' });
+  const promoted = await service.dispatch('chat.promote', { sessionId: id, sopId: 'research-flow', name: 'Research flow', actor: 'alice' });
+  assert.equal(promoted.ok, true);
+  assert.equal(promoted.draft, true);
+  assert.equal(promoted.sop.id, 'research-flow');
+  assert.equal(promoted.sop.status, 'draft');
+  assert.deepEqual(promoted.roles, ['researcher', 'architect']);
+  assert.deepEqual(promoted.sop.nodes.map((node) => node.id), ['researcher', 'architect', 'approve']);
+  assert.equal(promoted.sop.nodes[0].type, 'agent');
+  assert.equal(promoted.sop.nodes[0].role, 'researcher');
+  assert.deepEqual(promoted.sop.nodes[0].produces, ['research.md']);
+  assert.equal(promoted.sop.nodes[1].onFailure, 'researcher');
+  assert.equal(promoted.sop.nodes[2].type, 'human_gate');
+  assert.equal(promoted.sop.nodes[2].onFailure, 'architect');
+  assert.match(promoted.sop.nodes[2].prompt, /测试\/校验退出码|拍板/);
+  assert.equal(promoted.session.promotedSopId, 'research-flow');
+
+  const notPublished = await service.dispatch('run.start', { sopId: 'research-flow', prompt: 'go' });
+  assert.equal(notPublished.ok, false);
+  assert.equal(notPublished.code, TEAM_AGENT_CODE.SOP_NOT_PUBLISHED);
+  await service.dispatch('sop.publish', { id: 'research-flow', version: 1 });
+  const started = await service.dispatch('run.start', { sopId: 'research-flow', prompt: 'go' });
+  assert.equal(started.ok, true);
+  assert.equal(started.run.status, 'waiting_gate');
+  const plan = await service.dispatch('gate.packet', { gateId: Object.keys(started.run.gates).find((key) => started.run.gates[key].status === 'pending') });
+  assert.equal(plan.ok, true);
+  assert.ok(plan.packet.artifacts.some((item) => item.path === 'research.md'));
+  assert.ok(plan.packet.artifacts.some((item) => item.path === 'architecture.md'));
+});
+
+test('schedule tick dedupes in-flight runs and backs off quietly at the queue watermark', async () => {
+  const { service } = makeService();
+  const job = await service.dispatch('schedule.create', { name: 'Product heartbeat', cron: '* * * * *', sopId: 'product', prompt: 'Review roadmap', maxQueued: 2 });
+  assert.equal(job.ok, true);
+  assert.equal(job.job.maxQueued, 2);
+  const firstAt = job.job.nextRunAt;
+  assert.ok(firstAt);
+  const first = await service.dispatch('schedule.tick', { at: firstAt });
+  assert.equal(first.ok, true);
+  assert.equal(first.fired.length, 1);
+  assert.equal(first.fired[0].status, 'waiting_gate');
+  assert.equal(first.skipped.length, 0);
+
+  const afterFirst = await service.dispatch('schedule.list');
+  const persisted1 = afterFirst.jobs.find((item) => item.id === job.job.id);
+  const nextAt = persisted1.nextRunAt;
+  assert.ok(nextAt > firstAt);
+  assert.equal(persisted1.runIds.length, 1);
+
+  const second = await service.dispatch('schedule.tick', { at: nextAt });
+  assert.equal(second.ok, true);
+  assert.equal(second.fired.length, 0);
+  assert.equal(second.skipped.length, 1);
+  assert.equal(second.skipped[0].jobId, job.job.id);
+  assert.equal(second.skipped[0].reason, 'duplicate_in_flight');
+  assert.equal(typeof second.skipped[0].activeRunId, 'string');
+  const afterSecond = await service.dispatch('schedule.list');
+  const persisted2 = afterSecond.jobs.find((item) => item.id === job.job.id);
+  assert.equal(persisted2.runIds.length, 1, 'a skipped duplicate never starts another run');
+  assert.equal(persisted2.lastSkipReason, 'duplicate_in_flight');
+  assert.equal(persisted2.lastError, null);
+  assert.ok(persisted2.nextRunAt > nextAt, 'nextRunAt still advances so it never refires the same minute');
+
+  const other = await service.dispatch('schedule.create', { name: 'Bug sweep', cron: '* * * * *', sopId: 'bugfix', prompt: 'Fix flaky test', maxQueued: 1 });
+  assert.equal(other.ok, true);
+  const water = await service.dispatch('schedule.tick', { at: other.job.nextRunAt });
+  assert.equal(water.ok, true);
+  assert.equal(water.fired.length, 0);
+  assert.equal(water.skipped.length, 1);
+  assert.equal(water.skipped[0].jobId, other.job.id);
+  assert.equal(water.skipped[0].reason, 'queue_watermark');
+  assert.equal(water.skipped[0].activeRuns, 1);
+  assert.equal(water.skipped[0].pendingGates, 1);
+  assert.equal(water.skipped[0].maxQueued, 1);
+
+  const invalid = await service.dispatch('schedule.create', { name: 'Bad watermark', cron: '* * * * *', sopId: 'bugfix', prompt: 'x', maxQueued: 0 });
+  assert.equal(invalid.ok, false);
+  assert.equal(invalid.code, TEAM_AGENT_CODE.SCHEDULE_INVALID);
 });
 
 test('unknown dispatch actions return a structured failure instead of throwing', async () => {

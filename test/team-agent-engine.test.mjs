@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { TEAM_AGENT_CODE, createJsonStore } from '../src/plugin/team-agent/shared.mjs';
-import { createRoleRepository } from '../src/plugin/team-agent/roles.mjs';
+import { createRoleRepository, REDLINE_FIRST_LINE } from '../src/plugin/team-agent/roles.mjs';
 import { createSopRepository } from '../src/plugin/team-agent/sop.mjs';
 import { createSandboxManager } from '../src/plugin/team-agent/sandbox.mjs';
 import { createRunEngine, summarizeRun } from '../src/plugin/team-agent/engine.mjs';
@@ -312,6 +312,91 @@ describe('TeamAgent engine: human gates', () => {
       h.cleanup();
     }
   });
+
+  it('welds the irreversible red lines to the literal first line of every agent prompt', async () => {
+    const log = [];
+    const h = makeHarness({ runAgent: passingAgent(log) });
+    try {
+      h.roleRepo.save({ id: 'custom-dev', prompt: 'custom body only', artifacts: ['custom.md'], rules: ['keep diffs small'] });
+      h.sopRepo.save(
+        {
+          id: 'redline-demo',
+          name: 'Redline demo',
+          nodes: [
+            { id: 'triage', type: 'agent', role: 'planner', produces: ['plan.md'] },
+            { id: 'custom', type: 'agent', role: 'custom-dev', dependsOn: ['triage'], produces: ['custom.md'] },
+          ],
+        },
+        { publish: true },
+      );
+      const created = await h.engine.createRun({ sopId: 'redline-demo', prompt: 'do the thing' });
+      const advanced = await h.engine.advance(created.run.id);
+      assert.equal(advanced.run.status, 'succeeded');
+      assert.equal(log.length, 2);
+      for (const entry of log) {
+        assert.equal(entry.prompt.split('\n')[0], REDLINE_FIRST_LINE, `${entry.role} prompt must start with red lines`);
+      }
+      const customPrompt = log.find((entry) => entry.role === 'custom-dev').prompt;
+      assert.match(customPrompt, /custom body only/);
+      assert.match(customPrompt, /keep diffs small/);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('assembles a human gate decision packet with artifacts, review excerpt and objective exit codes', async () => {
+    const log = [];
+    const h = makeHarness({
+      runAgent: passingAgent(log),
+      localRun: (spec) => {
+        if (spec.cmd.join(' ').includes('npm test')) {
+          return { ok: true, exitCode: 0, stdout: '12 passing', stderr: '', timedOut: false };
+        }
+        return { ok: true, exitCode: 0, stdout: 'ok', stderr: '', timedOut: false };
+      },
+    });
+    try {
+      h.sopRepo.save(
+        {
+          id: 'packet-demo',
+          name: 'Packet demo',
+          nodes: [
+            { id: 'check', type: 'agent', role: 'tester', produces: ['test-report.md'], verify: [{ name: 'unit', cmd: 'npm test' }] },
+            { id: 'review', type: 'agent', role: 'reviewer', dependsOn: ['check'], produces: ['review.md'], onFailure: 'check' },
+            { id: 'approve', type: 'human_gate', dependsOn: ['review'], prompt: 'Approve the packet', onFailure: 'review' },
+          ],
+        },
+        { publish: true },
+      );
+      const created = await h.engine.createRun({ sopId: 'packet-demo', prompt: 'ship the packet' });
+      const stopped = await h.engine.advance(created.run.id);
+      assert.equal(stopped.run.status, 'waiting_gate');
+      const gate = stopped.gate;
+      assert.ok(gate.packet, 'gate carries the decision packet');
+      assert.equal(gate.packet.runId, created.run.id);
+      assert.equal(gate.packet.gateNodeId, 'approve');
+      assert.ok(gate.packet.artifacts.some((item) => item.nodeId === 'check' && item.path === 'test-report.md'));
+      assert.ok(gate.packet.changedFiles.includes('review/review.md'));
+      assert.match(gate.packet.review.excerpt, /PASS/);
+      const verifyEvidence = gate.packet.tests.find((item) => item.cmd === 'npm test');
+      assert.ok(verifyEvidence, 'verify command appears in packet evidence');
+      assert.equal(verifyEvidence.exitCode, 0);
+      assert.equal(verifyEvidence.ok, true);
+      assert.equal(verifyEvidence.tokens, 0);
+      assert.equal(stopped.run.totals.scriptCalls, 1);
+      assert.equal(stopped.run.nodes.check.verify[0].stdout, '12 passing');
+
+      const listed = await h.engine.listGates({ status: 'pending' });
+      assert.equal(listed.gates.length, 1);
+      assert.equal(listed.gates[0].packet.tests[0].cmd, 'npm test');
+      const fetched = await h.engine.getGatePacket(gate.id);
+      assert.equal(fetched.ok, true);
+      assert.equal(fetched.packet.runId, created.run.id);
+      assert.equal(fetched.packet.review.path, 'review.md');
+    } finally {
+      h.cleanup();
+    }
+  });
 });
 
 describe('TeamAgent engine: script, preview and sub-SOP nodes', () => {
@@ -358,6 +443,74 @@ describe('TeamAgent engine: script, preview and sub-SOP nodes', () => {
       assert.equal(advanced.run.status, 'failed');
       assert.equal(advanced.run.error.code, TEAM_AGENT_CODE.SCRIPT_FAILED);
       assert.match(advanced.run.error.detail, /lint error/);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('judges node verify commands only by exit code: non-zero fails, retry feeds the evidence back and passes', async () => {
+    let mode = 'reject';
+    let verifyCalls = 0;
+    const prompts = [];
+    const h = makeHarness({
+      runAgent: async ({ role, prompt, workspace }) => {
+        prompts.push(prompt);
+        for (const artifact of role.artifacts ?? []) writeFileSync(join(workspace.mountPath, artifact), '# report\n');
+        return { ok: true, exitCode: 0, stdout: 'done', stderr: '', timedOut: false };
+      },
+      localRun: (spec) => {
+        if (spec.cmd.join(' ').includes('npm test')) {
+          verifyCalls += 1;
+          if (mode === 'reject') return { ok: false, exitCode: 3, stdout: '', stderr: '3 tests failed', timedOut: false };
+          if (mode === 'flaky' && verifyCalls === 1) return { ok: false, exitCode: 2, stdout: '', stderr: 'flaky test', timedOut: false };
+          return { ok: true, exitCode: 0, stdout: 'all green', stderr: '', timedOut: false };
+        }
+        return { ok: true, exitCode: 0, stdout: 'ok', stderr: '', timedOut: false };
+      },
+    });
+    try {
+      h.sopRepo.save(
+        {
+          id: 'verify-demo',
+          name: 'Verify demo',
+          nodes: [{ id: 'check', type: 'agent', role: 'tester', produces: ['test-report.md'], verify: ['npm test'] }],
+        },
+        { publish: true },
+      );
+      const failing = await h.engine.createRun({ sopId: 'verify-demo', prompt: 'verify it' });
+      const failed = await h.engine.advance(failing.run.id);
+      assert.equal(failed.run.status, 'failed');
+      assert.equal(failed.run.error.code, TEAM_AGENT_CODE.VERIFY_FAILED);
+      assert.equal(failed.run.nodes.check.verify[0].exitCode, 3);
+      assert.equal(failed.run.nodes.check.verify[0].ok, false);
+      assert.equal(failed.run.testEvidence[0].tokens, 0);
+      assert.equal(failed.run.totals.scriptCalls, 1);
+      assert.match(prompts[0], /# Objective verification/);
+      assert.match(prompts[0], /npm test/);
+
+      mode = 'flaky';
+      verifyCalls = 0;
+      prompts.length = 0;
+      h.sopRepo.save(
+        {
+          id: 'verify-retry',
+          name: 'Verify retry',
+          nodes: [{ id: 'check', type: 'agent', role: 'tester', produces: ['test-report.md'], verify: ['npm test'], maxRetries: 1 }],
+        },
+        { publish: true },
+      );
+      const retrying = await h.engine.createRun({ sopId: 'verify-retry', prompt: 'verify and heal' });
+      const healed = await h.engine.advance(retrying.run.id);
+      assert.equal(healed.run.status, 'succeeded');
+      assert.equal(healed.run.nodes.check.attempts, 2);
+      assert.equal(healed.run.nodes.check.verify[0].ok, true);
+      assert.equal(healed.run.nodes.check.verify[0].exitCode, 0);
+      assert.equal(healed.run.totals.scriptCalls, 2);
+      assert.equal(healed.run.testEvidence.length, 2);
+      assert.equal(healed.run.testEvidence[0].ok, false);
+      assert.equal(healed.run.testEvidence[1].ok, true);
+      assert.match(prompts[1], /# Previous attempt failed/);
+      assert.match(prompts[1], /TEAM_AGENT_VERIFY_FAILED/);
     } finally {
       h.cleanup();
     }

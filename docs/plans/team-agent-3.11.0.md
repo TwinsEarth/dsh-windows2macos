@@ -18,7 +18,7 @@ TeamAgent 子插件与接线，不改动既有 21 个工具行为、不发布、
 | --- | --- |
 | `src/plugin/team-agent/shared.mjs` | 错误码、JSON 文件存储、id、时间 |
 | `src/plugin/team-agent/executors.mjs` | 10 个执行器定义与别名归一 |
-| `src/plugin/team-agent/roles.mjs` | 角色模型与 4 个内置角色 |
+| `src/plugin/team-agent/roles.mjs` | 角色模型与 7 个单一职责内置角色、红线首行提示词合成 |
 | `src/plugin/team-agent/sop.mjs` | SOP 模型、4 个内置 SOP、validate、render |
 | `src/plugin/team-agent/sandbox.mjs` | Docker Socket transport、local runner、auto 选择 |
 | `src/plugin/team-agent/engine.mjs` | DAG 调度、产物门禁、回退、human gate、sub_sop、pause/resume/takeover |
@@ -47,10 +47,11 @@ TeamAgent 子插件与接线，不改动既有 21 个工具行为、不发布、
 | 阶段 | 内容 | 验收 |
 | --- | --- | --- |
 | P1 | 核心模型（shared / executors / roles / sop / sandbox / chat / schedule） | `team-agent-core.test.mjs` 29 通过 |
-| P2 | 引擎（DAG、回退、gate、sub_sop、script、preview、产物快照） | `team-agent-engine.test.mjs` 15 通过 |
-| P3 | 服务层（dispatch、chat 权限、rsi、schedule、delivery、insights） | `team-agent-service.test.mjs` 15 通过 |
+| P2 | 引擎（DAG、回退、gate 决策包、sub_sop、script、preview、verify 退出码、产物快照） | `team-agent-engine.test.mjs` 18 通过 |
+| P3 | 服务层（dispatch、chat 权限与 promote、rsi、schedule 查重/水位、delivery 保护分支、insights） | `team-agent-service.test.mjs` 17 通过 |
 | P4 | 插件与 CLI（11 工具、config 归一、patch 行、local install 7 宿主） | `team-agent-plugin.test.mjs` 12 通过 |
 | P5 | 接线、文档、发布门禁 | `claims` / `accepted-orphans` / `teams-plugin` / `release-check` 通过 |
+| P6 | LoopForge v3.11.0 六条落地经验收尾（chat.promote、单一职责角色、红线首行+合入护栏、tick 查重+水位、verify 0 Token 门禁、gate 决策包） | 全套 76 测试通过；`release-check check` GREEN |
 
 ## 5. 测试驱动修掉的缺陷
 

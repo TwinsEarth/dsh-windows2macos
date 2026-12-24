@@ -181,7 +181,7 @@ describe('dsh-team-agent tools', () => {
 
     const roles = json(await byName.w2m_team_agent_roles.execute({}));
     assert.equal(roles.ok, true);
-    assert.equal(roles.roles.length, 4);
+    assert.equal(roles.roles.length, 7);
     const saved = json(
       await byName.w2m_team_agent_roles.execute({
         action: 'save',
@@ -211,10 +211,16 @@ describe('dsh-team-agent tools', () => {
     const gates = json(await byName.w2m_team_agent_gate.execute({ action: 'list' }));
     assert.equal(gates.gates.length, 1);
     const gateId = gates.gates[0].gateId;
+    assert.ok(gates.gates[0].packet, 'gate list carries the decision packet');
 
     const inbox = json(await byName.w2m_team_agent_status.execute({ action: 'inbox' }));
     assert.equal(inbox.count, 1);
     assert.equal(inbox.items[0].kind, 'gate');
+    assert.ok(inbox.items[0].packet);
+    const packet = json(await byName.w2m_team_agent_gate.execute({ action: 'packet', gate_id: gateId }));
+    assert.equal(packet.ok, true);
+    assert.ok(packet.packet.artifacts.some((item) => item.path === 'plan.md'));
+    assert.ok(packet.packet.artifacts.some((item) => item.path === 'review.md'));
 
     const bad = json(await byName.w2m_team_agent_gate.execute({ action: 'decide', gate_id: gateId, decision: 'maybe' }));
     assert.equal(bad.ok, false);
@@ -256,6 +262,13 @@ describe('dsh-team-agent tools', () => {
     assert.equal(read.ok, true);
     const listed = json(await byName.w2m_team_agent_chat.execute({ action: 'list' }));
     assert.equal(listed.sessions.length, 1);
+    const promoted = json(
+      await byName.w2m_team_agent_chat.execute({ action: 'promote', session_id: sessionId, sop_id: 'promoted-from-chat', name: 'Promoted flow' }),
+    );
+    assert.equal(promoted.ok, true);
+    assert.equal(promoted.sop.status, 'draft');
+    assert.equal(promoted.sop.nodes[promoted.sop.nodes.length - 1].type, 'human_gate');
+    assert.ok(promoted.sop.nodes.some((node) => node.role === 'planner' && node.type === 'agent'));
   });
 
   it('schedule, insights and delivery tools round-trip through the service', async () => {
@@ -279,8 +292,9 @@ describe('dsh-team-agent tools', () => {
     assert.equal(template.ok, true);
     const rendered = json(await byName.w2m_team_agent_schedule.execute({ action: 'template_render', id: template.template.id, params: { repo: 'w2m' } }));
     assert.equal(rendered.prompt, 'Audit w2m');
-    const job = json(await byName.w2m_team_agent_schedule.execute({ action: 'create', name: 'Daily audit', cron: '0 3 * * *', template_id: template.template.id, params: { repo: 'w2m' } }));
+    const job = json(await byName.w2m_team_agent_schedule.execute({ action: 'create', name: 'Daily audit', cron: '0 3 * * *', template_id: template.template.id, params: { repo: 'w2m' }, max_queued: 2 }));
     assert.equal(job.ok, true);
+    assert.equal(job.job.maxQueued, 2);
     const listed = json(await byName.w2m_team_agent_schedule.execute({ action: 'list' }));
     assert.equal(listed.jobs.length, 1);
 
@@ -314,6 +328,17 @@ describe('dsh-team-agent tools', () => {
     assert.equal(tracked.ok, true);
     assert.equal(tracked.delivery.number, 7);
     assert.ok(requests.some((request) => request.method === 'POST' && request.url.endsWith('/pulls')));
+    const agentMerge = json(
+      await byName.w2m_team_agent_delivery.execute({
+        action: 'branch_merge',
+        requirement_id: requirement.requirement.id,
+        head: 'teamagent/fix',
+        base: 'main',
+        actor: 'agent:scheduler',
+      }),
+    );
+    assert.equal(agentMerge.ok, false);
+    assert.equal(agentMerge.code, 'TEAM_AGENT_PROTECTED_BRANCH');
     const bad = json(await byName.w2m_team_agent_delivery.execute({ action: 'pull_track', requirement_id: 'missing', head: 'x' }));
     assert.equal(bad.ok, false);
     const unknown = json(await byName.w2m_team_agent_delivery.execute({ action: 'nonsense' }));
@@ -377,6 +402,6 @@ describe('LoopForge Local CLI', () => {
     const payload = json(result.stdout);
     assert.equal(payload.ok, true);
     assert.equal(payload.schema, 'w2m.team-agent/1');
-    assert.equal(payload.counts.roles, 4);
+    assert.equal(payload.counts.roles, 7);
   });
 });

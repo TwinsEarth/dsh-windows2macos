@@ -15,6 +15,8 @@ const PROVIDER_PATTERNS = [
   { provider: 'gongfeng', pattern: /(?<host>git\.(?:woa\.com|code\.oa\.com|tencent\.com))[:/](?<owner>.+?)\/(?<repo>[^/#?]+?)(?:\.git)?(?:[/#?].*)?$/i },
 ];
 
+export const PROTECTED_BRANCHES = Object.freeze(['main', 'master']);
+
 export function parseRemote(url) {
   if (typeof url !== 'string' || url.trim() === '') return fail(TEAM_AGENT_CODE.DELIVERY_INVALID, 'remote url is required');
   const value = url.trim();
@@ -326,10 +328,16 @@ export function createDeliveryService({ store, engine, now = () => new Date().to
     return { ok: true, requirement, delivery, pr: status.pr };
   }
 
-  async function mergeBranch({ requirementId, head, base = 'main', title, body = '' } = {}) {
+  async function mergeBranch({ requirementId, head, base = 'main', title, body = '', actor = null, autonomous = false } = {}) {
     const loaded = getRequirement(requirementId);
     if (!loaded.ok) return loaded;
     const requirement = loaded.requirement;
+    // Irreversible red line: an autonomous/agent actor may open a PR/MR but never merge into a
+    // protected branch; that final merge is reserved for a human decision.
+    const agentActor = typeof actor === 'string' && /^(agent|bot|system)[:_-]/i.test(actor);
+    if (PROTECTED_BRANCHES.includes(String(base).toLowerCase()) && (agentActor || autonomous === true)) {
+      return fail(TEAM_AGENT_CODE.PROTECTED_BRANCH, `actor ${actor ?? 'autonomous'} cannot merge into protected branch ${base}; a human must approve`);
+    }
     const adapter = adapterFor(requirement);
     if (adapter.ok === false) return adapter;
     if (!head) return fail(TEAM_AGENT_CODE.DELIVERY_INVALID, 'head branch is required');

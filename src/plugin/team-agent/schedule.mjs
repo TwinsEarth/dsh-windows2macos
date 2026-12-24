@@ -163,14 +163,22 @@ function slugify(name) {
   return /^[a-z][a-z0-9-]{1,47}$/.test(slug) ? slug.slice(0, 48) : `tpl-${newId('x').slice(2, 10)}`;
 }
 
-export function createScheduleService({ store, engine, now = () => new Date().toISOString(), repoPath = '' } = {}) {
+export function createScheduleService({ store, engine, now = () => new Date().toISOString(), repoPath = '', maxInFlight = 3, maxQueued = 3 } = {}) {
   if (!store) throw new TypeError('store is required');
   if (!engine) throw new TypeError('engine is required');
+  const ACTIVE_RUN_STATUS = new Set(['running', 'waiting_gate', 'waiting_child', 'paused']);
   const stamp = () => (typeof now === 'function' ? now() : new Date().toISOString());
   const nowDate = () => {
     const value = now();
     return value instanceof Date ? value : new Date(value);
   };
+
+  function normalizeMaxQueued(value, fallback) {
+    if (value === undefined) return fallback;
+    const num = Number(value);
+    if (!Number.isInteger(num) || num < 1 || num > 20) return null;
+    return num;
+  }
 
   // ------------------------------------------------------------ templates market
 
@@ -281,6 +289,8 @@ export function createScheduleService({ store, engine, now = () => new Date().to
     }
     if (!/^[a-z][a-z0-9-]{1,47}$/.test(sopId)) return fail(TEAM_AGENT_CODE.SCHEDULE_INVALID, 'sopId is required');
     if (prompt === '') return fail(TEAM_AGENT_CODE.SCHEDULE_INVALID, 'prompt or templateId is required');
+    const jobMaxQueued = normalizeMaxQueued(input.maxQueued, maxQueued);
+    if (jobMaxQueued === null) return fail(TEAM_AGENT_CODE.SCHEDULE_INVALID, 'maxQueued must be an integer 1..20');
     const next = nextFireTime(cron, nowDate());
     const job = {
       id: typeof input.id === 'string' && isValidId(input.id) ? input.id : newId('sched'),
@@ -293,9 +303,12 @@ export function createScheduleService({ store, engine, now = () => new Date().to
       params: isPlainObject(input.params) ? input.params : {},
       repoPath: typeof input.repoPath === 'string' ? input.repoPath : repoPath,
       enabled: input.enabled !== false,
+      maxQueued: jobMaxQueued,
       runIds: [],
       lastRunAt: null,
       lastError: null,
+      lastSkippedAt: null,
+      lastSkipReason: null,
       nextRunAt: next ? next.toISOString() : null,
       createdAt: stamp(),
       updatedAt: stamp(),
@@ -336,6 +349,11 @@ export function createScheduleService({ store, engine, now = () => new Date().to
     if (patch.enabled !== undefined) job.enabled = Boolean(patch.enabled);
     if (patch.prompt !== undefined) job.prompt = String(patch.prompt);
     if (patch.repoPath !== undefined) job.repoPath = String(patch.repoPath);
+    if (patch.maxQueued !== undefined) {
+      const jobMaxQueued = normalizeMaxQueued(patch.maxQueued, null);
+      if (jobMaxQueued === null) return fail(TEAM_AGENT_CODE.SCHEDULE_INVALID, 'maxQueued must be an integer 1..20');
+      job.maxQueued = jobMaxQueued;
+    }
     return saveJob(job);
   }
 
@@ -346,13 +364,38 @@ export function createScheduleService({ store, engine, now = () => new Date().to
     return { ok: true, id };
   }
 
-  /** Fire every enabled job whose nextRunAt is due. Returns the runs it started. */
+  /**
+   * Fire every enabled job whose nextRunAt is due. Before doing anything each job is checked
+   * against the in-flight queue: if the same job (or the same SOP + prompt) already has an active
+   * run it is a duplicate, and if the queue watermark is reached the job backs off silently —
+   * nextRunAt still advances so it never refires for the same minute.
+   */
   async function tick(at) {
     const current = at instanceof Date ? at : at ? new Date(at) : nowDate();
     const currentIso = current.toISOString();
     const listed = listJobs();
     const fired = [];
+    const skipped = [];
     const errors = [];
+    let activeRuns = [];
+    let pendingGates = [];
+    try {
+      const runsListed = await engine.listRuns({});
+      activeRuns = runsListed.ok ? runsListed.runs.filter((entry) => ACTIVE_RUN_STATUS.has(entry.status)) : [];
+      const gatesListed = await engine.listGates({ status: 'pending' });
+      pendingGates = gatesListed.ok ? gatesListed.gates : [];
+    } catch {
+      activeRuns = [];
+      pendingGates = [];
+    }
+    const recordSkip = (job, reason, detail = {}) => {
+      job.lastSkippedAt = currentIso;
+      job.lastSkipReason = reason;
+      const next = nextFireTime(job.cron, current);
+      job.nextRunAt = next ? next.toISOString() : null;
+      saveJob(job);
+      skipped.push({ jobId: job.id, reason, ...detail });
+    };
     for (const job of listed.jobs) {
       if (!job.enabled) continue;
       if (job.deletedAt) continue;
@@ -366,11 +409,31 @@ export function createScheduleService({ store, engine, now = () => new Date().to
           if (!rendered.ok) throw new Error(rendered.detail ?? 'template render failed');
           prompt = rendered.prompt;
         }
+        // 1. Dedupe: the same schedule already in flight, or an active run of the same SOP + prompt.
+        const duplicate = activeRuns.find(
+          (run) => run.scheduleId === job.id || (run.sopId === job.sopId && run.promptPreview === prompt.slice(0, 200)),
+        );
+        if (duplicate) {
+          recordSkip(job, 'duplicate_in_flight', { activeRunId: duplicate.id });
+          continue;
+        }
+        // 2. Queue watermark: active runs or pending human gates are already at the ceiling.
+        const jobWatermark = Number.isInteger(job.maxQueued) ? job.maxQueued : maxQueued;
+        if (activeRuns.length >= maxInFlight || activeRuns.length >= jobWatermark || pendingGates.length >= jobWatermark) {
+          recordSkip(job, 'queue_watermark', {
+            activeRuns: activeRuns.length,
+            pendingGates: pendingGates.length,
+            maxQueued: jobWatermark,
+          });
+          continue;
+        }
         const created = await engine.createRun({
           sopId: job.sopId,
           prompt,
           title: `${job.name} @ ${currentIso}`,
           repoPath: job.repoPath,
+          scheduleId: job.id,
+          actor: 'agent:scheduler',
         });
         if (!created.ok) throw new Error(`${created.code}: ${created.detail ?? ''}`);
         const advanced = await engine.advance(created.run.id);
@@ -380,7 +443,17 @@ export function createScheduleService({ store, engine, now = () => new Date().to
         const next = nextFireTime(job.cron, current);
         job.nextRunAt = next ? next.toISOString() : null;
         saveJob(job);
-        fired.push({ jobId: job.id, runId: created.run.id, status: advanced.ok ? advanced.run.status : created.run.status });
+        const status = advanced.ok ? advanced.run.status : created.run.status;
+        fired.push({ jobId: job.id, runId: created.run.id, status });
+        if (ACTIVE_RUN_STATUS.has(status)) {
+          activeRuns.push({
+            id: created.run.id,
+            status,
+            scheduleId: job.id,
+            sopId: job.sopId,
+            promptPreview: prompt.slice(0, 200),
+          });
+        }
       } catch (error) {
         job.lastError = error instanceof Error ? error.message : String(error);
         job.lastRunAt = currentIso;
@@ -390,7 +463,7 @@ export function createScheduleService({ store, engine, now = () => new Date().to
         errors.push({ jobId: job.id, detail: job.lastError });
       }
     }
-    return { ok: errors.length === 0, fired, errors, at: currentIso };
+    return { ok: errors.length === 0, fired, skipped, errors, at: currentIso };
   }
 
   return {

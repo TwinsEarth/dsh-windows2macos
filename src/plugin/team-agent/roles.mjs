@@ -1,8 +1,10 @@
 /**
  * TeamAgent roles: a reusable agent definition = prompt + executor + model + rules + skills +
- * MCP tools + artifacts + gates. Four builtin roles cover the planning → implementation → test →
- * review chain; every save appends an immutable version so a SOP run can be reproduced against
- * the exact role text it ran with.
+ * MCP tools + artifacts + gates. Seven builtin roles keep a single responsibility each: planning,
+ * implementation, tests, review, research, architecture guard and conflict resolution.
+ *
+ * Every prompt handed to an executor starts with the irreversible red lines (no merge, no issue
+ * close, no direct push to main, never touch a colleague's branch), so no role edit can erase them.
  */
 
 import { TEAM_AGENT_CODE, clampText, fail, isPlainObject } from './shared.mjs';
@@ -10,6 +12,24 @@ import { isExecutorId, listExecutors } from './executors.mjs';
 
 export const ROLE_ID_PATTERN = /^[a-z][a-z0-9-]{1,47}$/;
 export const GATE_KINDS = Object.freeze(['artifact', 'command', 'review']);
+export const ROLE_REDLINES = Object.freeze([
+  '不合入（不执行 merge / squash / 直接合并 PR/MR）',
+  '不关单（不关闭 issue / PR / MR）',
+  '不直推 main（不 push 到 main / master 或受保护分支）',
+  '不碰同事分支（只操作自己的 feature 分支）',
+]);
+export const REDLINE_FIRST_LINE = `不可逆红线（最高优先级，任何情况下不得违反）：${ROLE_REDLINES.join('、')}。`;
+
+/** Role prompt whose literal first line is always the irreversible red lines. */
+export function composeRolePrompt(role) {
+  const prompt = typeof role?.prompt === 'string' ? role.prompt.trim() : '';
+  const lines = [REDLINE_FIRST_LINE];
+  if (prompt !== '') lines.push('', prompt);
+  if (Array.isArray(role?.rules) && role.rules.length > 0) {
+    lines.push('', '# Rules', ...role.rules.map((rule) => `- ${rule}`));
+  }
+  return lines.join('\n');
+}
 
 function isSafeRelPath(value) {
   if (typeof value !== 'string' || value.trim() === '') return false;
@@ -63,6 +83,7 @@ export function validateRole(input, { now } = {}) {
       id,
       name,
       description: typeof input.description === 'string' ? input.description : '',
+      focus: typeof input.focus === 'string' ? input.focus.trim() : '',
       prompt: clampText(prompt, 16_000),
       executor,
       model,
@@ -88,6 +109,7 @@ export function builtinRoles(now) {
       id: 'planner',
       name: 'Planner',
       description: 'Turns a requirement into an implementation plan with acceptance criteria.',
+      focus: '方案',
       prompt:
         'You are the planning role. Read the requirement and the repository, then write plan.md with ' +
         'scope, affected files, step-by-step approach, risks and acceptance criteria. Do not edit code.',
@@ -99,6 +121,7 @@ export function builtinRoles(now) {
       id: 'implementer',
       name: 'Implementer',
       description: 'Implements the plan in the repository and records what changed.',
+      focus: '实现',
       prompt:
         'You are the implementation role. Follow plan.md, make the smallest correct change in the ' +
         'repository, then write implementation.md listing every changed file and how it was verified.',
@@ -110,6 +133,7 @@ export function builtinRoles(now) {
       id: 'tester',
       name: 'Tester',
       description: 'Runs the project test suite and records an objective test report.',
+      focus: '补单测',
       prompt:
         'You are the testing role. Run the repository test suite, fix nothing silently, and write ' +
         'test-report.md with the exact commands, pass/fail counts and any failing output.',
@@ -121,6 +145,7 @@ export function builtinRoles(now) {
       id: 'reviewer',
       name: 'Reviewer',
       description: 'Reviews the change against the plan and writes a review verdict.',
+      focus: '初审',
       prompt:
         'You are the review role. Compare the change with plan.md and the acceptance criteria, then ' +
         'write review.md with blocking findings, non-blocking notes and a PASS/FAIL verdict.',
@@ -128,9 +153,46 @@ export function builtinRoles(now) {
       artifacts: ['review.md'],
       gates: [{ kind: 'artifact', path: 'review.md' }],
     },
+    {
+      id: 'researcher',
+      name: 'Researcher',
+      description: 'Investigates the codebase and writes findings only; never edits code.',
+      focus: '调研',
+      prompt:
+        'You are the research role. Only read the repository and the requirement, locate the relevant ' +
+        'modules, call sites and prior constraints, then write research.md with findings and pointers. Do not edit code.',
+      executor: 'codebuddy',
+      artifacts: ['research.md'],
+      gates: [{ kind: 'artifact', path: 'research.md' }],
+    },
+    {
+      id: 'architect',
+      name: 'Architect',
+      description: 'Guards module boundaries and records architecture decisions without writing code.',
+      focus: '守架构',
+      prompt:
+        'You are the architecture guard role. Check the plan and change against the documented module ' +
+        'boundaries and dependency direction, then write architecture.md with violations and required fixes. Do not edit code.',
+      executor: 'codebuddy',
+      artifacts: ['architecture.md'],
+      gates: [{ kind: 'artifact', path: 'architecture.md' }],
+    },
+    {
+      id: 'conflict-resolver',
+      name: 'Conflict Resolver',
+      description: 'Resolves merge conflicts and records every decision; never merges or pushes.',
+      focus: '解冲突',
+      prompt:
+        'You are the conflict resolution role. Resolve only the reported merge conflicts inside the ' +
+        'working tree and write conflict-report.md listing each file and decision. Never commit, merge, push or close issues.',
+      executor: 'codebuddy',
+      artifacts: ['conflict-report.md'],
+      gates: [{ kind: 'artifact', path: 'conflict-report.md' }],
+    },
   ];
   return specs.map((spec) => ({
     ...spec,
+    focus: spec.focus ?? '',
     model: '',
     effort: '',
     rules: [],
@@ -214,6 +276,7 @@ export function createRoleRepository({ store, now, builtins } = {}) {
         id: role.id,
         name: role.name,
         description: role.description,
+        focus: role.focus ?? '',
         executor: role.executor,
         model: role.model,
         version: role.version,

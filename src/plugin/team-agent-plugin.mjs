@@ -164,8 +164,9 @@ export function buildTools({ service, defineTool, output, executors } = {}) {
     defineTool({
       name: 'w2m_team_agent_roles',
       description:
-        'Manage TeamAgent roles: a role = prompt + executor + model + rules + skills + MCP tools + artifacts + gates. ' +
-        'action=list returns all roles (4 builtin: planner, implementer, tester, reviewer); action=get returns one ' +
+        'Manage TeamAgent roles: a role = single-responsibility prompt + executor + model + rules + skills + MCP tools + artifacts + gates. ' +
+        'Every composed prompt starts with the irreversible red lines (no merge, no issue close, no direct push to main, never touch a colleague branch). ' +
+        'action=list returns all roles (7 builtin: planner, implementer, tester, reviewer, researcher, architect, conflict-resolver); action=get returns one ' +
         '(optionally a version); action=save validates and appends a new immutable version; action=versions lists versions.',
       parameters: {
         action: { type: 'string', enum: ['list', 'get', 'save', 'versions'], description: 'list (default) | get | save | versions' },
@@ -190,7 +191,7 @@ export function buildTools({ service, defineTool, output, executors } = {}) {
       name: 'w2m_team_agent_sops',
       description:
         'Manage TeamAgent SOPs (DAG workflows with agent / script / human_gate / sub_sop / preview nodes, declared ' +
-        'artifacts, upstream rollback edges, validation, version history and publish pointer). action=list, get ' +
+        'artifacts, `verify` exit-code commands on agent/script nodes, upstream rollback edges, validation, version history and publish pointer). action=list, get ' +
         '(latest or version or published:true), validate, save (new version; publish defaults true), publish, versions. ' +
         'Four builtin SOPs ship: backend, frontend, bugfix, product.',
       parameters: {
@@ -267,12 +268,13 @@ export function buildTools({ service, defineTool, output, executors } = {}) {
     defineTool({
       name: 'w2m_team_agent_gate',
       description:
-        'Human gate control. action=list lists gates (default pending); action=decide resolves a pending gate with ' +
+        'Human gate control. action=list lists gates (default pending); action=packet returns the decision packet ' +
+        '(changed artifacts/source pointers, verify/test exit codes, review excerpt) for a gate; action=decide resolves a pending gate with ' +
         'decision=approved (continue), rework (roll back to the gate node onFailure target with the comment as ' +
         'feedback) or rejected (fail the run). Deciding a gate on a sub-SOP run also advances its parent run.',
       parameters: {
-        action: { type: 'string', enum: ['list', 'decide'], description: 'list (default) | decide' },
-        gate_id: { type: 'string', description: 'decide: gate id' },
+        action: { type: 'string', enum: ['list', 'packet', 'decide'], description: 'list (default) | packet | decide' },
+        gate_id: { type: 'string', description: 'packet/decide: gate id' },
         decision: { type: 'string', enum: ['approved', 'rework', 'rejected'], description: 'decide: approved | rework | rejected' },
         comment: { type: 'string', description: 'decide: reviewer comment (used as feedback on rework)' },
         status: { type: 'string', description: 'list: gate status filter (default pending; "all" for every status)' },
@@ -283,6 +285,7 @@ export function buildTools({ service, defineTool, output, executors } = {}) {
         const action = String(args.action ?? 'list');
         return safe(() => {
           if (action === 'decide') return service.dispatch('gate.decide', { gateId: args.gate_id, decision: args.decision, comment: args.comment, by: args.by });
+          if (action === 'packet') return service.dispatch('gate.packet', { gateId: args.gate_id });
           return service.dispatch('gate.list', { status: args.status === 'all' ? undefined : args.status ?? 'pending' });
         });
       },
@@ -294,11 +297,15 @@ export function buildTools({ service, defineTool, output, executors } = {}) {
         'Shared Chat workbench (Main Bot). action=create/list/get/patch sessions (executor, model, permissionMode); ' +
         'action=send posts a message (parsed @role:/@skill:/@requirement:/@sop:/@repo: references; `/sop <id> ...` starts ' +
         'a run; messages during an active run are queued); action=steer interrupts and pushes the text into the run ' +
-        'feedback; action=files/file list and read the run artifacts for the sidebar. permissionMode=auto-review uses ' +
+        'feedback; action=files/file list and read the run artifacts for the sidebar; action=promote freezes the roles ' +
+        'consulted in the chat (`@role:`) into a draft SOP with a human approval gate. permissionMode=auto-review uses ' +
         'an independent reviewer that only sees the current initiator text.',
       parameters: {
-        action: { type: 'string', enum: ['create', 'list', 'get', 'patch', 'send', 'steer', 'files', 'file'], description: 'create (default) | list | get | patch | send | steer | files | file' },
+        action: { type: 'string', enum: ['create', 'list', 'get', 'patch', 'send', 'steer', 'files', 'file', 'promote'], description: 'create (default) | list | get | patch | send | steer | files | file | promote' },
         session_id: { type: 'string', description: 'session id' },
+        sop_id: { type: 'string', description: 'promote: target SOP id' },
+        name: { type: 'string', description: 'promote: SOP name' },
+        publish: { type: 'boolean', description: 'promote: publish immediately (default false → draft)' },
         text: { type: 'string', description: 'send/steer: message text' },
         author: { type: 'string', description: 'send/steer: display author' },
         actor: { type: 'string', description: 'send/steer: initiator identity used by permission review' },
@@ -325,6 +332,15 @@ export function buildTools({ service, defineTool, output, executors } = {}) {
           if (action === 'steer') return service.dispatch('chat.steer', { sessionId: args.session_id, text: args.text, author: args.author, actor: args.actor });
           if (action === 'files') return service.dispatch('chat.files', { sessionId: args.session_id });
           if (action === 'file') return service.dispatch('chat.file', { sessionId: args.session_id, path: args.path });
+          if (action === 'promote') {
+            return service.dispatch('chat.promote', {
+              sessionId: args.session_id,
+              sopId: args.sop_id,
+              name: args.name,
+              publish: boolParam(args.publish),
+              actor: args.actor,
+            });
+          }
           return service.dispatch('chat.create', {
             title: args.title,
             executor: args.executor,
@@ -365,7 +381,8 @@ export function buildTools({ service, defineTool, output, executors } = {}) {
       description:
         'Scheduled agent tasks and the versioned parameterised template market. template_save / template_list / ' +
         'template_render manage templates ({{param}} placeholders, required params); create / list / update / delete ' +
-        'manage cron jobs (5-field cron); tick fires every enabled job whose nextRunAt is due and starts its SOP run.',
+        'manage cron jobs (5-field cron); tick fires every enabled job whose nextRunAt is due and starts its SOP run. ' +
+        'tick dedupes in-flight runs per job and backs off silently when the queue watermark (maxQueued active runs or pending gates) is reached.',
       parameters: {
         action: {
           type: 'string',
@@ -384,6 +401,7 @@ export function buildTools({ service, defineTool, output, executors } = {}) {
         template: { type: 'object', additionalProperties: true, description: 'template_save: {name,description,sopId,promptTemplate,params,cron}' },
         template_params: { type: 'array', items: { type: 'object', additionalProperties: true }, description: 'template_save: param declarations [{name,required,default,description}]' },
         enabled: { type: 'boolean', description: 'create/update: enable or disable the job' },
+        max_queued: { type: 'number', description: 'create/update: queue watermark (active runs / pending gates) 1..20, default 3' },
         repo_path: { type: 'string', description: 'create: repository path' },
         at: { type: 'string', description: 'tick: ISO time to tick at (default now)' },
         actor: { type: 'string', description: 'template_save: actor' },
@@ -418,10 +436,11 @@ export function buildTools({ service, defineTool, output, executors } = {}) {
               templateVersion: args.template_version,
               params: args.params,
               enabled: args.enabled,
+              maxQueued: args.max_queued,
               repoPath: args.repo_path,
             });
           }
-          if (action === 'update') return service.dispatch('schedule.update', { id: args.id, patch: { name: args.name, cron: args.cron, enabled: args.enabled, prompt: args.prompt } });
+          if (action === 'update') return service.dispatch('schedule.update', { id: args.id, patch: { name: args.name, cron: args.cron, enabled: args.enabled, prompt: args.prompt, maxQueued: args.max_queued } });
           if (action === 'delete') return service.dispatch('schedule.delete', { id: args.id });
           if (action === 'tick') return service.dispatch('schedule.tick', { at: args.at });
           return service.dispatch('schedule.list', {});
@@ -461,7 +480,7 @@ export function buildTools({ service, defineTool, output, executors } = {}) {
         'Requirement → delivery loop. requirement_create/list/get/update track requirements; requirement_start ' +
         'dispatches the requirement SOP into a run; pull_track records a PR/MR (GitHub/GitLab/Gitee/Gongfeng, ' +
         'detected from the remote URL) and detects merge; pull_refresh re-checks; branch_merge creates the PR/MR ' +
-        'if needed and merges it directly.',
+        'if needed and merges it directly — an agent/autonomous actor is refused (PROTECTED_BRANCH) on main/master.',
       parameters: {
         action: {
           type: 'string',
@@ -481,6 +500,8 @@ export function buildTools({ service, defineTool, output, executors } = {}) {
         run_id: { type: 'string', description: 'pull_track: link the PR/MR to a run' },
         delivery_id: { type: 'string', description: 'pull_refresh: delivery id' },
         branch: { type: 'string', description: 'requirement_start: branch to checkout' },
+        actor: { type: 'string', description: 'branch_merge: actor identity (agent:/system: actors cannot merge protected branches)' },
+        autonomous: { type: 'boolean', description: 'branch_merge: mark the call as autonomous (same guarded path as agent actors)' },
       },
       output: resultOutput,
       async execute(args = {}) {
@@ -521,6 +542,8 @@ export function buildTools({ service, defineTool, output, executors } = {}) {
               head: args.head,
               base: args.base ?? 'main',
               title: args.title,
+              actor: args.actor,
+              autonomous: boolParam(args.autonomous),
             });
           }
           return service.dispatch('delivery.requirement.list', {});

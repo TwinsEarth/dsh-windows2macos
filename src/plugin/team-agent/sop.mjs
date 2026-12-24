@@ -164,6 +164,22 @@ export function validateSop(input, { now } = {}) {
       return fail(TEAM_AGENT_CODE.SOP_INVALID, `node ${nodeId}: maxRetries must be an integer 0..10`);
     }
     node.maxRetries = maxRetries;
+    if (raw.verify !== undefined) {
+      if (type !== 'agent' && type !== 'script') {
+        return fail(TEAM_AGENT_CODE.SOP_INVALID, `node ${nodeId}: only agent and script nodes can declare verify commands`);
+      }
+      if (!Array.isArray(raw.verify) || raw.verify.length > 10) {
+        return fail(TEAM_AGENT_CODE.SOP_INVALID, `node ${nodeId}: verify must be an array of at most 10 commands`);
+      }
+      node.verify = [];
+      for (const item of raw.verify) {
+        const cmd = typeof item === 'string' ? item.trim() : isPlainObject(item) && typeof item.cmd === 'string' ? item.cmd.trim() : '';
+        if (cmd === '') return fail(TEAM_AGENT_CODE.SOP_INVALID, `node ${nodeId}: verify command must be a non-empty string`);
+        const check = { cmd: clampText(cmd, 2_000) };
+        if (isPlainObject(item) && typeof item.name === 'string' && item.name.trim() !== '') check.name = item.name.trim();
+        node.verify.push(check);
+      }
+    }
     if (raw.onFailure !== undefined) {
       if (typeof raw.onFailure !== 'string' || raw.onFailure.trim() === '') {
         return fail(TEAM_AGENT_CODE.SOP_INVALID, `node ${nodeId}: onFailure must be a node id`);
@@ -227,6 +243,7 @@ export function toGraph(sop) {
       role: node.role ?? null,
       produces: node.produces ?? [],
       maxRetries: node.maxRetries ?? 0,
+      verify: node.verify ?? [],
       onFailure: node.onFailure ?? null,
     })),
     edges,

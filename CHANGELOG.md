@@ -8,12 +8,14 @@ All notable changes to this project are documented here.
 
 - 新增显式启用的子插件 `dsh-team-agent`（package 子路径 `./dsh-team-agent`，CLI `w2m-team-agent`），
   对标 Tencent LoopForge 的五个核心对象：10 种 Executor（`codebuddy`、`codex`、`claude-code`、
-  `opencode`、`cursor`、`antigravity`、`kimi`、`pi`、`dsh`、`zcode`）、可复用 Role（内置
-  `planner` / `implementer` / `tester` / `reviewer`，提示词、执行器、模型、规则、Skills、MCP 工具、
-  产物与门禁均可配置）、可视化 SOP 图（`agent` / `script` / `human_gate` / `sub_sop` / `preview`
-  五类节点，产物与依赖、失败回退边、校验、版本与发布；内置 `backend` / `frontend` / `bugfix` /
+  `opencode`、`cursor`、`antigravity`、`kimi`、`pi`、`dsh`、`zcode`）、可复用 Role（7 个单一职责内置角色：
+  `planner` 方案 / `implementer` 实现 / `tester` 补单测 / `reviewer` 初审 / `researcher` 调研 /
+  `architect` 守架构 / `conflict-resolver` 解冲突；提示词、执行器、模型、规则、Skills、MCP 工具、
+  产物与门禁均可配置，交给 Executor 的提示词第一行固定为不可逆红线）、可视化 SOP 图（`agent` / `script` / `human_gate` / `sub_sop` / `preview`
+  五类节点，产物与依赖、`verify` 退出码校验、失败回退边、版本与发布；内置 `backend` / `frontend` / `bugfix` /
   `product` 四套）、Sandbox（`docker` 经宿主机 Docker Socket 起容器并挂真实仓库、`local` 走本机
-  工具链、`auto` ping 一次再决定）与 Human gate（暂停等人 `approved` / `rework` / `rejected`）。
+  工具链、`auto` ping 一次再决定）与 Human gate（暂停等人 `approved` / `rework` / `rejected`，
+  并附带含产物定位、测试退出码与初审摘要的决策包）。
 - 挂载只注册 11 个工具，不开 socket、不拉镜像、不 spawn 编程 CLI：`w2m_team_agent_status`、
   `w2m_team_agent_executors`、`w2m_team_agent_roles`、`w2m_team_agent_sops`、
   `w2m_team_agent_run`、`w2m_team_agent_gate`、`w2m_team_agent_chat`、`w2m_team_agent_retro`、
@@ -25,6 +27,15 @@ All notable changes to this project are documented here.
   版本化参数化模板市场、Token/成本账本与静态 HTML/SVG 导出、工程级 RSI 复盘处方写回角色或 SOP，
   以及 `w2m-team-agent local install` 把 `/start-devflow` 流程装进七个宿主。
 - `cordis.patch.yml` 追加默认关闭的 `dsh-team-agent` 行（无 token/secret/password 字段）。
+
+### 六条落地经验（LoopForge v3.11.0）
+
+- **先对话再固化 SOP**：新增 `chat.promote`，把会话里 `@role:` 咨询过的角色（及最近运行的角色）转成草稿 SOP，末尾追加人工拍板 `human_gate`；默认草稿，不直接发布。
+- **单一职责**：内置角色扩到 7 个（新增 `researcher` 调研、`architect` 守架构、`conflict-resolver` 解冲突），每个角色带唯一 `focus` 与单一产物契约。
+- **红线焊在提示词第一行**：`composeRolePrompt` / `buildAgentPrompt` 第一行固定为 `REDLINE_FIRST_LINE`（不合入、不关单、不直推 main、不碰同事分支）；`assessRisk` 新增直推 main/master、`gh/glab pr|mr merge`、`gh/glab issue close` 高危识别；`delivery.branch.merge` 对 `agent:`/`autonomous` 合入 main/master 返回新错误码 `TEAM_AGENT_PROTECTED_BRANCH`。
+- **先查重、先看队列水位**：`schedule.tick` 按 `scheduleId` 或同 SOP+prompt 查重（`duplicate_in_flight`），并按全局 `maxInFlight`（默认 3）与任务 `maxQueued`（默认 3）检查活跃运行/待审门水位（`queue_watermark`）；跳过写入 `tick.skipped`、`lastSkippedAt`/`lastSkipReason`，仍推进 `nextRunAt`。
+- **客观对错交给脚本**：SOP 节点新增 `verify` 命令数组（agent/script 节点），沙箱 `sh -c` 执行，只认退出码 0；证据记录在 `node.verify` / `run.testEvidence` 且 `tokens: 0`，非 0 返回 `TEAM_AGENT_VERIFY_FAILED`，重试时把失败证据回灌给模型。
+- **人的精力留给拍板**：human gate 生成决策包 `packet`（产物与源码定位、校验/测试退出码、初审摘要、分支与需求），gate、`gate.list`、`inbox` 均携带，并新增 `gate.packet` 动作与 `w2m_team_agent_gate` 的 `packet` 动作。
 
 ### 修复（测试驱动发现）
 

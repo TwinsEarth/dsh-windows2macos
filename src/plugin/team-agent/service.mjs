@@ -223,6 +223,7 @@ export function createTeamAgentService(options = {}) {
         nodeId: gate.nodeId,
         title: run.title ?? run.id,
         prompt: gate.prompt,
+        packet: gate.packet ?? null,
         childRun: Boolean(run.parentRunId),
         createdAt: gate.createdAt,
       });
@@ -291,6 +292,98 @@ export function createTeamAgentService(options = {}) {
     };
   }
 
+  // ------------------------------------------------------------ chat → SOP promotion
+
+  const SOP_ID_RE = /^[a-z][a-z0-9-]{1,47}$/;
+  const NODE_ID_RE = /^[a-z][a-z0-9_-]{0,31}$/;
+
+  function slugifySopId(value) {
+    return String(value ?? '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48);
+  }
+
+  /**
+   * Rule 1: get the flow working in chat first, then freeze it into an SOP. Roles consulted with
+   * `@role:` in the session (plus the active run's SOP roles, if any) become ordered single-purpose
+   * agent nodes, followed by a human approval gate. Saved as draft unless `publish === true`.
+   */
+  async function promoteSessionToSop(sessionId, { sopId, name, description = '', publish = false, actor = 'human', includeGate = true } = {}) {
+    const loaded = chat.getSession(sessionId ?? '');
+    if (!loaded.ok) return loaded;
+    const session = loaded.session;
+    const roleIds = [];
+    for (const message of session.messages ?? []) {
+      if (message?.kind === 'role' && typeof message.roleId === 'string' && !roleIds.includes(message.roleId)) roleIds.push(message.roleId);
+    }
+    if (session.activeRunId) {
+      const runLoaded = await engine.loadRun(session.activeRunId);
+      if (runLoaded.ok) {
+        for (const node of runLoaded.run.sopSnapshot?.nodes ?? []) {
+          if (node.type === 'agent' && typeof node.role === 'string' && !roleIds.includes(node.role)) roleIds.push(node.role);
+        }
+      }
+    }
+    if (roleIds.length === 0) {
+      return fail(TEAM_AGENT_CODE.CHAT_INVALID, 'no @role consultation found in this session; run a few chat turns first, then promote');
+    }
+    let id;
+    if (sopId !== undefined && sopId !== null && String(sopId).trim() !== '') {
+      id = String(sopId).trim();
+      if (!SOP_ID_RE.test(id)) return fail(TEAM_AGENT_CODE.SOP_INVALID, 'sop id must match /^[a-z][a-z0-9-]{1,47}$/');
+    } else {
+      const slug = slugifySopId(name ?? session.title);
+      id = SOP_ID_RE.test(slug) ? slug : `chat-sop-${newId('x').slice(2, 8)}`;
+    }
+    const nodes = [];
+    const usedNodeIds = new Set();
+    for (const roleId of roleIds) {
+      const roleLoaded = roleRepo.get(roleId);
+      if (!roleLoaded.ok) return fail(TEAM_AGENT_CODE.ROLE_INVALID, `role ${roleId} not found`);
+      const role = roleLoaded.role;
+      let nodeId = roleId;
+      if (!NODE_ID_RE.test(nodeId)) nodeId = `step-${nodes.length + 1}`;
+      if (usedNodeIds.has(nodeId)) nodeId = `${nodeId.slice(0, 26)}-${nodes.length + 1}`;
+      usedNodeIds.add(nodeId);
+      const previous = nodes[nodes.length - 1]?.id;
+      const produces = role.artifacts?.length ? [...role.artifacts] : [`${nodeId}.md`];
+      const node = { id: nodeId, type: 'agent', role: roleId, label: role.name ?? roleId, produces };
+      if (previous) {
+        node.dependsOn = [previous];
+        node.onFailure = previous;
+      }
+      nodes.push(node);
+    }
+    if (includeGate !== false) {
+      const last = nodes[nodes.length - 1];
+      let gateId = 'approve';
+      while (usedNodeIds.has(gateId)) gateId = `${gateId}-gate`;
+      const outputs = nodes.flatMap((node) => node.produces).join(', ');
+      nodes.push({
+        id: gateId,
+        type: 'human_gate',
+        label: '人工拍板',
+        dependsOn: [last.id],
+        prompt: `审阅 ${outputs}、测试/校验退出码与初审报告后拍板：通过，或带着问题打回。`,
+        onFailure: last.id,
+      });
+    }
+    const sopInput = {
+      id,
+      name: typeof name === 'string' && name.trim() !== '' ? name.trim() : session.title ?? id,
+      description: typeof description === 'string' && description !== '' ? description : `Promoted from chat ${session.id}`,
+      tags: ['promoted-from-chat'],
+      nodes,
+    };
+    const saved = sopRepo.save(sopInput, { actor, publish: publish === true });
+    if (!saved.ok) return saved;
+    const updated = { ...session, promotedSopId: saved.sop.id, promotedSopVersion: saved.sop.version };
+    store.write(`chats/${session.id}.json`, updated);
+    return { ok: true, session: updated, sop: saved.sop, draft: saved.sop.status !== 'published', sourceSessionId: session.id, roles: roleIds };
+  }
+
   // ------------------------------------------------------------ dispatch helper
 
   /** One entry point for the plugin tool: action-based dispatch with a uniform envelope. */
@@ -351,6 +444,8 @@ export function createTeamAgentService(options = {}) {
           return engine.cancelRun(payload.runId ?? payload.id, { by: payload.by ?? payload.actor, reason: payload.reason });
         case 'gate.list':
           return engine.listGates({ status: payload.status ?? 'pending' });
+        case 'gate.packet':
+          return engine.getGatePacket(payload.gateId ?? payload.id);
         case 'gate.decide':
           return engine.decideGate(payload.gateId ?? payload.id, {
             decision: payload.decision,
@@ -377,6 +472,15 @@ export function createTeamAgentService(options = {}) {
           return chat.listFiles(payload.sessionId ?? payload.id);
         case 'chat.file':
           return chat.readFile(payload.sessionId ?? payload.id, payload.path);
+        case 'chat.promote':
+          return promoteSessionToSop(payload.sessionId ?? payload.id, {
+            sopId: payload.sopId ?? payload.sop_id,
+            name: payload.name,
+            description: payload.description,
+            publish: payload.publish === true,
+            actor: payload.actor,
+            includeGate: payload.includeGate !== false,
+          });
         case 'retro.get':
           return rsi.getRetro(payload.runId ?? payload.id);
         case 'retro.list':

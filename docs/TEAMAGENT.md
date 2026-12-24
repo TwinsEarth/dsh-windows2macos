@@ -15,10 +15,10 @@ directory the operator configured.
 | object | what it is | where it lives |
 | --- | --- | --- |
 | Executor | one of ten coding-CLI adapters (`codebuddy`, `codex`, `claude-code`, `opencode`, `cursor`, `antigravity`, `kimi`, `pi`, `dsh`, `zcode`), each with a command template and capability flags | `src/plugin/team-agent/executors.mjs` |
-| Role | reusable agent definition = prompt + executor + model + rules + skills + MCP tools + artifacts + approval gates; built-ins: `planner`, `implementer`, `tester`, `reviewer` | `src/plugin/team-agent/roles.mjs` |
-| SOP | ordered graph of typed nodes (`agent`, `script`, `human_gate`, `sub_sop`, `preview`) with declared artifacts, `dependsOn`, failure rollback edge, validation, version history and publish/draft state; built-ins: `backend`, `frontend`, `bugfix`, `product` | `src/plugin/team-agent/sop.mjs`, `engine.mjs` |
+| Role | reusable single-responsibility agent definition = prompt + executor + model + rules + skills + MCP tools + artifacts + approval gates; every composed prompt has the irreversible red lines welded to its literal first line; built-ins: `planner`, `implementer`, `tester`, `reviewer`, `researcher`, `architect`, `conflict-resolver` | `src/plugin/team-agent/roles.mjs` |
+| SOP | ordered graph of typed nodes (`agent`, `script`, `human_gate`, `sub_sop`, `preview`) with declared artifacts, `dependsOn`, `verify` exit-code commands, failure rollback edge, validation, version history and publish/draft state; built-ins: `backend`, `frontend`, `bugfix`, `product` | `src/plugin/team-agent/sop.mjs`, `engine.mjs` |
 | Sandbox | workspace host: `docker` spawns a container through the host Docker socket with the real repository bind-mounted; `local` runs against a local directory with the host toolchain; `auto` pings the socket once and falls back to local | `src/plugin/team-agent/sandbox.mjs` |
-| Human gate | a node that pauses the run and yields a `needs_review` item; a human approves, reworks (with extra context, sent back to an upstream node) or rejects | `engine.mjs`, `service.mjs` |
+| Human gate | a node that pauses the run, yields a `needs_review` item and attaches a decision packet (changed artifact/source pointers, verify/test exit codes, review excerpt); a human approves, reworks (with extra context, sent back to an upstream node) or rejects | `engine.mjs`, `service.mjs` |
 
 ## 2. Tool surface
 
@@ -31,8 +31,8 @@ Eleven tools, registered only when the `dsh-team-agent` row is enabled:
 | `w2m_team_agent_roles` | list / get / save roles (SOP and chat share the same definitions) |
 | `w2m_team_agent_sops` | list / get / validate / save / publish SOPs, including version history |
 | `w2m_team_agent_run` | start / advance / get / list / pause / resume / takeover / cancel a SOP run; gate list & decide; needs-review inbox and ack |
-| `w2m_team_agent_gate` | dedicated entry for the Needs review inbox: list items, approve / rework / reject a gate, acknowledge an item |
-| `w2m_team_agent_chat` | Chat workbench sessions: create / list / get / patch (executor, model, permission mode), send, steer, list files, read a file |
+| `w2m_team_agent_gate` | dedicated entry for the Needs review inbox: list items, fetch the decision packet (`packet`), approve / rework / reject a gate, acknowledge an item |
+| `w2m_team_agent_chat` | Chat workbench sessions: create / list / get / patch (executor, model, permission mode), send, steer, list files, read a file, `promote` (freeze consulted roles into a draft SOP + human gate) |
 | `w2m_team_agent_retro` | per-run retrospective (`health` 0–100, prescriptions), list, apply a prescription back to a role or SOP as a new version |
 | `w2m_team_agent_schedule` | AI scheduled tasks over parameterized templates, template list / save / render, create / list / update / delete, and `tick` |
 | `w2m_team_agent_insights` | engineering metrics, business-domain report, token / cost ledger at list prices, export as static HTML or SVG |
@@ -73,6 +73,31 @@ never sees other room members' messages, so a third party cannot authorise an op
   inbox item, and approval resumes or finishes the run.
 - Draft SOPs and unknown ids fail with `SOP_NOT_PUBLISHED` rather than `NOT_FOUND`; publishing
   snapshots a version.
+
+### 4.1 Six engineering rules from LoopForge v3.11.0
+
+1. **Chat first, then freeze into SOP**: `chat.promote` takes the roles consulted with `@role:` in a
+   session (plus the active run's agent roles) and writes a draft SOP of single-purpose agent nodes
+   followed by a `human_gate`; publish only after the flow has been proven in chat.
+2. **Single responsibility**: builtin roles are `planner` (方案), `implementer` (实现), `tester` (补单测),
+   `reviewer` (初审), `researcher` (调研), `architect` (守架构), `conflict-resolver` (解冲突); each has one
+   `focus` and one artifact contract.
+3. **Irreversible red lines on the literal first line**: `composeRolePrompt` / `buildAgentPrompt` put
+   `REDLINE_FIRST_LINE` (不合入、不关单、不直推 main、不碰同事分支) as line 1 of every executor prompt;
+   `assessRisk` flags `git push … main|master`, `gh/glab pr|mr merge`, `gh/glab issue close` as
+   destructive (`ask` even in `full-auto`); `delivery.branch.merge` refuses `agent:`/`autonomous`
+   actors merging into `main`/`master` with `TEAM_AGENT_PROTECTED_BRANCH`.
+4. **Dedupe and queue watermark before acting**: every `schedule.tick` checks active runs for the same
+   `scheduleId` or the same SOP + prompt (`duplicate_in_flight`) and the active-run / pending-gate
+   ceiling (`maxInFlight`, per-job `maxQueued`, default 3). A skipped job records
+   `lastSkippedAt`/`lastSkipReason`, appears in `tick.skipped`, and still advances `nextRunAt`.
+5. **Objective truth belongs to scripts**: agent/script nodes accept `verify: ['npm test', {name,cmd}]`;
+   the sandbox runs them with `sh -c`, pass/fail is exit code 0 only, each result is recorded in
+   `node.verify` / `run.testEvidence` with `tokens: 0`, `totals.scriptCalls` increments, and a
+   non-zero exit fails with `TEAM_AGENT_VERIFY_FAILED` (retry feeds the evidence back to the agent).
+6. **Spend human attention on the decision only**: every human gate carries a `packet` — changed
+   artifacts with source pointers, objective test/verify exit codes, review excerpt, requirement and
+   branch — exposed on the gate, `gate.list`, `inbox`, and `gate.packet`.
 
 ## 5. RSI retrospective
 
@@ -123,8 +148,8 @@ Harness, Hermes Agent) and records `.team-agent/team-agent.json`; no server is r
 
 ## 9. Verification boundary
 
-- `npm run test:team-agent` — 71 tests across 4 files (core 29, engine 15, service 15, plugin 12), all
-  passing on macOS with Node 22.
+- `npm run test:team-agent` — 76 tests across 4 files (core 29, engine 18, service 17, plugin 12), all
+  passing on Windows with Node 22 (also verified on macOS in the first pass).
 - What was **not** exercised: a real Docker daemon (the Docker transport is covered with an injected
   socket transport; `auto`/`docker` fallback logic is tested but no container was spawned), real
   coding-CLI binaries, real GitHub/GitLab/Gitee/工蜂 network calls, and the interactive web UI. Those

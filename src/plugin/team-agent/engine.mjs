@@ -14,6 +14,7 @@ import { existsSync as fsExistsSync, readFileSync as fsReadFileSync } from 'node
 import { join } from 'node:path';
 import { TEAM_AGENT_CODE, TEAM_AGENT_SCHEMA, clampText, fail, isFail, newId } from './shared.mjs';
 import { buildExecutorInvocation } from './executors.mjs';
+import { composeRolePrompt } from './roles.mjs';
 import { downstreamOf, topoOrder } from './sop.mjs';
 
 const MAX_EVENTS = 500;
@@ -141,15 +142,28 @@ export function createRunEngine(deps = {}) {
     return res;
   }
 
-  function buildAgentPrompt(role, node, run) {
-    const lines = [role.prompt.trim()];
-    if (role.rules?.length) lines.push('', '# Rules', ...role.rules.map((rule) => `- ${rule}`));
+  /** Objective pass/fail: a command passes only when its exit code is 0 (never model opinion). */
+  function exitCodeOk(ran) {
+    if (!ran) return false;
+    if (typeof ran.exitCode === 'number') return ran.exitCode === 0;
+    return ran.ok === true;
+  }
+
+  function buildAgentPrompt(role, node, run, lastFailure = null) {
+    // Rule one of TeamAgent: irreversible red lines are welded to the literal first line.
+    const lines = [composeRolePrompt(role)];
     if (role.skills?.length) lines.push('', '# Skills', ...role.skills.map((skill) => `- ${skill}`));
     if (role.mcpTools?.length) lines.push('', '# MCP tools', ...role.mcpTools.map((tool) => `- ${tool}`));
     lines.push('', '# Task', run.prompt);
     if (node.label) lines.push('', `# Current step: ${node.label}`);
     if (node.produces?.length) lines.push('', '# Artifacts you must write', ...node.produces.map((item) => `- ${item}`));
+    if (node.verify?.length) {
+      lines.push('', '# Objective verification (must exit 0)', ...node.verify.map((check) => `- ${check.name ? `${check.name}: ` : ''}${check.cmd}`));
+    }
     if (run.feedback?.length) lines.push('', '# Feedback to address', ...run.feedback.slice(-5).map((item) => `- ${item}`));
+    if (lastFailure) {
+      lines.push('', '# Previous attempt failed', `${lastFailure.code ?? 'FAILED'}: ${clampText(lastFailure.detail ?? '', 1_500)}`);
+    }
     return lines.join('\n');
   }
 
@@ -195,13 +209,14 @@ export function createRunEngine(deps = {}) {
         const gate = run.gates?.[nodeState.gateId];
         if (gate && gate.status === 'pending') gate.status = 'superseded';
         if (gate && gate.status === 'superseded') {
-          store.write(`gates/${gate.id}.json`, { gateId: gate.id, runId: run.id, nodeId: gate.nodeId, status: 'superseded', createdAt: gate.createdAt });
+          store.write(`gates/${gate.id}.json`, { gateId: gate.id, runId: run.id, nodeId: gate.nodeId, status: 'superseded', createdAt: gate.createdAt, packet: gate.packet ?? null });
         }
       }
       nodeState.status = 'pending';
       nodeState.attempts = 0;
       nodeState.error = null;
       nodeState.artifacts = [];
+      nodeState.verify = [];
       nodeState.output = null;
       nodeState.startedAt = null;
       nodeState.finishedAt = null;
@@ -235,10 +250,24 @@ export function createRunEngine(deps = {}) {
         }
       } else if (gate.kind === 'command') {
         const ran = await sandboxManager.exec(workspace, { cmd: ['sh', '-c', gate.cmd], cwd: workspace.mountPath });
-        if (!ran.ok) {
+        run.totals.scriptCalls = (run.totals.scriptCalls ?? 0) + 1;
+        const ok = exitCodeOk(ran);
+        run.testEvidence = run.testEvidence ?? [];
+        run.testEvidence.push({
+          nodeId: node.id,
+          name: gate.cmd,
+          cmd: gate.cmd,
+          exitCode: ran?.exitCode ?? null,
+          ok,
+          stdout: clampText(ran?.stdout ?? '', 2_000),
+          stderr: clampText(ran?.stderr ?? '', 2_000),
+          tokens: 0,
+          at: stamp(),
+        });
+        if (!ok) {
           return fail(
             TEAM_AGENT_CODE.GATE_REJECTED,
-            `command gate failed: ${gate.cmd}: ${clampText(ran.stderr || ran.stdout || '', 400)}`,
+            `command gate failed: ${gate.cmd}: exit ${ran?.exitCode ?? 'null'} ${clampText(ran?.stderr || ran?.stdout || '', 400)}`.trim(),
           );
         }
       } else if (gate.kind === 'review') {
@@ -257,10 +286,55 @@ export function createRunEngine(deps = {}) {
     return { ok: true };
   }
 
+  /**
+   * Zero-token objective verification: run the node's `verify` scripts in the sandbox and judge
+   * them only by exit code 0. Results are attached to the node state and to the run evidence that
+   * later fills the human gate packet.
+   */
+  async function executeVerify(run, node, state, workspace) {
+    const checks = Array.isArray(node.verify) ? node.verify : [];
+    if (checks.length === 0) return { ok: true };
+    const results = [];
+    let firstFailure = null;
+    for (const check of checks) {
+      const cmd = typeof check === 'string' ? check : check.cmd;
+      const name = typeof check === 'object' && check.name ? check.name : cmd;
+      pushEvent(run, 'node.verify', { nodeId: node.id, cmd });
+      const ran = await sandboxManager.exec(workspace, { cmd: ['sh', '-c', cmd], cwd: workspace.mountPath });
+      run.totals.scriptCalls = (run.totals.scriptCalls ?? 0) + 1;
+      const ok = exitCodeOk(ran);
+      const exitCode = ran?.exitCode ?? null;
+      const entry = {
+        nodeId: node.id,
+        name,
+        cmd,
+        exitCode,
+        ok,
+        stdout: clampText(ran?.stdout ?? '', 2_000),
+        stderr: clampText(ran?.stderr ?? '', 2_000),
+        tokens: 0,
+        at: stamp(),
+      };
+      results.push(entry);
+      run.testEvidence = run.testEvidence ?? [];
+      run.testEvidence.push(entry);
+      if (!ok && !firstFailure) firstFailure = entry;
+    }
+    state.verify = results;
+    const passed = results.filter((entry) => entry.ok).map((entry) => entry.cmd);
+    pushEvent(run, 'node.verified', { nodeId: node.id, passed, failed: results.filter((entry) => !entry.ok).map((entry) => entry.cmd) });
+    if (firstFailure) {
+      return fail(
+        TEAM_AGENT_CODE.VERIFY_FAILED,
+        `verify command failed: ${firstFailure.cmd} (exit ${firstFailure.exitCode}): ${clampText(firstFailure.stderr || firstFailure.stdout || '', 400)}`.trim(),
+      );
+    }
+    return { ok: true, results };
+  }
+
   async function executeAgentNode(run, node, state, workspace) {
     const role = run.roleSnapshots?.[node.role];
     if (!role) return { status: 'failed', failure: { code: TEAM_AGENT_CODE.ROLE_INVALID, detail: `role ${node.role} missing from snapshot` } };
-    const prompt = buildAgentPrompt(role, node, run);
     const maxAttempts = (node.maxRetries ?? 0) + 1;
     let lastFailure = null;
     let totalIn = 0;
@@ -269,6 +343,7 @@ export function createRunEngine(deps = {}) {
       state.attempts = (state.attempts ?? 0) + 1;
       state.startedAt = state.startedAt ?? stamp();
       pushEvent(run, 'node.attempt', { nodeId: node.id, attempt, executor: role.executor, role: role.id });
+      const prompt = buildAgentPrompt(role, node, run, attempt > 1 ? lastFailure : null);
       const ran = await runExecutor(role, prompt, workspace, run);
       totalIn += estimateTokens(prompt);
       totalOut += estimateTokens(`${ran?.stdout ?? ''}${ran?.stderr ?? ''}`);
@@ -284,17 +359,26 @@ export function createRunEngine(deps = {}) {
       if (ran?.ok) {
         const gates = await checkGates(run, node, role, workspace, node.produces ?? []);
         if (gates.ok) {
-          const artifacts = await snapshotArtifacts(run, node, workspace, [...new Set([...(node.produces ?? []), ...(role.artifacts ?? [])])]);
-          state.artifacts = artifacts;
-          state.status = 'succeeded';
-          state.finishedAt = stamp();
-          state.error = null;
-          state.output = { exitCode: ran.exitCode ?? 0, tokensIn: totalIn, tokensOut: totalOut };
-          run.totals.tokens = run.totals.tokens ?? { input: 0, output: 0 };
-          run.totals.tokens.input += totalIn;
-          run.totals.tokens.output += totalOut;
-          pushEvent(run, 'node.succeeded', { nodeId: node.id, artifacts: artifacts.map((item) => item.path) });
-          return { status: 'succeeded' };
+          const verified = await executeVerify(run, node, state, workspace);
+          if (verified.ok) {
+            const artifacts = await snapshotArtifacts(run, node, workspace, [...new Set([...(node.produces ?? []), ...(role.artifacts ?? [])])]);
+            state.artifacts = artifacts;
+            state.status = 'succeeded';
+            state.finishedAt = stamp();
+            state.error = null;
+            state.output = { exitCode: ran.exitCode ?? 0, tokensIn: totalIn, tokensOut: totalOut };
+            run.totals.tokens = run.totals.tokens ?? { input: 0, output: 0 };
+            run.totals.tokens.input += totalIn;
+            run.totals.tokens.output += totalOut;
+            pushEvent(run, 'node.succeeded', { nodeId: node.id, artifacts: artifacts.map((item) => item.path) });
+            return { status: 'succeeded' };
+          }
+          lastFailure = verified;
+          if (attempt < maxAttempts) {
+            pushEvent(run, 'node.retry', { nodeId: node.id, attempt, code: lastFailure.code });
+            continue;
+          }
+          break;
         }
         lastFailure = gates;
       } else {
@@ -324,7 +408,13 @@ export function createRunEngine(deps = {}) {
       run.totals.scriptCalls = (run.totals.scriptCalls ?? 0) + 1;
       run.totals.steps = (run.totals.steps ?? 0) + 1;
       state.lastRun = { exitCode: ran?.exitCode ?? null, stdout: clampText(ran?.stdout ?? '', 4_000), stderr: clampText(ran?.stderr ?? '', 2_000) };
-      if (ran?.ok) {
+      if (exitCodeOk(ran)) {
+        const verified = await executeVerify(run, node, state, workspace);
+        if (!verified.ok) {
+          lastFailure = verified;
+          if (attempt < maxAttempts) pushEvent(run, 'node.retry', { nodeId: node.id, attempt, code: lastFailure.code });
+          continue;
+        }
         const artifacts = await snapshotArtifacts(run, node, workspace, node.produces ?? []);
         state.artifacts = artifacts;
         state.status = 'succeeded';
@@ -351,14 +441,14 @@ export function createRunEngine(deps = {}) {
       nodeId: node.id,
       script,
       exitCode: ran?.exitCode ?? null,
-      ok: Boolean(ran?.ok),
+      ok: exitCodeOk(ran),
       stdout: clampText(ran?.stdout ?? '', 8_000),
       stderr: clampText(ran?.stderr ?? '', 2_000),
       at: stamp(),
     };
     store.write(`runs/${run.id}/preview/${node.id}.json`, preview);
     state.preview = preview;
-    if (ran?.ok) {
+    if (exitCodeOk(ran)) {
       state.status = 'succeeded';
       state.finishedAt = stamp();
       state.error = null;
@@ -372,6 +462,75 @@ export function createRunEngine(deps = {}) {
     };
   }
 
+  /**
+   * Assemble everything a human needs at the moment of decision: artifact pointers (source
+   * location), objective test/verify exit codes and the review verdict excerpt, so the human
+   * only spends attention on the actual go/no-go call.
+   */
+  function buildGatePacket(run, node) {
+    const artifacts = [];
+    let review = null;
+    for (const [nodeId, state] of Object.entries(run.nodes ?? {})) {
+      for (const artifact of state.artifacts ?? []) {
+        const path = typeof artifact === 'string' ? artifact : artifact.path;
+        const entry = {
+          nodeId,
+          path,
+          bytes: typeof artifact === 'object' ? artifact.bytes ?? null : null,
+          previewPath: `runs/${run.id}/artifacts/${nodeId}/${path}`,
+        };
+        artifacts.push(entry);
+        if (!review && /review/i.test(path)) {
+          const text = store.readText(entry.previewPath);
+          if (text.ok) review = { nodeId, path, excerpt: clampText(text.text ?? '', 1_200) };
+        }
+      }
+    }
+    const tests = (run.testEvidence ?? []).map((entry) => ({
+      nodeId: entry.nodeId ?? null,
+      name: entry.name ?? entry.cmd ?? null,
+      cmd: entry.cmd ?? null,
+      exitCode: entry.exitCode ?? null,
+      ok: entry.ok === true,
+      tokens: 0,
+    }));
+    const scriptNodes = (run.sopSnapshot?.nodes ?? []).filter((item) => item.type === 'script' && run.nodes?.[item.id]?.lastRun);
+    for (const item of scriptNodes) {
+      const lastRun = run.nodes[item.id].lastRun;
+      tests.push({
+        nodeId: item.id,
+        name: 'script',
+        cmd: item.script,
+        exitCode: lastRun.exitCode ?? null,
+        ok: typeof lastRun.exitCode === 'number' ? lastRun.exitCode === 0 : false,
+        tokens: 0,
+      });
+    }
+    if (!review) {
+      const reviewerState = run.nodes?.review;
+      if (reviewerState?.artifacts?.length) {
+        const last = reviewerState.artifacts[reviewerState.artifacts.length - 1];
+        const path = typeof last === 'string' ? last : last.path;
+        const text = store.readText(`runs/${run.id}/artifacts/review/${path}`);
+        if (text.ok) review = { nodeId: 'review', path, excerpt: clampText(text.text ?? '', 1_200) };
+      }
+    }
+    return {
+      generatedAt: stamp(),
+      runId: run.id,
+      sopId: run.sopId,
+      sopVersion: run.sopVersion,
+      branch: run.branch ?? null,
+      gateNodeId: node.id,
+      requirement: clampText(run.prompt ?? '', 1_000),
+      changedFiles: artifacts.map((item) => `${item.nodeId}/${item.path}`),
+      artifacts,
+      tests,
+      review,
+      rollbacks: (run.rollbacks ?? []).length,
+    };
+  }
+
   async function executeHumanGate(run, node, state) {
     const prior = run.feedback?.length ? `\n\nLatest feedback: ${run.feedback[run.feedback.length - 1]}` : '';
     const gate = {
@@ -381,6 +540,7 @@ export function createRunEngine(deps = {}) {
       prompt: `${node.prompt ?? node.description ?? node.label ?? node.id}${prior}`,
       status: 'pending',
       createdAt: stamp(),
+      packet: buildGatePacket(run, node),
     };
     run.gates = run.gates ?? {};
     run.gates[gate.id] = gate;
@@ -388,7 +548,7 @@ export function createRunEngine(deps = {}) {
     run.gateIndex[gate.id] = gate.id;
     state.gateId = gate.id;
     state.status = 'waiting';
-    store.write(`gates/${gate.id}.json`, { gateId: gate.id, runId: run.id, nodeId: node.id, status: 'pending', createdAt: gate.createdAt });
+    store.write(`gates/${gate.id}.json`, { gateId: gate.id, runId: run.id, nodeId: node.id, status: 'pending', createdAt: gate.createdAt, packet: gate.packet });
     pushEvent(run, 'gate.requested', { nodeId: node.id, gateId: gate.id });
     if (typeof hooks.onGateRequested === 'function') {
       try {
@@ -441,6 +601,7 @@ export function createRunEngine(deps = {}) {
       parentNodeId = null,
       actor = 'system',
       permissionMode: runPermissionMode,
+      scheduleId = null,
     } = options;
     const loadedSop = version === undefined ? sopRepo.getPublished(sopId) : sopRepo.get(sopId, version);
     if (!loadedSop.ok) return loadedSop;
@@ -507,6 +668,7 @@ export function createRunEngine(deps = {}) {
       permissionMode: runPermissionMode ?? permissionMode,
       parentRunId,
       parentNodeId,
+      scheduleId: typeof scheduleId === 'string' && scheduleId !== '' ? scheduleId : null,
       status: 'running',
       pausedFrom: null,
       nodes,
@@ -758,7 +920,7 @@ export function createRunEngine(deps = {}) {
     gate.decidedAt = stamp();
     gate.decidedBy = typeof by === 'string' ? by : 'human';
     gate.comment = typeof comment === 'string' ? clampText(comment, 2_000) : '';
-    store.write(`gates/${gateId}.json`, { gateId, runId: run.id, nodeId: gate.nodeId, status: decision, createdAt: gate.createdAt, decidedAt: gate.decidedAt, decidedBy: gate.decidedBy });
+    store.write(`gates/${gateId}.json`, { gateId, runId: run.id, nodeId: gate.nodeId, status: decision, createdAt: gate.createdAt, decidedAt: gate.decidedAt, decidedBy: gate.decidedBy, packet: gate.packet ?? null });
     pushEvent(run, 'gate.decided', { gateId, nodeId: gate.nodeId, decision, by: gate.decidedBy });
 
     const node = run.sopSnapshot.nodes.find((item) => item.id === gate.nodeId);
@@ -862,7 +1024,7 @@ export function createRunEngine(deps = {}) {
     for (const gate of Object.values(run.gates ?? {})) {
       if (gate.status === 'pending') {
         gate.status = 'superseded';
-        store.write(`gates/${gate.id}.json`, { gateId: gate.id, runId: run.id, nodeId: gate.nodeId, status: 'superseded', createdAt: gate.createdAt });
+        store.write(`gates/${gate.id}.json`, { gateId: gate.id, runId: run.id, nodeId: gate.nodeId, status: 'superseded', createdAt: gate.createdAt, packet: gate.packet ?? null });
       }
     }
     if (run.workspace && typeof sandboxManager.takeover === 'function') {
@@ -885,7 +1047,7 @@ export function createRunEngine(deps = {}) {
     for (const gate of Object.values(run.gates ?? {})) {
       if (gate.status === 'pending') {
         gate.status = 'superseded';
-        store.write(`gates/${gate.id}.json`, { gateId: gate.id, runId: run.id, nodeId: gate.nodeId, status: 'superseded', createdAt: gate.createdAt });
+        store.write(`gates/${gate.id}.json`, { gateId: gate.id, runId: run.id, nodeId: gate.nodeId, status: 'superseded', createdAt: gate.createdAt, packet: gate.packet ?? null });
       }
     }
     for (const state of Object.values(run.nodes)) {
@@ -933,6 +1095,27 @@ export function createRunEngine(deps = {}) {
     return { ok: true, gates };
   }
 
+  async function getGatePacket(gateId) {
+    if (typeof gateId !== 'string' || gateId === '') return fail(TEAM_AGENT_CODE.GATE_NOT_FOUND, String(gateId));
+    const index = store.read(`gates/${gateId}.json`);
+    if (!index.ok) return fail(TEAM_AGENT_CODE.GATE_NOT_FOUND, gateId);
+    const loaded = await loadRun(index.value.runId);
+    if (!loaded.ok) return loaded;
+    const run = loaded.run;
+    const gate = run.gates?.[gateId];
+    if (!gate) return fail(TEAM_AGENT_CODE.GATE_NOT_FOUND, gateId);
+    const packet = gate.packet ?? index.value.packet ?? null;
+    return {
+      ok: true,
+      gateId: gate.id ?? gateId,
+      runId: run.id,
+      nodeId: gate.nodeId,
+      status: gate.status,
+      prompt: gate.prompt,
+      packet,
+    };
+  }
+
   return {
     createRun,
     loadRun,
@@ -945,6 +1128,7 @@ export function createRunEngine(deps = {}) {
     cancelRun,
     listRuns,
     listGates,
+    getGatePacket,
     summarizeRun,
     pendingGate,
   };
@@ -965,6 +1149,8 @@ export function summarizeRun(run) {
     sopVersion: run.sopVersion,
     requirementId: run.requirementId ?? null,
     parentRunId: run.parentRunId ?? null,
+    scheduleId: run.scheduleId ?? null,
+    promptPreview: typeof run.prompt === 'string' ? run.prompt.slice(0, 200) : '',
     status: run.status,
     workspace: run.workspace ? { id: run.workspace.id, node: run.workspace.node, repoPath: run.workspace.repoPath, branch: run.workspace.branch ?? null } : null,
     nodes,

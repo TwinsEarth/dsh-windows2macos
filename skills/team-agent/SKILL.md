@@ -11,10 +11,10 @@ disable-model-invocation: true
 TeamAgent 把 LoopForge 式的五个核心对象落到 W2M 的本地、文件持久化服务里：
 
 - **Executor（10 种）**：`codebuddy`、`codex`、`claude-code`、`opencode`、`cursor`、`antigravity`、`kimi`、`pi`、`dsh`、`zcode`。只描述命令模板与能力，不代为安装或启动。
-- **Role**：提示词 + 执行器 + 模型 + 规则 + Skills + MCP 工具 + 产物 + 审批门；内置 `planner`、`implementer`、`tester`、`reviewer`。
-- **SOP**：`agent` / `script` / `human_gate` / `sub_sop` / `preview` 五类节点的有向图，声明产物与依赖，失败走回退边；支持校验、版本历史与发布。内置 `backend`、`frontend`、`bugfix`、`product` 四套。
+- **Role**：单一职责的提示词 + 执行器 + 模型 + 规则 + Skills + MCP 工具 + 产物 + 审批门；内置 `planner`（方案）、`implementer`（实现）、`tester`（补单测）、`reviewer`（初审）、`researcher`（调研）、`architect`（守架构）、`conflict-resolver`（解冲突）。交给 Executor 的提示词第一行固定是不可逆红线（不合入、不关单、不直推 main、不碰同事分支）。
+- **SOP**：`agent` / `script` / `human_gate` / `sub_sop` / `preview` 五类节点的有向图，声明产物与依赖，失败走回退边；支持 `verify` 退出码校验、版本历史与发布。内置 `backend`、`frontend`、`bugfix`、`product` 四套。先在 Chat 里用 `@role:` 跑顺，再用 chat.promote 固化为草稿 SOP 追加人工拍板门。
 - **Sandbox**：`docker` 经宿主机 Docker Socket 起容器并挂真实仓库；`local` 用本机目录与工具链；`auto` 只 ping 一次 socket 再决定。
-- **Human gate**：节点暂停等人批准、补充上下文打回重做或拒绝；统一进入 Needs review 收件箱。
+- **Human gate**：节点暂停等人批准、补充上下文打回重做或拒绝；统一进入 Needs review 收件箱，并附带决策包（产物定位、测试/校验退出码、初审摘要）。
 
 ## 工具路由
 
@@ -23,12 +23,12 @@ TeamAgent 把 LoopForge 式的五个核心对象落到 W2M 的本地、文件持
 | 看状态 / 列执行器 | `w2m_team_agent_status`、`w2m_team_agent_executors` | 只读 |
 | 管角色 | `w2m_team_agent_roles` | list / get / save，SOP 与聊天共用 |
 | 管 SOP | `w2m_team_agent_sops` | list / get / validate / save / publish |
-| 跑 / 控 SOP 与待审队列 | `w2m_team_agent_run`、`w2m_team_agent_gate` | start / advance / pause / resume / takeover / cancel；gate list / decide；inbox / ack |
-| 聊天工作台 | `w2m_team_agent_chat` | 每会话独立选执行器/模型/权限；`@role:` 等引用；忙时排队，steer 立即打断；列文件、读文件 |
+| 跑 / 控 SOP 与待审队列 | `w2m_team_agent_run`、`w2m_team_agent_gate` | start / advance / pause / resume / takeover / cancel；gate list / packet / decide；inbox / ack |
+| 聊天工作台 | `w2m_team_agent_chat` | 每会话独立选执行器/模型/权限；`@role:` 等引用；忙时排队，steer 立即打断；列文件、读文件；promote 固化草稿 SOP |
 | 复盘自进化 | `w2m_team_agent_retro` | get / list / apply，健康度 0–100 与处方写回角色或 SOP |
-| 定时任务与模板 | `w2m_team_agent_schedule` | 模板 list / save / render，任务 create / list / update / delete，`tick` |
+| 定时任务与模板 | `w2m_team_agent_schedule` | 模板 list / save / render，任务 create / list / update / delete，`tick`（查重 + 队列水位静默退场） |
 | 洞察与成本 | `w2m_team_agent_insights` | 指标、账本、导出静态 HTML / SVG |
-| 需求到交付 | `w2m_team_agent_delivery` | 需求 CRUD、start、PR/MR track、branch.merge |
+| 需求到交付 | `w2m_team_agent_delivery` | 需求 CRUD、start、PR/MR track、branch.merge（agent/autonomous 禁合 main/master） |
 
 ## 硬规则
 
@@ -37,8 +37,10 @@ TeamAgent 把 LoopForge 式的五个核心对象落到 W2M 的本地、文件持
 3. `@role:<id>` 只读咨询不改进工作区；活动运行中 `steer` 是唯一立即打断路径，其余消息排队。
 4. Human gate 的决定只有 `approved` / `rework` / `rejected` 三种；审批是人的动作，工具不代签、不自批。
 5. 未发布或未知的 SOP 返回 `SOP_NOT_PUBLISHED`；发布产生版本快照。`max_rollbacks` 到顶即停。
-6. `cron` 按进程本地时区求值；`render` 缺必填参数报错。
-7. 不展示任何 token、cookie、私钥或 docker socket 凭据。
+6. `cron` 按进程本地时区求值；`render` 缺必填参数报错。`tick` 先查重（同 scheduleId 或同 SOP+prompt 活跃运行）再看队列水位（活跃运行或待审门达到 `maxQueued` 默认 3），超限安静跳过并推进 `nextRunAt`。
+7. 客观对错只认退出码：节点 `verify` 命令由沙箱执行，退出码非 0 判 `TEAM_AGENT_VERIFY_FAILED`，证据中 `tokens: 0`。
+8. 不可逆红线：不合入、不关单、不直推 main、不碰同事分支；`git push origin main`、`gh pr merge`、`gh issue close` 在高权限聊天模式仍强制 `ask`，agent/autonomous 合 main/master 返回 `TEAM_AGENT_PROTECTED_BRANCH`。
+9. 不展示任何 token、cookie、私钥或 docker socket 凭据。
 
 ## 输出约定
 

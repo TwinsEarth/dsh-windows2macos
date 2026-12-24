@@ -39,8 +39,10 @@ import {
 } from '../src/plugin/team-agent/executors.mjs';
 import {
   GATE_KINDS,
+  REDLINE_FIRST_LINE,
   ROLE_ID_PATTERN,
   builtinRoles,
+  composeRolePrompt,
   createRoleRepository,
   validateRole,
 } from '../src/plugin/team-agent/roles.mjs';
@@ -273,9 +275,18 @@ describe('TeamAgent executors: 10 coding CLIs behind one protocol', () => {
 });
 
 describe('TeamAgent roles: prompt + executor + model + rules + skills + MCP + artifacts + gates', () => {
-  it('ships four builtin roles covering plan → implement → test → review', () => {
+  it('ships seven single-responsibility builtin roles, each composing a prompt with red lines first', () => {
     const roles = builtinRoles('2026-12-24T00:00:00.000Z');
-    assert.deepEqual(roles.map((r) => r.id), ['planner', 'implementer', 'tester', 'reviewer']);
+    assert.deepEqual(roles.map((r) => r.id), [
+      'planner',
+      'implementer',
+      'tester',
+      'reviewer',
+      'researcher',
+      'architect',
+      'conflict-resolver',
+    ]);
+    assert.equal(new Set(roles.map((r) => r.focus)).size, roles.length, 'every builtin role has one distinct focus');
     for (const role of roles) {
       assert.equal(role.source, 'builtin');
       assert.equal(role.version, 1);
@@ -284,7 +295,17 @@ describe('TeamAgent roles: prompt + executor + model + rules + skills + MCP + ar
       assert.ok(role.artifacts.length >= 1);
       assert.ok(role.gates.some((gate) => gate.kind === 'artifact'));
       assert.equal(GATE_KINDS.includes(role.gates[0].kind), true);
+      const composed = composeRolePrompt(role);
+      assert.equal(composed.split('\n')[0], REDLINE_FIRST_LINE);
+      assert.match(composed.split('\n')[0], /不合入/);
+      assert.match(composed.split('\n')[0], /不关单/);
+      assert.match(composed.split('\n')[0], /不直推 main/);
+      assert.match(composed.split('\n')[0], /不碰同事分支/);
     }
+    const withRules = composeRolePrompt({ prompt: 'custom body', rules: ['never skip tests'] });
+    const lines = withRules.split('\n');
+    assert.equal(lines[0], REDLINE_FIRST_LINE);
+    assert.match(withRules, /# Rules/);
   });
 
   it('validates every field and refuses unsafe artifact paths and unknown gates', () => {
@@ -320,7 +341,7 @@ describe('TeamAgent roles: prompt + executor + model + rules + skills + MCP + ar
       const repo = createRoleRepository({ store, now: () => now });
       const listed = repo.list();
       assert.equal(listed.ok, true);
-      assert.equal(listed.roles.length, 4);
+      assert.equal(listed.roles.length, 7);
       assert.equal(repo.get('planner').role.version, 1);
       const first = repo.save({ ...repo.get('planner').role, prompt: 'updated planner prompt v1' }, { actor: 'alice' });
       assert.equal(first.ok, true);
@@ -414,6 +435,19 @@ describe('TeamAgent SOPs: five node types, DAG order, failure rollback edges, ve
     assert.equal(selfSop.code, TEAM_AGENT_CODE.SUB_SOP_INVALID);
     const unsafe = validateSop({ id: 'u-sop', nodes: [{ id: 'a', type: 'agent', role: 'planner', produces: ['../x'] }] });
     assert.equal(unsafe.code, TEAM_AGENT_CODE.SOP_INVALID);
+
+    const withVerify = validateSop({
+      id: 'v-sop',
+      nodes: [
+        { id: 'a', type: 'agent', role: 'tester', verify: ['npm test', { name: 'lint', cmd: 'npm run lint' }] },
+        { id: 's', type: 'script', dependsOn: ['a'], script: 'echo ok', verify: ['test -f out.txt'] },
+      ],
+    });
+    assert.equal(withVerify.ok, true);
+    assert.deepEqual(withVerify.sop.nodes[0].verify, [{ cmd: 'npm test' }, { name: 'lint', cmd: 'npm run lint' }]);
+    assert.deepEqual(toGraph(withVerify.sop).nodes[0].verify, withVerify.sop.nodes[0].verify);
+    assert.equal(validateSop({ id: 'v-sop', nodes: [{ id: 'a', type: 'agent', role: 'tester', verify: [''] }] }).code, TEAM_AGENT_CODE.SOP_INVALID);
+    assert.equal(validateSop({ id: 'v-sop', nodes: [{ id: 'g', type: 'human_gate', verify: ['npm test'] }] }).code, TEAM_AGENT_CODE.SOP_INVALID);
   });
 
   it('versions, validates and publishes SOPs with a published pointer', () =>
@@ -530,6 +564,12 @@ describe('TeamAgent chat helpers, cron and template rendering, remote parsing', 
     assert.equal(assessRisk('please add a test for the parser').level, 'low');
     assert.equal(assessRisk('rm -rf / --no-preserve-root').level, 'high');
     assert.equal(assessRisk('git push --force origin main').level, 'high');
+    assert.equal(assessRisk('git push origin main').level, 'high');
+    assert.equal(assessRisk('git push origin master').level, 'high');
+    assert.equal(assessRisk('gh pr merge 12 --squash').level, 'high');
+    assert.equal(assessRisk('glab mr merge 7').level, 'high');
+    assert.equal(assessRisk('gh issue close 42').level, 'high');
+    assert.equal(assessRisk('git push origin feat/team-agent').level, 'low');
   });
 
   it('parses 5-field cron expressions and finds the next fire time', () => {

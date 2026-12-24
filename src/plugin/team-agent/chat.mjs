@@ -28,7 +28,18 @@ export function parseReferences(text) {
   return { refs, text: source.replace(REF_PATTERN, '').replace(/\s+/g, ' ').trim() };
 }
 
-const DESTRUCTIVE = [/rm\s+-rf\s+[\/~]/, /git\s+push\s+.*--force/, /git\s+reset\s+--hard/, /drop\s+(table|database)/i, /--no-verify/, /force[- ]?push/i];
+const DESTRUCTIVE = [
+  /rm\s+-rf\s+[\/~]/,
+  /git\s+push\s+.*--force/,
+  /git\s+reset\s+--hard/,
+  /drop\s+(table|database)/i,
+  /--no-verify/,
+  /force[- ]?push/i,
+  // Irreversible red lines: direct push to main/master, merging PR/MR, closing issues.
+  /git\s+push\s+(?:[^\s;]+\s+)*(?:main|master)\b/i,
+  /\b(?:gh|glab)\s+(?:pr|mr)\s+merge\b/i,
+  /\b(?:gh|glab)\s+issue\s+(?:close|delete)\b/i,
+];
 
 export function assessRisk(text) {
   const value = typeof text === 'string' ? text : '';
