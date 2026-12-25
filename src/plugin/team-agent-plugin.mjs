@@ -11,6 +11,7 @@ import { loadDefineTool } from './tools/shared.mjs';
 import { createJsonOutput } from './show-me.mjs';
 import { createTeamAgentService } from './team-agent/service.mjs';
 import { detectExecutors, listExecutors } from './team-agent/executors.mjs';
+import { createDshNativeExecutor, detectExecutorsWithHost } from './team-agent/dsh-native.mjs';
 import { TEAM_AGENT_ROW_ID, TEAM_AGENT_SCHEMA, TEAM_AGENT_CODE, TEAM_AGENT_MODES, DEFAULT_TEAM_AGENT_MODE } from './team-agent/shared.mjs';
 
 const DEFAULT_RESULT_OUTPUT = createJsonOutput({ enabled: true });
@@ -101,10 +102,18 @@ function boolParam(value) {
   return value === true || value === 'true';
 }
 
-export function buildTools({ service, defineTool, output, executors } = {}) {
+export function buildTools({ service, defineTool, output, executors, executorDetector, nativeBridge } = {}) {
   if (service === null || typeof service !== 'object') throw new TypeError('TeamAgent service is required');
   if (typeof defineTool !== 'function') throw new TypeError('defineTool is required');
   const resultOutput = output ?? DEFAULT_RESULT_OUTPUT;
+  const detect = typeof executorDetector === 'function' ? executorDetector : () => detectExecutors();
+  const define = (definition) => {
+    const execute = definition.execute;
+    if (typeof execute === 'function' && nativeBridge && typeof nativeBridge.withToolExec === 'function') {
+      definition.execute = (args, exec) => nativeBridge.withToolExec(exec, () => execute(args, exec));
+    }
+    return defineTool(definition);
+  };
   const safe = async (run) => {
     try {
       return json(await run());
@@ -114,7 +123,7 @@ export function buildTools({ service, defineTool, output, executors } = {}) {
   };
 
   return [
-    defineTool({
+    define({
       name: 'w2m_team_agent_status',
       description:
         'TeamAgent fleet status and team surface. action=status reports schema, mode (novice|advanced), state root, sandbox mode, ' +
@@ -155,12 +164,14 @@ export function buildTools({ service, defineTool, output, executors } = {}) {
       },
       presentCall: () => ({ card: 'generic', title: 'w2m team agent status', kind: 'read', rawInput: {} }),
     }),
-    defineTool({
+    define({
       name: 'w2m_team_agent_executors',
       description:
-        'List the 10 coding-CLI executors TeamAgent can drive (codebuddy, codex, claude-code, opencode, cursor, ' +
-        'antigravity, kimi, pi, dsh, zcode) with their binaries and permission-mode flags. action=detect probes ' +
-        'PATH to report which ones are installed on this machine (read-only; never spawns an executor).',
+        'List the 10 executors TeamAgent can drive (codebuddy, codex, claude-code, opencode, cursor, ' +
+        'antigravity, kimi, pi, dsh, zcode) with their binaries and permission-mode flags. `dsh` is DeepSeek ' +
+        'Harness: inside the DSH desktop client it runs natively in-process (no external CLI needed). ' +
+        'action=detect probes PATH plus the DSH host runtime to report which ones are available on this machine ' +
+        '(read-only; never spawns an executor).',
       parameters: {
         action: { type: 'string', enum: ['list', 'detect'], description: 'list (default) | detect' },
         model: { type: 'string', description: 'detect: optional model name to annotate' },
@@ -168,18 +179,24 @@ export function buildTools({ service, defineTool, output, executors } = {}) {
       output: resultOutput,
       async execute(args = {}) {
         const action = String(args.action ?? 'list');
-        return safe(() => {
+        return safe(async () => {
           const catalog = typeof executors === 'function' ? executors() : listExecutors();
           if (action === 'detect') {
-            const detected = detectExecutors();
-            return { ok: true, executors: catalog, detected, model: args.model ?? null };
+            const detected = await detect();
+            return {
+              ok: true,
+              executors: catalog,
+              detected,
+              dshNative: Array.isArray(detected) && detected.some((item) => item?.id === 'dsh' && item?.available && item?.native === true),
+              model: args.model ?? null,
+            };
           }
           return { ok: true, executors: catalog, count: catalog.length };
         });
       },
       presentCall: () => ({ card: 'generic', title: 'w2m team agent executors', kind: 'read', rawInput: {} }),
     }),
-    defineTool({
+    define({
       name: 'w2m_team_agent_roles',
       description:
         'Manage TeamAgent roles: a role = single-responsibility prompt + executor + model + rules + skills + MCP tools + artifacts + gates. ' +
@@ -205,7 +222,7 @@ export function buildTools({ service, defineTool, output, executors } = {}) {
       },
       presentCall: () => ({ card: 'generic', title: 'w2m team agent roles', kind: 'write', rawInput: {} }),
     }),
-    defineTool({
+    define({
       name: 'w2m_team_agent_sops',
       description:
         'Manage TeamAgent SOPs (DAG workflows with agent / script / human_gate / sub_sop / preview nodes, declared ' +
@@ -234,12 +251,13 @@ export function buildTools({ service, defineTool, output, executors } = {}) {
       },
       presentCall: () => ({ card: 'generic', title: 'w2m team agent sops', kind: 'write', rawInput: {} }),
     }),
-    defineTool({
+    define({
       name: 'w2m_team_agent_run',
       description:
         'Run a published SOP against a real workspace: action=start creates a run snapshot (SOP + roles) and ' +
         'advances until done or a human gate. Also advance, get, list (optionally by status), pause, resume, ' +
-        'takeover (human takes ownership of the workspace) and cancel. Agent nodes drive the configured executor, ' +
+        'takeover (human takes ownership of the workspace) and cancel. Agent nodes drive the configured executor ' +
+        '(`dsh` uses the DSH client built-in runtime in-process when available; other ids are coding CLIs), ' +
         'script/preview nodes run in the sandbox (Docker socket by default, local fallback in auto mode).',
       parameters: {
         action: {
@@ -254,6 +272,7 @@ export function buildTools({ service, defineTool, output, executors } = {}) {
         title: { type: 'string', description: 'start: run title' },
         repo_path: { type: 'string', description: 'start: repository path to mount into the workspace' },
         branch: { type: 'string', description: 'start: branch to checkout' },
+        executor: { type: 'string', description: 'start: optional executor id (e.g. dsh for the DSH client built-in runtime; novice mode defaults to the detected available executor)' },
         status: { type: 'string', description: 'list: filter by run status' },
         limit: { type: 'number', description: 'list: max runs' },
         actor: { type: 'string', description: 'actor recorded on pause/resume/takeover/cancel' },
@@ -278,12 +297,13 @@ export function buildTools({ service, defineTool, output, executors } = {}) {
             repoPath: args.repo_path,
             branch: args.branch,
             actor: args.actor,
+            executor: args.executor,
           });
         });
       },
       presentCall: () => ({ card: 'generic', title: 'w2m team agent run', kind: 'write', rawInput: {} }),
     }),
-    defineTool({
+    define({
       name: 'w2m_team_agent_gate',
       description:
         'Human gate control. action=list lists gates (default pending); action=packet returns the decision packet ' +
@@ -309,10 +329,10 @@ export function buildTools({ service, defineTool, output, executors } = {}) {
       },
       presentCall: () => ({ card: 'generic', title: 'w2m team agent gate', kind: 'write', rawInput: {} }),
     }),
-    defineTool({
+    define({
       name: 'w2m_team_agent_chat',
       description:
-        'Shared Chat workbench (Main Bot). action=quickstart creates a novice-ready session (detects an installed executor, ' +
+        'Shared Chat workbench (Main Bot). action=quickstart creates a novice-ready session (detects an available executor, DSH client built-in first; ' +
         'keeps permissionMode=confirm) and returns the 3-step guide. action=create/list/get/patch sessions (executor, model, permissionMode); ' +
         'action=send posts a message (parsed @role:/@skill:/@requirement:/@sop:/@repo: references; `/sop <id> ...` starts ' +
         'a run; messages during an active run are queued); action=steer interrupts and pushes the text into the run ' +
@@ -381,7 +401,7 @@ export function buildTools({ service, defineTool, output, executors } = {}) {
       },
       presentCall: () => ({ card: 'generic', title: 'w2m team agent chat', kind: 'write', rawInput: {} }),
     }),
-    defineTool({
+    define({
       name: 'w2m_team_agent_retro',
       description:
         'Engineering-level RSI retrospective. action=get returns the retro for a run (health 0-100, breakdown, ' +
@@ -404,7 +424,7 @@ export function buildTools({ service, defineTool, output, executors } = {}) {
       },
       presentCall: () => ({ card: 'generic', title: 'w2m team agent retro', kind: 'read', rawInput: {} }),
     }),
-    defineTool({
+    define({
       name: 'w2m_team_agent_schedule',
       description:
         'Scheduled agent tasks and the versioned parameterised template market. template_save / template_list / ' +
@@ -476,7 +496,7 @@ export function buildTools({ service, defineTool, output, executors } = {}) {
       },
       presentCall: () => ({ card: 'generic', title: 'w2m team agent schedule', kind: 'write', rawInput: {} }),
     }),
-    defineTool({
+    define({
       name: 'w2m_team_agent_insights',
       description:
         'Insights & cost: action=ledger returns the token/cost ledger per run priced from the configurable ' +
@@ -502,7 +522,7 @@ export function buildTools({ service, defineTool, output, executors } = {}) {
       },
       presentCall: () => ({ card: 'generic', title: 'w2m team agent insights', kind: 'read', rawInput: {} }),
     }),
-    defineTool({
+    define({
       name: 'w2m_team_agent_delivery',
       description:
         'Requirement → delivery loop. requirement_create/list/get/update track requirements; requirement_start ' +
@@ -645,6 +665,15 @@ export function registerTeamAgentRoutes(ctx, service, cfg) {
 
 export async function apply(ctx, config = {}, deps = {}) {
   const cfg = normalizePluginConfig(config);
+  const nativeDsh = deps.service ? null : (deps.nativeDsh ?? createDshNativeExecutor(ctx, deps.nativeOptions));
+  const serviceOptions = { ...(deps.serviceOptions ?? {}) };
+  if (nativeDsh && typeof serviceOptions.dshRunner !== 'function') {
+    serviceOptions.dshRunner = (input) => nativeDsh.run(input);
+  }
+  if (nativeDsh && typeof serviceOptions.executorDetector !== 'function') {
+    serviceOptions.executorDetector = () => detectExecutorsWithHost(nativeDsh);
+  }
+  const executorDetector = typeof serviceOptions.executorDetector === 'function' ? serviceOptions.executorDetector : undefined;
   const service =
     deps.service ?? createTeamAgentService({
       mode: cfg.mode,
@@ -657,7 +686,7 @@ export async function apply(ctx, config = {}, deps = {}) {
       permissionMode: cfg.permission_mode,
       executorOverrides: cfg.executor_overrides ?? undefined,
       maxRollbacks: cfg.max_rollbacks,
-      ...(deps.serviceOptions ?? {}),
+      ...serviceOptions,
     });
   ctx?.logger?.info?.(
     `${name}: configured; mode=${cfg.mode} sandbox=${cfg.sandbox_mode} image=${cfg.image} repo=${cfg.repo_path || '(unset)'} permission=${cfg.permission_mode}`,
@@ -683,7 +712,7 @@ export async function apply(ctx, config = {}, deps = {}) {
       ctx?.logger?.warn?.(`${name}: the host provided no tools service; the TeamAgent tools are not registered`);
       return;
     }
-    for (const definition of buildTools({ service, defineTool, executors: deps.executors })) {
+    for (const definition of buildTools({ service, defineTool, executors: deps.executors, executorDetector, nativeBridge: nativeDsh })) {
       child.tools.register(definition);
       registered.push(definition.name);
     }

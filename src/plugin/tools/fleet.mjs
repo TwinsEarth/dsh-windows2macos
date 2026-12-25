@@ -800,9 +800,11 @@ export function registerStatus(ctx, deps) {
             operatorToken_configured: cfg.operatorToken !== null,
     operatorToken_fingerprint: cfg.operatorToken === null ? null : fingerprintOf(cfg.operatorToken),
             operatorToken_source: cfg.operatorToken !== null
-              ? (typeof config?.operatorToken === 'string' && config.operatorToken.trim() !== ''
-                ? 'config'
-                : 'environment')
+              ? (cfg.operatorTokenSource === 'env'
+                ? 'environment'
+                : cfg.operatorTokenSource ?? (typeof config?.operatorToken === 'string' && config.operatorToken.trim() !== ''
+                  ? 'config'
+                  : 'environment'))
               : null,
             operatorToken_required_by_relay: relay.operator_token_required ?? null,
           },

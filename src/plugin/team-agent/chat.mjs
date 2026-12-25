@@ -203,6 +203,7 @@ export function createChatService({ store, now = () => new Date().toISOString(),
         repoPath: session.repoPath,
         actor,
         permissionMode: session.permissionMode === 'full-auto' ? 'full-auto' : session.permissionMode,
+        executor: session.executor,
       });
       if (created.ok === false) {
         appendMessage(session, { role: 'assistant', kind: 'error', text: `SOP 启动失败（${created.code}）：${created.detail ?? ''}` });

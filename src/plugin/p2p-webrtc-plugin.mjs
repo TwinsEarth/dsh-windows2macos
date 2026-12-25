@@ -34,7 +34,7 @@
  * engine or opens a signaling socket.
  */
 
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -278,6 +278,11 @@ export function normalizePluginConfig(config = {}, deps = {}) {
     signal_url: typeof config.signalUrl === 'string' ? config.signalUrl : '',
     signal_token: typeof config.signalToken === 'string' ? config.signalToken : '',
     rabbit_url: typeof config.rabbitUrl === 'string' ? config.rabbitUrl : '',
+    relay_urls: Array.isArray(config.relayUrls)
+      ? config.relayUrls
+          .filter((url) => typeof url === 'string' && url.trim() !== '')
+          .map((url) => url.trim().replace(/\/+$/, ''))
+      : [],
     room: typeof config.room === 'string' && config.room !== '' ? config.room : 'w2m',
     role: config.role === 'host' || config.role === 'client' ? config.role : '',
     peer_id: typeof config.peerId === 'string' ? config.peerId : '',
@@ -402,28 +407,88 @@ export function describeConfig(cfg) {
  * @param {object} cfg normalized plugin config
  * @returns {(pathname: string) => Promise<object>}
  */
-function createRelayGetJson(cfg) {
+/**
+ * Ordered relay candidates for read-only peer lookups.
+ *
+ * A fleet spreads its machines across the bootstrap relay pool, while P2P announcements live only
+ * in the relay store that received them (the cluster sync feature covers chat/projects, not the
+ * short-lived peer announcement table). A peer that is online on another relay therefore returns
+ * 404 on the local relay even though the machine is reachable. Try the configured relay first,
+ * then the configured relay pool and the signed bootstrap cache, so `resolvePeerKey` can find the
+ * peer where it actually announced.
+ *
+ * @param {object} cfg
+ * @param {object|null} identity
+ * @returns {string[]}
+ */
+export function relayGetCandidates(cfg, identity = null) {
+  const primary =
+    cfg.rabbit_url !== ''
+      ? cfg.rabbit_url
+      : typeof identity?.rabbit_url === 'string' && identity.rabbit_url !== ''
+        ? identity.rabbit_url
+        : (process.env.W2M_RABBIT_URL ?? '');
+  let bootstrapRelays = [];
+  try {
+    const home = typeof cfg.dsh_home === 'string' && cfg.dsh_home !== '' ? cfg.dsh_home : homedir();
+    const parsed = JSON.parse(readFileSync(join(home, 'xclient', 'bootstrap.json'), 'utf8'));
+    if (Array.isArray(parsed?.relays)) bootstrapRelays = parsed.relays;
+  } catch {
+    // No bootstrap cache is normal for locally pinned relays.
+  }
+  const seen = new Set();
+  const out = [];
+  for (const raw of [primary, ...(Array.isArray(cfg.relay_urls) ? cfg.relay_urls : []), ...bootstrapRelays]) {
+    if (typeof raw !== 'string') continue;
+    const url = raw.trim().replace(/\/+$/, '');
+    if (url === '' || seen.has(url)) continue;
+    seen.add(url);
+    out.push(url);
+  }
+  return out;
+}
+
+export function createRelayGetJson(cfg) {
   return async (pathname) => {
     const loaded = loadIdentity({ dir: join(cfg.dsh_home, 'xclient') });
     const identity = loaded.identity ?? null;
-    const rabbitUrl =
-      cfg.rabbit_url !== ''
-        ? cfg.rabbit_url
-        : typeof identity?.rabbit_url === 'string' && identity.rabbit_url !== ''
-          ? identity.rabbit_url
-          : (process.env.W2M_RABBIT_URL ?? '');
+    const candidates = relayGetCandidates(cfg, identity);
     const token =
       typeof identity?.device_token === 'string' && identity.device_token !== ''
         ? identity.device_token
         : null;
-    return request({
-      rabbitUrl,
-      token,
-      method: 'GET',
-      pathname,
-      timeoutMs: 5_000,
-      maxBytes: 64 * 1024,
-    });
+    let last = {
+      ok: false,
+      status: 0,
+      json: null,
+      error: 'W2M_NO_RELAY: no relay URL is configured',
+    };
+    for (const rabbitUrl of candidates) {
+      let result;
+      try {
+        result = await request({
+          rabbitUrl,
+          token,
+          method: 'GET',
+          pathname,
+          timeoutMs: 5_000,
+          maxBytes: 64 * 1024,
+        });
+      } catch (error) {
+        last = {
+          ok: false,
+          status: 0,
+          json: null,
+          error: error instanceof Error ? error.message : String(error),
+        };
+        continue;
+      }
+      last = result;
+      // 404 means "not announced on this relay", so the next relay may still have it. Auth and
+      // other protocol errors are answers from the fleet and should be surfaced immediately.
+      if (result.ok === true || (result.status !== 404 && result.status !== 0)) return result;
+    }
+    return last;
   };
 }
 

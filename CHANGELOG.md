@@ -2,6 +2,27 @@
 
 All notable changes to this project are documented here.
 
+## [3.12.3] — 2026-12-26
+
+### TeamAgent 增加 DSH 原生执行器（无需外部编程 CLI）
+
+- 新增 `src/plugin/team-agent/dsh-native.mjs`：在 DSH 客户端内通过宿主 `subagents` / `agents` 与内置 spawn provider 探测执行能力，把 `dsh` 标为可用并排在执行器列表首位，不再要求 PATH 中存在 CodeBuddy / Codex / Claude Code。
+- 执行时通过 `startActivation({ provider: 'spawn', delivery: 'caller', parent, cwd, prompt, signal })` 从当前 DSH 会话派生子 Agent，等待最终输出并映射为 TeamAgent 执行结果；不在 DSH 宿主内或没有父 Agent 时返回明确错误，不伪装成功。
+- `team-agent-plugin.mjs` 挂载时自动接入原生 detector/runner，并通过 `AsyncLocalStorage` 把当前工具的 `exec.agent` / `exec.signal` 传入执行链；`w2m_team_agent_executors action=detect` 返回 `dshNative: true`。
+- `/sop` 会话把 `session.executor` 传入 `createRun` 并覆盖角色快照；小白模式默认使用检测到的首个可用执行器；sub-SOP 继承父 run 的 executor；引导文案不再无条件提示安装外部 CLI。
+- 测试：新增 DSH host 用例，覆盖无 PATH CLI 时 guide → quickstart → `/sop` 四个角色全部走 in-process spawn，以及脱离 DSH 宿主时的明确失败。
+
+### P2P 共享池跨 relay 对端查找
+
+- 修复 P2P 共享池部署在多 relay 节点时 `peers=0` 的一个根因：P2P 公告只存在接收它的 relay 本地（集群同步不包含短时 peer 公告表），客户端原先只查询当前 `rabbitUrl`，对端在线却返回 404。
+- `p2p-webrtc-plugin.mjs` 的只读 relay 查询改为按顺序尝试：当前 relay → 配置的 `relayUrls` → 已验签的 `xclient/bootstrap.json` relay 列表；对 404 与网络错误继续下一个节点，401/403 等其他协议错误立即返回，不掩盖鉴权问题。
+- 配置归一化新增 `relay_urls`；新增 `relayGetCandidates`、`createRelayGetJson` 导出以便单测；`p2p-webrtc-plugin.test.mjs` 新增 2 个用例（主 relay 404 时回退到 bootstrap 节点拿到 `static_key`，以及 401 不继续回退），共 25 个测试通过。
+
+### operator token 状态来源修正
+
+- `w2m_status` 的 `operatorToken_source` 改为读取配置解析结果：来自 `~/.w2m/operator-token` 文件时报告 `file`，不再误报为 `environment`；环境变量来源仍映射为 `environment`，配置来源保持 `config`。
+- 测试：`test/tools.test.mjs` 新增文件来源用例（operator token 相关 2 个测试通过）。
+
 ## [3.11.3] — 2026-12-25
 
 ### TeamAgent 小白模式（novice mode）

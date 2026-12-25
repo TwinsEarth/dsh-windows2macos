@@ -1,0 +1,62 @@
+{
+  "version": "3.12.3",
+  "case": "W2M-3123-P2P-TEAMAGENT",
+  "task_id": "W2M-3123-P2P-TEAMAGENT-2026-12-26",
+  "requirement": "Publish v3.12.3 with (1) a DSH-native TeamAgent executor so DSH clients no longer require an external CodeBuddy/Codex/Claude Code CLI and pass the session executor through /sop; (2) client-side cross-relay P2P peer lookup so a shared pool can find peers announced on another relay node via the configured relay pool and signed bootstrap cache; (3) report file-sourced operator tokens as source=file in w2m_status; bump every version manifest and the collab server version to 3.12.3.",
+  "commands": [
+    ["npm", "run", "test:team-agent"],
+    ["node", "--test", "--test-force-exit", "test/p2p-webrtc-plugin.test.mjs"],
+    ["node", "--test", "--test-force-exit", "--test-name-pattern", "operator-token|file-sourced", "test/tools.test.mjs"],
+    ["node", "--test", "--test-force-exit", "test/collab-server-contract.test.mjs"],
+    ["node", "scripts/layer-check.mjs"]
+  ],
+  "executor": "agent",
+  "kind": "positive",
+  "executed_at": "2026-12-26T00:24:00+08:00",
+  "reproduce": "From tag v3.12.3 on Windows with Node v22.23.2 and git on PATH, run the commands above. `npm run test:team-agent` passes 82 tests across 4 files, including the two DSH host cases (no PATH CLI detected -> guide/quickstart/sop roles all run through in-process spawn; outside DSH host fails explicitly). `test/p2p-webrtc-plugin.test.mjs` passes 25 tests, including the two new cross-relay lookup cases (404 on local relay falls back to the signed bootstrap relay list and returns peer.static_key; a 401 is surfaced immediately without fallback). The targeted operator-token run passes 2 tests, including file -> operatorToken_source=file. The collab contract passes 7 tests with SERVER_VERSION=3.12.3. `scripts/layer-check.mjs` reports clean across 389 files / 14 layers.",
+  "machines": ["TOFUTURE"],
+  "result": {
+    "outcome": "pass",
+    "assertions": {
+      "team_agent": {
+        "files": 4,
+        "tests": 82,
+        "pass": 82,
+        "fail": 0,
+        "skipped": 0,
+        "by_file": {
+          "test/team-agent-core.test.mjs": 29,
+          "test/team-agent-engine.test.mjs": 18,
+          "test/team-agent-service.test.mjs": 17,
+          "test/team-agent-plugin.test.mjs": 18
+        }
+      },
+      "p2p_webrtc_plugin": {
+        "files": 1,
+        "tests": 25,
+        "pass": 25,
+        "fail": 0,
+        "skipped": 0,
+        "new_cross_relay_cases": 2
+      },
+      "operator_token_targeted": {
+        "files": 1,
+        "tests": 2,
+        "pass": 2,
+        "fail": 0,
+        "skipped": 0
+      },
+      "collab_contract": {
+        "files": 1,
+        "tests": 7,
+        "pass": 7,
+        "fail": 0,
+        "skipped": 0,
+        "server_version": "3.12.3"
+      },
+      "layer_check": "clean",
+      "scope": "Local single-machine unit/integration evidence on TOFUTURE (Windows, Node v22.23.2). The full test/tools.test.mjs run was not used as a release gate because its git-worktree cases fail in this environment on `git init` under the temporary directory (and on a temp directory nested inside the repository), unrelated to the operator-token change; only the targeted operator-token cases are claimed. Cross-relay peer lookup is exercised against local HTTP servers, not three live relays; real DSH client UI, GitHub Release, npm and GitHub Packages verification are release gates run separately."
+    },
+    "scope": "Local TOFUTURE evidence only; real cross-machine P2P sessions and registry verification are release gates run separately."
+  }
+}

@@ -14,7 +14,7 @@ directory the operator configured.
 
 | object | what it is | where it lives |
 | --- | --- | --- |
-| Executor | one of ten coding-CLI adapters (`codebuddy`, `codex`, `claude-code`, `opencode`, `cursor`, `antigravity`, `kimi`, `pi`, `dsh`, `zcode`), each with a command template and capability flags | `src/plugin/team-agent/executors.mjs` |
+| Executor | one of ten executor adapters (`codebuddy`, `codex`, `claude-code`, `opencode`, `cursor`, `antigravity`, `kimi`, `pi`, `dsh`, `zcode`), each with a command template and capability flags. `dsh` (DeepSeek Harness) runs natively in-process through the DSH desktop client's built-in subagent runtime when that host is present — no external `dsh` CLI is needed there | `src/plugin/team-agent/executors.mjs`, `src/plugin/team-agent/dsh-native.mjs` |
 | Role | reusable single-responsibility agent definition = prompt + executor + model + rules + skills + MCP tools + artifacts + approval gates; every composed prompt has the irreversible red lines welded to its literal first line; built-ins: `planner`, `implementer`, `tester`, `reviewer`, `researcher`, `architect`, `conflict-resolver` | `src/plugin/team-agent/roles.mjs` |
 | SOP | ordered graph of typed nodes (`agent`, `script`, `human_gate`, `sub_sop`, `preview`) with declared artifacts, `dependsOn`, `verify` exit-code commands, failure rollback edge, validation, version history and publish/draft state; built-ins: `backend`, `frontend`, `bugfix`, `product` | `src/plugin/team-agent/sop.mjs`, `engine.mjs` |
 | Sandbox | workspace host: `docker` spawns a container through the host Docker socket with the real repository bind-mounted; `local` runs against a local directory with the host toolchain; `auto` pings the socket once and falls back to local | `src/plugin/team-agent/sandbox.mjs` |
@@ -35,7 +35,11 @@ directory the operator configured.
   ready session with the first executor found on PATH (or `codebuddy` as fallback), keeps
   `confirm` permission, and returns `session`, `executor`, `detectedExecutors`, `welcome`
   and the 3-step guide. `sop_id` defaults to `backend`; `repo_path` is optional if the
-  plugin already has one configured.
+  plugin already has one configured. Inside the DSH desktop client, the built-in `dsh`
+  executor is detected as available and preferred even when no coding CLI is on PATH: each
+  SOP role runs as an in-process child Agent of the live DSH session, in the workspace
+  directory, through the host `subagents` service. Outside DSH the detection falls back to
+  the regular PATH scan.
 - **Three steps to remember**:
   1. `w2m_team_agent_chat {"action":"quickstart","repo_path":"<repo>"}` (or CLI
      `w2m-team-agent quickstart --repo <repo>`)

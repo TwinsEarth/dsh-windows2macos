@@ -5,7 +5,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,6 +28,7 @@ import {
   TOOL_NAMES,
 } from '../src/plugin/team-agent-plugin.mjs';
 import { createTeamAgentService } from '../src/plugin/team-agent/service.mjs';
+import { createDshNativeExecutor, detectExecutorsWithHost } from '../src/plugin/team-agent/dsh-native.mjs';
 import { TOOL_NAMES as P2P_TOOL_NAMES } from '../src/plugin/p2p-webrtc-plugin.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -94,7 +95,7 @@ function makeTools(overrides = {}) {
 
 describe('dsh-team-agent wiring', () => {
   it('declares the export, lib seam, bin entry, test script and 53-tool package description', () => {
-    assert.equal(pkg.version, '3.11.3');
+    assert.equal(pkg.version, '3.12.3');
     assert.equal(pkg.version, pluginPkg.version);
     assert.equal(pkg.exports['./dsh-team-agent'], './lib/team-agent.js');
     assert.ok(existsSync(join(ROOT, 'lib/team-agent.js')));
@@ -344,6 +345,113 @@ describe('dsh-team-agent tools', () => {
     const waiting = json(await byName.w2m_team_agent_status.execute({ action: 'guide' }));
     assert.equal(waiting.next.kind, 'gate');
     assert.ok(waiting.next.gateId);
+  });
+
+  it('DSH host mode: built-in executor is detected without any PATH CLI and runs SOP roles in-process', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'w2m-teamagent-dsh-host-'));
+    const repo = join(base, 'repo');
+    mkdirSync(repo, { recursive: true });
+    const calls = [];
+    const parent = { id: 'sess-parent', name: 'lead' };
+    const artifactByRole = {
+      planner: 'plan.md',
+      implementer: 'implementation.md',
+      tester: 'test-report.md',
+      reviewer: 'review.md',
+    };
+    const runtime = {
+      getProvider: (name) => (name === 'spawn' ? { name: 'spawn' } : undefined),
+      startActivation: async (spec) => {
+        calls.push(spec);
+        const roleId = String(spec.label ?? '').replace(/^TeamAgent /, '');
+        const artifact = artifactByRole[roleId];
+        if (artifact && spec.cwd) writeFileSync(join(spec.cwd, artifact), `# ${artifact}\nproduced by ${roleId}\n`);
+        return {
+          childId: `child-${calls.length}`,
+          name: `agent-${calls.length}`,
+          result: Promise.resolve({ stopReason: 'completed', output: [{ type: 'text', text: `done ${roleId}` }] }),
+          dispose: async () => {},
+        };
+      },
+    };
+    const agents = {
+      list: () => [parent],
+      get: (id) => (id === parent.id ? parent : undefined),
+      currentInitiator: () => parent,
+    };
+    const registeredTools = [];
+    const ctx = {
+      logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
+      tools: { register: (definition) => registeredTools.push(definition) },
+      effect: () => {},
+      get: (name) => (name === 'subagents' ? runtime : name === 'agents' ? agents : undefined),
+    };
+
+    const native = createDshNativeExecutor(ctx);
+    assert.equal(native.isAvailable(), true);
+    const detected = detectExecutorsWithHost(native);
+    assert.equal(detected[0].id, 'dsh');
+    assert.equal(detected[0].available, true);
+    assert.equal(detected[0].native, true);
+
+    const dispose = await apply(
+      ctx,
+      { mode: 'novice', stateDir: join(base, 'state'), repoPath: repo, sandboxMode: 'local' },
+      { defineTool: (definition) => definition },
+    );
+    assert.equal(dispose.config.mode, 'novice');
+    const byName = Object.fromEntries(registeredTools.map((definition) => [definition.name, definition]));
+
+    const execs = json(await byName.w2m_team_agent_executors.execute({ action: 'detect' }));
+    assert.equal(execs.dshNative, true);
+    assert.equal(execs.detected[0].id, 'dsh');
+
+    const guide = json(await byName.w2m_team_agent_status.execute({ action: 'guide' }));
+    assert.equal(guide.executor, 'dsh');
+    assert.deepEqual(guide.detectedExecutors, ['dsh']);
+    assert.equal(guide.next.kind, 'quickstart');
+
+    const quick = json(await byName.w2m_team_agent_chat.execute({ action: 'quickstart', repo_path: repo, sop_id: 'bugfix' }));
+    assert.equal(quick.ok, true);
+    assert.equal(quick.executor, 'dsh');
+    assert.equal(quick.executorAvailable, true);
+    assert.equal(quick.next.kind, 'send');
+
+    const sent = json(
+      await byName.w2m_team_agent_chat.execute(
+        { action: 'send', session_id: quick.session.id, text: '/sop bugfix fix crash' },
+        { agent: parent, signal: new AbortController().signal },
+      ),
+    );
+    assert.equal(sent.ok, true);
+    assert.equal(sent.run.status, 'succeeded');
+    assert.equal(sent.run.executor, 'dsh');
+    assert.equal(sent.run.roleSnapshots.planner.executor, 'dsh');
+    assert.equal(calls.length, 4);
+    for (const spec of calls) {
+      assert.equal(spec.provider, 'spawn');
+      assert.equal(spec.parent, parent);
+      assert.equal(spec.cwd, repo);
+      assert.equal(spec.delivery, 'caller');
+      assert.equal(spec.prompt[0].type, 'text');
+      assert.ok(spec.prompt[0].text.length > 20);
+      assert.match(spec.label, /^TeamAgent /);
+    }
+    assert.match(calls[0].prompt[0].text, /You are the planning role/);
+  });
+
+  it('DSH native executor stays inert outside a host and fails with an explicit detail', async () => {
+    const native = createDshNativeExecutor({ get: () => undefined });
+    assert.equal(native.isAvailable(), false);
+    const result = await native.run({
+      role: { id: 'planner' },
+      prompt: 'write plan.md',
+      workspace: { node: 'local', mountPath: process.cwd() },
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.executor, 'dsh');
+    assert.match(result.detail, /DSH 内置执行器不可用/);
+    assert.equal(detectExecutorsWithHost(native).some((item) => item.native === true), false);
   });
 
   it('schedule, insights and delivery tools round-trip through the service', async () => {

@@ -6,6 +6,7 @@
  * `cordis.patch.yml` and `package.json`, and drives the registered tool definitions.
  */
 
+import { createServer } from 'node:http';
 import { after, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -18,6 +19,7 @@ import { createWebRtcPoolRegistry } from '../src/plugin/webrtc-pool-registry.mjs
 import {
   apply,
   buildTools,
+  createRelayGetJson,
   describeConfig,
   normalizePluginConfig,
   P2PWebRtcService,
@@ -27,6 +29,7 @@ import {
   P2P_WEBRTC_REPAIR_PATH,
   P2P_WEBRTC_ROW_ID,
   registerP2pWebRtcRepairRoute,
+  relayGetCandidates,
   TOOL_NAMES,
 } from '../src/plugin/p2p-webrtc-plugin.mjs';
 
@@ -670,5 +673,85 @@ describe('dsh-p2p-webrtc pool mode (v3.6.0 P2)', () => {
     assert.equal(stopped.ok, true);
     assert.equal(pool.calls.stops, 1);
     assert.equal(runtime.calls.stops, 1);
+  });
+});
+
+describe('cross-relay peer lookup', () => {
+  function listen(handler) {
+    return new Promise((resolve) => {
+      const server = createServer(handler);
+      server.listen(0, '127.0.0.1', () => resolve({
+        server,
+        url: `http://127.0.0.1:${server.address().port}`,
+      }));
+    });
+  }
+
+  it('falls back to the signed bootstrap relays when the local relay has no announcement', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'w2m-p2p-relays-'));
+    mkdirSync(join(home, 'xclient'), { recursive: true });
+    const first = await listen((_req, res) => {
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { code: 'NOT_FOUND', message: 'no live P2P announcement' } }));
+    });
+    const second = await listen((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ peer: { machine_id: 'machine-b', static_key: 'peer-key' } }));
+    });
+    try {
+      writeFileSync(join(home, 'xclient', 'device.json'), JSON.stringify({
+        machine_id: 'machine-a',
+        machine_name: 'test-a',
+        device_token: 'device-token',
+        rabbit_url: first.url,
+      }));
+      writeFileSync(join(home, 'xclient', 'bootstrap.json'), JSON.stringify({
+        relays: [first.url, second.url],
+      }));
+      const cfg = normalizePluginConfig({ rabbitUrl: first.url }, { dshHome: home });
+      assert.deepEqual(relayGetCandidates(cfg), [first.url, second.url]);
+      const answer = await createRelayGetJson(cfg)('/v1/peer/machine-b');
+      assert.equal(answer.ok, true);
+      assert.equal(answer.json.peer.static_key, 'peer-key');
+    } finally {
+      first.server.close();
+      second.server.close();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('surfaces a non-404 answer immediately instead of hiding it behind a fallback', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'w2m-p2p-relays-'));
+    mkdirSync(join(home, 'xclient'), { recursive: true });
+    let secondCalls = 0;
+    const first = await listen((_req, res) => {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { code: 'UNAUTHORIZED', message: 'bad token' } }));
+    });
+    const second = await listen((_req, res) => {
+      secondCalls += 1;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ peer: { static_key: 'unexpected' } }));
+    });
+    try {
+      writeFileSync(join(home, 'xclient', 'device.json'), JSON.stringify({
+        machine_id: 'machine-a',
+        machine_name: 'test-a',
+        device_token: 'bad-token',
+        rabbit_url: first.url,
+      }));
+      writeFileSync(join(home, 'xclient', 'bootstrap.json'), JSON.stringify({
+        relays: [first.url, second.url],
+      }));
+      const cfg = normalizePluginConfig({ rabbitUrl: first.url }, { dshHome: home });
+      const answer = await createRelayGetJson(cfg)('/v1/peer/machine-b');
+      assert.equal(answer.ok, false);
+      assert.equal(answer.status, 401);
+      assert.equal(secondCalls, 0);
+    } finally {
+      first.server.close();
+      second.server.close();
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });

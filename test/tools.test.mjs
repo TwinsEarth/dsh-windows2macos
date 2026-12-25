@@ -2701,6 +2701,30 @@ describe('v0.1.2 operator token', () => {
     }
   });
 
+  it('reports a file-sourced operator token as file instead of environment', async () => {
+    const fetchStub = installFetch([
+      { path: '/healthz', body: { ok: true, protocol_version: 1, operator_token_required: true } },
+    ]);
+    const tokenFile = path.join(await makeNonRepoDir(), 'operator-token');
+    const previousTokenFile = process.env.W2M_OPERATOR_TOKEN_FILE;
+    await fs.writeFile(tokenFile, 'file-sourced-token\n', { mode: 0o600 });
+    process.env.W2M_OPERATOR_TOKEN_FILE = tokenFile;
+    try {
+      const nonRepo = await makeNonRepoDir();
+      const { tools } = await register({
+        rabbitUrl: RABBIT,
+        stateDir: await makeStateDir(PAIRED_DEVICE),
+        projectDir: nonRepo,
+      });
+      const value = JSON.parse(await tools.get('w2m_status').execute({}, {}));
+      assert.equal(value.config.operatorToken_configured, true);
+      assert.equal(value.config.operatorToken_source, 'file');
+    } finally {
+      process.env.W2M_OPERATOR_TOKEN_FILE = previousTokenFile;
+      fetchStub.restore();
+    }
+  });
+
   it('warns in w2m_status when the relay wants an operator token and none is configured', async () => {
     const fetchStub = installFetch([
       { path: '/healthz', body: { ok: true, protocol_version: 1, operator_token_required: true } },

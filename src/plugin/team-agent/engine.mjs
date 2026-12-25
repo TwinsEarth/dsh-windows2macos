@@ -13,7 +13,7 @@
 import { existsSync as fsExistsSync, readFileSync as fsReadFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { TEAM_AGENT_CODE, TEAM_AGENT_SCHEMA, clampText, fail, isFail, newId } from './shared.mjs';
-import { buildExecutorInvocation } from './executors.mjs';
+import { buildExecutorInvocation, isExecutorId } from './executors.mjs';
 import { composeRolePrompt } from './roles.mjs';
 import { downstreamOf, topoOrder } from './sop.mjs';
 
@@ -44,6 +44,8 @@ export function createRunEngine(deps = {}) {
     hooks = {},
     artifactProbe,
     runAgent,
+    dshRunner,
+    defaultExecutor,
     exists = fsExistsSync,
     readArtifactText,
   } = deps;
@@ -120,6 +122,9 @@ export function createRunEngine(deps = {}) {
   async function runExecutor(role, prompt, workspace, run) {
     if (typeof runAgent === 'function') {
       return runAgent({ role, prompt, workspace, run });
+    }
+    if (role.executor === 'dsh' && typeof dshRunner === 'function') {
+      return dshRunner({ role, prompt, workspace, run });
     }
     const invocation = buildExecutorInvocation(role.executor, {
       prompt,
@@ -575,6 +580,7 @@ export function createRunEngine(deps = {}) {
       actor: run.actor,
       permissionMode: run.permissionMode,
       sandboxWorkspace: 'inherit',
+      executor: typeof run.executor === 'string' ? run.executor : null,
     });
     if (!child.ok) {
       return { status: 'failed', failure: { code: child.code === TEAM_AGENT_CODE.SOP_NOT_PUBLISHED ? TEAM_AGENT_CODE.SUB_SOP_FAILED : child.code ?? TEAM_AGENT_CODE.SUB_SOP_FAILED, detail: child.detail ?? `sub-SOP ${node.sop} failed to start` } };
@@ -602,7 +608,16 @@ export function createRunEngine(deps = {}) {
       actor = 'system',
       permissionMode: runPermissionMode,
       scheduleId = null,
+      executor = null,
     } = options;
+    let executorOverride = typeof executor === 'string' && executor.trim() !== '' ? executor.trim() : null;
+    if (executorOverride === null && typeof defaultExecutor === 'function') {
+      const fallback = defaultExecutor();
+      if (typeof fallback === 'string' && fallback.trim() !== '') executorOverride = fallback.trim();
+    }
+    if (executorOverride !== null && !isExecutorId(executorOverride)) {
+      return fail(TEAM_AGENT_CODE.EXECUTOR_UNKNOWN, executorOverride);
+    }
     const loadedSop = version === undefined ? sopRepo.getPublished(sopId) : sopRepo.get(sopId, version);
     if (!loadedSop.ok) return loadedSop;
     const sop = loadedSop.sop;
@@ -616,7 +631,7 @@ export function createRunEngine(deps = {}) {
       if (roleSnapshots[node.role]) continue;
       const role = roleRepo.get(node.role);
       if (!role.ok) return fail(TEAM_AGENT_CODE.SOP_INVALID, `node ${node.id}: role ${node.role} not found`);
-      roleSnapshots[node.role] = role.role;
+      roleSnapshots[node.role] = executorOverride ? { ...role.role, executor: executorOverride } : role.role;
     }
     for (const node of sop.nodes) {
       if (node.type !== 'sub_sop') continue;
@@ -659,6 +674,7 @@ export function createRunEngine(deps = {}) {
       sopVersion: sop.version,
       sopSnapshot: { id: sop.id, name: sop.name, version: sop.version, nodes: sop.nodes, order },
       roleSnapshots,
+      executor: executorOverride,
       requirementId,
       title: typeof title === 'string' && title.trim() !== '' ? title.trim() : `${sop.name}: ${prompt.slice(0, 60)}`,
       prompt,

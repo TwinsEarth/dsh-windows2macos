@@ -35,6 +35,7 @@ export function createTeamAgentService(options = {}) {
     permissionMode = 'confirm',
     executorOverrides,
     runAgent,
+    dshRunner,
     artifactProbe,
     hooks = {},
     autoRetro = true,
@@ -128,6 +129,8 @@ export function createTeamAgentService(options = {}) {
     permissionMode: effectivePermissionMode,
     executorOverrides,
     runAgent,
+    dshRunner,
+    defaultExecutor: agentMode === 'novice' ? () => detectedExecutorIds()[0] ?? null : undefined,
     artifactProbe,
     hooks: engineHooks,
     maxRollbacks,
@@ -259,9 +262,17 @@ export function createTeamAgentService(options = {}) {
 
   // ------------------------------------------------------------ status
 
-  function detectedExecutorIds() {
+  function detectExecutorStatuses() {
     const detected = typeof executorDetector === 'function' ? executorDetector() : detectExecutors();
-    return Array.isArray(detected) ? detected.filter((item) => item?.available).map((item) => item.id) : [];
+    return Array.isArray(detected) ? detected : [];
+  }
+
+  function detectedExecutorIds() {
+    const ids = [];
+    for (const item of detectExecutorStatuses()) {
+      if (item?.available && typeof item.id === 'string' && !ids.includes(item.id)) ids.push(item.id);
+    }
+    return ids;
   }
 
   async function noviceGuide({ session, sopId = 'backend', chosenExecutor } = {}) {
@@ -275,7 +286,7 @@ export function createTeamAgentService(options = {}) {
         tool: 'w2m_team_agent_chat',
         args: { action: 'quickstart', repo_path: repoPath || '' },
         cli: `w2m-team-agent quickstart --repo ${repoPath || '<repo>'}`,
-        why: '自动选一个本机可用的编程执行器，并把权限固定为“先问我”。',
+        why: '自动选一个可用执行器（DSH 客户端内置优先，其次本机已安装的编程 CLI），并把权限固定为“先问我”。',
       },
       {
         step: 2,
@@ -337,10 +348,10 @@ export function createTeamAgentService(options = {}) {
       return {
         step: 2,
         kind: 'install-executor',
-        title: '还没有检测到编程 CLI',
+        title: '还没有检测到可用执行器',
         tool: 'w2m_team_agent_executors',
         args: { action: 'detect' },
-        text: '请先安装 CodeBuddy / Codex / Claude Code 等任一执行器，再发送 /sop 需求。',
+        text: '在 DSH 客户端中请确认 DSH 内置执行器可用；其他环境请安装 CodeBuddy / Codex / Claude Code 等任一编程 CLI，再发送 /sop 需求。',
       };
     }
     return {
@@ -531,7 +542,7 @@ export function createTeamAgentService(options = {}) {
         case 'chat.quickstart':
           return await quickstartChat(payload);
         case 'executors':
-          return { ok: true, executors: listExecutors(), detected: listExecutors() };
+          return { ok: true, executors: listExecutors(), detected: detectedExecutorIds(), detectedStatus: detectExecutorStatuses() };
         case 'role.list':
           return roleRepo.list();
         case 'role.get':
@@ -561,6 +572,7 @@ export function createTeamAgentService(options = {}) {
             requirementId: payload.requirementId ?? null,
             actor: payload.actor ?? 'human',
             permissionMode: payload.permissionMode,
+            executor: payload.executor ?? null,
           });
           if (!created.ok) return created;
           const advanced = await engine.advance(created.run.id);
@@ -597,6 +609,10 @@ export function createTeamAgentService(options = {}) {
         case 'chat.create': {
           const createPayload = { ...payload };
           if (agentMode === 'novice') createPayload.permissionMode = 'confirm';
+          if (!createPayload.executor) {
+            const available = detectedExecutorIds();
+            if (available.length > 0) createPayload.executor = available[0];
+          }
           return chat.createSession(createPayload);
         }
         case 'chat.list':
@@ -718,6 +734,8 @@ export function createTeamAgentService(options = {}) {
     status,
     guide,
     quickstart: quickstartChat,
+    detectExecutors: detectExecutorStatuses,
+    detectedExecutorIds,
     dispatch,
     isExecutorId,
     clampText,
