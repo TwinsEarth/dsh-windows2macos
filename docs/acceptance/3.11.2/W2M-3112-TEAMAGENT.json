@@ -1,0 +1,55 @@
+{
+  "version": "3.11.2",
+  "case": "W2M-3112-TEAMAGENT",
+  "task_id": "W2M-3112-TEAMAGENT-2026-12-25",
+  "requirement": "Add TeamAgent novice mode (小白/新手模式) as the shipped plugin default: mode=novice defaults to local sandbox and forces permission_mode=confirm (unknown mode values fall back to novice, chat.patch rejects non-confirm in novice, advanced keeps auto sandbox and auto-review/full-auto), provide a three-step guide via w2m_team_agent_status action=guide with a state-aware next action, a novice chat session via w2m_team_agent_chat action=quickstart, CLI quickstart, mode recorded by local install and status output, while keeping the 11 registered TeamAgent tools and updating README, docs/TEAMAGENT.md, SKILL.md and the disabled cordis row.",
+  "commands": [
+    [
+      "npm",
+      "run",
+      "test:team-agent"
+    ],
+    [
+      "node",
+      "--test",
+      "--test-force-exit",
+      "test/collab-server-contract.test.mjs"
+    ]
+  ],
+  "executor": "agent",
+  "kind": "positive",
+  "executed_at": "2026-12-25T13:25:57+08:00",
+  "reproduce": "From a clean checkout of tag v3.11.2 on Windows with Node v22.23.2, run `npm run test:team-agent` (four files through `node --test --test-force-exit`) and `node --test --test-force-exit test/collab-server-contract.test.mjs`. TeamAgent plugin tests cover the novice defaults, forced confirm permission, rejection of chat.patch to a non-confirm mode in novice, status action=guide and its next action, chat action=quickstart, CLI quickstart, local install mode record, disabled cordis row and the unchanged 11 registered tools; core, engine and service cover the pre-existing executor/role/SOP/sandbox/chat/schedule/delivery/RSI behaviour. The collab contract test confirms the live /status endpoint reports the same version as package.json (3.11.2) while MIN_CLIENT_VERSION stays 3.9.3.",
+  "machines": [
+    "TOFUTURE"
+  ],
+  "result": {
+    "outcome": "pass",
+    "assertions": {
+      "suite": {
+        "files": 4,
+        "tests": 78,
+        "suites": 14,
+        "pass": 78,
+        "fail": 0,
+        "skipped": 0,
+        "node": "v22.23.2"
+      },
+      "by_file": {
+        "test/team-agent-core.test.mjs": 29,
+        "test/team-agent-engine.test.mjs": 18,
+        "test/team-agent-service.test.mjs": 17,
+        "test/team-agent-plugin.test.mjs": 14
+      },
+      "collab_contract": {
+        "file": "test/collab-server-contract.test.mjs",
+        "tests": 7,
+        "pass": 7,
+        "fail": 0,
+        "skipped": 0
+      },
+      "scope": "Local single-machine evidence on TOFUTURE (Windows, Node 22.23.2). The Docker transport is exercised with an injected socket transport, not a live Docker daemon; coding-CLI binaries, GitHub/GitLab/Gitee/gongfeng network calls and a browser UI were not exercised. The GitHub release workflow, npm publication and package registry byte verification are release gates run after this record and are not claimed by this record."
+    },
+    "scope": "Local single-machine evidence on TOFUTURE; no live Docker daemon, external tracker network calls, published package or git push are claimed."
+  }
+}

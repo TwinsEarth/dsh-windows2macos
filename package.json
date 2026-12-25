@@ -1,6 +1,6 @@
 {
   "name": "@twinsearth/w2m-dsh-plugin",
-  "version": "3.11.1",
+  "version": "3.11.2",
   "description": "Run one project across your own Windows and macOS machines from a single DeepSeek account, through 53 tools (21 fleet tools + 4 opt-in P2P WebRTC tools + 10 opt-in Teams tools + 7 opt-in P2P V2 file-plane tools + 11 opt-in TeamAgent tools). Four coordination modes (replicate, split, broadcast, pipeline) and six aggregate verdicts (consistent, divergent, divergent-platform, failed, partial, unverifiable). P2P hole punching by default, with a bundled relay, STUN responder and ledger fallback, so the fleet needs no third-party service. Teams adds a shared project room, a visible roster, and a two-plane transport rule: control over relay TCP, bulk data over WebRTC with 33 attempts then an alert; Teams V2 adds a local task ledger with dynamic replanning, isolated adversarial verification, cache-first cost accounting, prompt evolution with rollback, and a pluggable framework boundary. Joining needs a pairing code plus autoStartAgent: true; installing alone does not join. TeamAgent is an opt-in sub-plugin for team-level AI coding-agent fleet collaboration (LoopForge-compatible): 10 coding-CLI executors, reusable roles, DAG SOPs with human gates and rollback, Docker-socket sandboxes, a shared chat workbench with queue/steer, scheduled tasks with a template market, cost insights with HTML/SVG export, requirement-to-PR delivery tracking and engineering-level RSI retrospectives; it ships disabled in cordis.patch.yml.",
   "type": "module",
   "exports": {

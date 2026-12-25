@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented here.
 
+## [3.11.2] — 2026-12-25
+
+### TeamAgent 小白模式（novice mode）
+
+- TeamAgent 子插件出包默认切到 `mode: novice`（小白/新手模式）：默认 `sandbox_mode: local`（本机目录直接跑，不需要 Docker），并强制 `permission_mode: confirm`（即使配置传 `full-auto` / `auto-review` 也回落 `confirm`；会话 `chat.patch` 改非 `confirm` 权限会被拒绝）；未知 mode 值回落 `novice`。`mode: advanced` 保留 `auto` 沙箱、`auto-review` / `full-auto` 权限与完整 Runner 配置。
+- 三步引导：`w2m_team_agent_status {"action":"guide"}` 返回“创建新手会话 → 发 `/sop 你的需求` → 人工拍板”三步及当前状态的 `next` 动作；`w2m_team_agent_chat {"action":"quickstart"}` 创建小白会话（默认 `backend` SOP、自动探测已安装 Executor、固定 `confirm`）；新增 CLI `w2m-team-agent quickstart [--repo <path>] [--state-dir <dir>] [--sop <id>] [--executor <id>]`。
+- `w2m-team-agent local install` 写入 `"mode": "novice"`；`w2m-team-agent status` 与插件状态输出包含 `mode`；`cordis.patch.yml` 的 `dsh-team-agent` 行新增 `mode: novice` 与 `sandbox_mode: local`（子插件仍默认关闭，不自动拉起容器或编程 CLI）。
+- 挂载工具数与既有高级能力不变：仍注册 11 个 TeamAgent 工具；README、`docs/TEAMAGENT.md` 与 `skills/team-agent/SKILL.md` 同步补充小白模式与 `mode: advanced` 切换说明。
+- 测试：`test/team-agent-plugin.test.mjs` 增加 novice 默认值、强制 confirm、`guide`、`quickstart` 与 CLI quickstart 用例（12 → 14 个）。
+
+### 验证边界
+
+- `npm run test:team-agent`：4 个测试文件 78 个测试全部通过（core 29、engine 18、service 17、plugin 14），Windows + Node 22 实测（TOFUTURE，Node v22.23.2）。真 Docker 守护进程、真编程 CLI、真 GitHub/GitLab/Gitee/工蜂网络调用与 Web 界面未实机验证；证据见 `docs/acceptance/3.11.2/W2M-3112-TEAMAGENT.json`。
+
 ## [3.11.1] — 2026-12-24
 
 ### TeamAgent 子插件：团队级 AI 编程智能体舰队协作
