@@ -27,6 +27,15 @@ export const REMOTE_ACK_PATH = '/v1/remote/ack';
 export function startRelayViewTarget(deps) {
   const fetchImpl = deps.fetchImpl ?? globalThis.fetch;
   const intervalMs = Number.isInteger(deps.intervalMs) && deps.intervalMs > 0 ? deps.intervalMs : 1000;
+  const abortAfter = (ms) => {
+    try {
+      return typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(ms)
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  };
   // The relay carries 360P..540P and caps the **sealed** frame at 100 KiB; the capture budget is
   // therefore the relay tier minus the AES-GCM envelope, so what leaves this machine can never be
   // rejected by the broker for being one tag too large.
@@ -41,6 +50,9 @@ export function startRelayViewTarget(deps) {
   let pollTimer = null;
   let frameTimer = null;
   let active = null;
+  // v3.11.3: one poll in flight at a time. A high-latency relay used to overlap seconds of polls;
+  // that both multiplied connections and raced a consumed viewer request against its own retries.
+  let polling = false;
 
   const endStream = () => {
     if (frameTimer !== null) clearTimeout(frameTimer);
@@ -87,28 +99,34 @@ export function startRelayViewTarget(deps) {
   };
 
   const poll = async () => {
-    if (stopped || active !== null || !allow()) return;
+    if (stopped || polling || active !== null || !allow()) return;
     const token = deps.token();
     if (typeof token !== 'string' || token === '') return;
-    let response;
+    polling = true;
     try {
-      response = await fetchImpl(base + REMOTE_REQUEST_PATH + '?target=' + encodeURIComponent(deps.machineId), {
-        headers: { authorization: 'Bearer ' + token },
-      });
-    } catch { return; }
-    if (stopped || !response.ok) return;
-    const body = await response.json().catch(() => null);
-    if (body?.ok !== true || typeof body.viewer_public_key !== 'string' || typeof body.session_id !== 'string') return;
-    const viewerMachineId = typeof body.viewer_machine_id === 'string' ? body.viewer_machine_id : '';
-    if (body.transport === 'webrtc' && viewerMachineId !== '') {
-      await prepareWebRtc(viewerMachineId, body.session_id, token);
-      return;
+      let response;
+      try {
+        response = await fetchImpl(base + REMOTE_REQUEST_PATH + '?target=' + encodeURIComponent(deps.machineId), {
+          headers: { authorization: 'Bearer ' + token },
+          signal: abortAfter(25_000),
+        });
+      } catch { return; }
+      if (stopped || !response.ok) return;
+      const body = await response.json().catch(() => null);
+      if (body?.ok !== true || typeof body.viewer_public_key !== 'string' || typeof body.session_id !== 'string') return;
+      const viewerMachineId = typeof body.viewer_machine_id === 'string' ? body.viewer_machine_id : '';
+      if (body.transport === 'webrtc' && viewerMachineId !== '') {
+        await prepareWebRtc(viewerMachineId, body.session_id, token);
+        return;
+      }
+      const side = createViewSide();
+      let vk;
+      try { vk = side.finish(body.viewer_public_key).key; } catch { return; }
+      active = { sessionId: body.session_id, side, vk, frames: 0, inFlight: false };
+      await tick();
+    } finally {
+      polling = false;
     }
-    const side = createViewSide();
-    let vk;
-    try { vk = side.finish(body.viewer_public_key).key; } catch { return; }
-    active = { sessionId: body.session_id, side, vk, frames: 0, inFlight: false };
-    await tick();
   };
 
   /**
@@ -146,6 +164,7 @@ export function startRelayViewTarget(deps) {
           code: prepared?.ok === true ? 'WEBRTC_PREPARED' : (prepared?.code ?? 'WEBRTC_PREPARE_FAILED'),
           pool_owner: prepared?.pool_owner ?? null,
         }),
+        signal: abortAfter(15_000),
       });
     } catch {
       /* The viewer's ack poll times out and falls back to relay; never fatal here. */

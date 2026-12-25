@@ -62,7 +62,7 @@ export const BOOTSTRAP_PROTOCOL = 'w2m-bootstrap/v1';
 export const DEFAULT_BOOTSTRAP_URL = 'http://202.182.123.154:8911/bootstrap';
 export const DEFAULT_BOOTSTRAP_OPERATOR_KEY_PEM = [
   '-----BEGIN PUBLIC KEY-----',
-  'MCowBQYDK2VwAyEAQdjWX9TggM/S1Bm/OKUI3/Q2IL20Le354AXwiMtua+0=',
+  'MCowBQYDK2VwAyEAWPE8JLKEsb0k9M+MtuEaDBdmPbYqELoc46uuB7B4XXs=',
   '-----END PUBLIC KEY-----',
   '',
 ].join(String.fromCharCode(10));

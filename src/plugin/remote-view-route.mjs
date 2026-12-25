@@ -216,11 +216,16 @@ export function registerRemoteViewRoutes(ctx, deps = {}) {
   const relayMaxBytes = relayTier.maxBytes - VIEW_ENVELOPE_BYTES;
   const prepareTimeoutMs = Number.isInteger(deps.prepareTimeoutMs) && deps.prepareTimeoutMs > 0
     ? deps.prepareTimeoutMs
-    : 15_000;
+    : 25_000;
   const handshakeTimeoutMs = Number.isInteger(deps.handshakeTimeoutMs) && deps.handshakeTimeoutMs > 0
     ? deps.handshakeTimeoutMs
-    : 10_000;
+    : 15_000;
   const ackPollMs = Number.isInteger(deps.ackPollMs) && deps.ackPollMs > 0 ? deps.ackPollMs : 300;
+  // Per-poll HTTP budget. v3.11.3: the old 3 s cap made a high-latency relay look like a missing ack
+  // route (one RTT > 3 s aborted every poll). Keep it bounded but long enough for a real round trip.
+  const ackRequestTimeoutMs = Number.isInteger(deps.ackRequestTimeoutMs) && deps.ackRequestTimeoutMs > 0
+    ? deps.ackRequestTimeoutMs
+    : 12_000;
   const rowPunchAttempts = Number.isInteger(deps.punchAttempts) && deps.punchAttempts > 0
     ? Math.min(10, Math.max(1, deps.punchAttempts))
     : null;
@@ -364,7 +369,7 @@ export function registerRemoteViewRoutes(ctx, deps = {}) {
       const url = device.base + RELAY_ACK_PATH
         + '?session_id=' + encodeURIComponent(sessionId)
         + '&target=' + encodeURIComponent(machineId);
-      const response = await fetch(url, { headers: { authorization: 'Bearer ' + device.token }, signal: timeoutSignal(3_000) });
+      const response = await fetch(url, { headers: { authorization: 'Bearer ' + device.token }, signal: timeoutSignal(ackRequestTimeoutMs) });
       const body = await response.json().catch(() => null);
       if (response.ok && body?.ok === true) {
         counters.ack_count += 1;
@@ -377,12 +382,19 @@ export function registerRemoteViewRoutes(ctx, deps = {}) {
       if (response.status === 404 && body?.error?.code === 'REMOTE_ACK_NOT_FOUND') {
         return { ok: false, pending: true, code: 'REMOTE_ACK_NOT_FOUND' };
       }
+      if (response.status === 429 || response.status >= 500) {
+        // Relay restart / transient 5xx: keep polling instead of declaring the whole WebRTC start dead.
+        noteError('WEBRTC_ACK_UNAVAILABLE', `relay HTTP ${response.status}`);
+        return { ok: false, pending: true, transient: true, code: 'WEBRTC_ACK_UNAVAILABLE', detail: `relay HTTP ${response.status}` };
+      }
       const code = response.status === 404 ? 'WEBRTC_ACK_UNAVAILABLE' : (body?.error?.code ?? 'WEBRTC_ACK_FAILED');
       noteError(code, body?.error?.detail ?? null);
       return { ok: false, code };
     } catch (error) {
-      noteError('WEBRTC_ACK_UNAVAILABLE', error instanceof Error ? error.message : String(error));
-      return { ok: false, code: 'WEBRTC_ACK_UNAVAILABLE', detail: error instanceof Error ? error.message : String(error) };
+      const detail = error instanceof Error ? error.message : String(error);
+      noteError('WEBRTC_ACK_UNAVAILABLE', detail);
+      // Timeout / reset / DNS blip while the target is still warming up: retry inside the total budget.
+      return { ok: false, pending: true, transient: true, code: 'WEBRTC_ACK_UNAVAILABLE', detail };
     }
   };
 
@@ -399,7 +411,10 @@ export function registerRemoteViewRoutes(ctx, deps = {}) {
         };
       }
       if (last.pending !== true) return last;
-      await sleep(ackPollMs);
+      await sleep(Math.max(0, Math.min(ackPollMs, deadline - Date.now())));
+    }
+    if (last !== null && last.transient === true) {
+      return { ok: false, code: last.code, detail: last.detail ?? `no ack within ${prepareTimeoutMs} ms` };
     }
     return { ok: false, code: 'WEBRTC_PREPARE_TIMEOUT', detail: `no ack within ${prepareTimeoutMs} ms` };
   };

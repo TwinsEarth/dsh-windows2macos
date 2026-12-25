@@ -2147,10 +2147,11 @@ const HEALTH = {
   desktop: '/api/w2m/desktop/health',
   journal: '/api/w2m/composer/journal/health',
   decisions: '/api/w2m/decisions/health',
+  teamAgent: '/api/w2m/team-agent/health',
 };
 
 /** Every surface key, in the order the book declares them. */
-const SURFACES = ['gpw', 'desktop', 'journal', 'decisions'];
+const SURFACES = ['gpw', 'desktop', 'journal', 'decisions', 'teamAgent'];
 
 /** A minimal fetch answer: the bundle only reads `ok`, `status` and `json()`. */
 const answer = (status, body = {}) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
@@ -2170,7 +2171,7 @@ describe('v3.5.7: the surface probe contract', () => {
       if (url === HEALTH.journal) return answer(401);
       throw new Error('connection reset');
     });
-    assert.deepEqual(plain(probe.available), { gpw: true, desktop: true, journal: false, decisions: false });
+    assert.deepEqual(plain(probe.available), { gpw: true, desktop: true, journal: false, decisions: false, teamAgent: false });
     assert.equal(probe.reasons.gpw, 'ok');
     assert.equal(probe.reasons.desktop, 'ok', '204 is a 2xx answer: mounted and nothing to say');
     assert.equal(probe.reasons.journal, 'unauthorized', '401 is a definitive no: the fence answered before routing');
@@ -2200,7 +2201,7 @@ describe('v3.5.7: the surface probe contract', () => {
     assert.equal(blocked.fallback, false, 'an all-401 host answered every probe');
     assert.equal(blocked.definite, true);
     assert.equal(blocked.probeBlocked, true);
-    assert.deepEqual(plain(Object.values(blocked.reasons)), Array(4).fill('unauthorized'));
+    assert.deepEqual(plain(Object.values(blocked.reasons)), Array(SURFACES.length).fill('unauthorized'));
     const legacy = await exports.probeW2mSurfaces(async () => { throw stalled(); });
     assert.equal(legacy.fallback, true, 'nothing answered: keep the pre-v3.5.6 always-register behaviour');
     assert.equal(legacy.definite, false);
@@ -2281,12 +2282,13 @@ describe('v3.5.7: the surface book owns every UI row', () => {
     const mainKeys = () => registry.registered.filter((entry) => entry.options.name === 'main').map((entry) => entry.options.key);
     const journalSlots = () => registry.registered.filter((entry) => entry.options.id === 'w2m-queue-journal').map((entry) => entry.options.name);
     const badges = () => bundle.document.body.children.filter((node) => node.className === 'w2mDcBadge' && node.removed !== true);
+    const teamAgentCards = () => bundle.document.body.children.filter((node) => node.className === 'w2mTaFloat' && node.removed !== true);
     const reprobe = async () => {
       for (const listener of listeners.get('visibilitychange') ?? []) listener();
       await settleW2mSurfaces();
     };
     const diag = () => plain(bundle.window.__W2M_SURFACES__);
-    return { bundle, registry, ids, mainKeys, journalSlots, badges, reprobe, calls, state, diag };
+    return { bundle, registry, ids, mainKeys, journalSlots, badges, teamAgentCards, reprobe, calls, state, diag };
   }
 
   it('mounts exactly the gpw entries when only the gpw row answers', async () => {
@@ -2342,6 +2344,17 @@ describe('v3.5.7: the surface book owns every UI row', () => {
     host.state.decisions = false;
     await host.reprobe();
     assert.equal(host.badges().length, 0, 'the disposer removes the badge when the row goes away');
+  });
+
+  it('shows the TeamAgent novice floating window only while its row answers', async () => {
+    const host = mountSurfaces({ gpw: false, desktop: false, journal: false, decisions: false, teamAgent: true });
+    await settleW2mSurfaces();
+    assert.equal(host.teamAgentCards().length, 1, 'the novice guide floats over the page');
+    assert.equal(host.teamAgentCards()[0].style.display, 'block');
+    assert.equal(host.diag().available.teamAgent, true);
+    host.state.teamAgent = false;
+    await host.reprobe();
+    assert.equal(host.teamAgentCards().length, 0, 'disabling dsh-team-agent retracts the floating window');
   });
 
   it('hides every surface for an all-401 host and says the probe was blocked', async () => {

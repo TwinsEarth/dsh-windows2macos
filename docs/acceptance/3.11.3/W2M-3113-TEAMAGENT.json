@@ -1,0 +1,78 @@
+{
+  "version": "3.11.3",
+  "case": "W2M-3113-TEAMAGENT",
+  "task_id": "W2M-3113-TEAMAGENT-2026-12-25",
+  "requirement": "Publish v3.11.3 with (1) remote-desktop WebRTC fixes for high-latency relays: retry transient /v1/remote/ack failures inside the warm-up budget, widen the ack/handshake timeouts, and serialize target request polling with bounded timeouts; (2) TeamAgent novice mode and a health-gated floating operation window that appears only while dsh-team-agent is mounted in novice mode and retracts when the row is off; retain the already-prepared v3.11.2 novice-mode work and WPE8 bootstrap pin rotation in the same release.",
+  "commands": [
+    ["npm", "run", "test:team-agent"],
+    ["node", "--test", "--test-force-exit", "test/client-budget.test.mjs", "test/client-bundle.test.mjs"],
+    ["node", "--test", "--test-force-exit", "test/remote-view-route.test.mjs"],
+    ["npm", "run", "test:desktop-p7"],
+    ["node", "--test", "--test-force-exit", "test/bootstrap.test.mjs", "test/bootstrap-cli.test.mjs"],
+    ["node", "--test", "--test-force-exit", "test/collab-server-contract.test.mjs"]
+  ],
+  "executor": "agent",
+  "kind": "positive",
+  "executed_at": "2026-12-25T21:45:00+08:00",
+  "reproduce": "From tag v3.11.3 on Windows with Node v22.23.2, run the six commands above. `npm run test:team-agent` covers the novice defaults, forced confirm permission, guide/quickstart, and the 3 new browser routes (health/guide/quickstart) with 80 passing tests across 4 files. `client-bundle` + `client-budget` verify the new TeamAgent surface probe entry and floating-window mount/unmount plus the raised client size budget (100 passing). `remote-view-route` verifies transient ack retries and target poll serialization (27 passing), and `test:desktop-p7` confirms the surrounding WebRTC pool/transport suites (54 passing). Bootstrap tests confirm the WPE8 pin (12 passing) and the collab contract confirms SERVER_VERSION now equals 3.11.3 (7 passing).",
+  "machines": ["TOFUTURE"],
+  "result": {
+    "outcome": "pass",
+    "assertions": {
+      "team_agent": {
+        "files": 4,
+        "tests": 80,
+        "suites": 15,
+        "pass": 80,
+        "fail": 0,
+        "skipped": 0,
+        "by_file": {
+          "test/team-agent-core.test.mjs": 29,
+          "test/team-agent-engine.test.mjs": 18,
+          "test/team-agent-service.test.mjs": 17,
+          "test/team-agent-plugin.test.mjs": 16
+        }
+      },
+      "client_bundle_and_budget": {
+        "files": 2,
+        "tests": 100,
+        "suites": 15,
+        "pass": 100,
+        "fail": 0,
+        "skipped": 0
+      },
+      "remote_view_route": {
+        "files": 1,
+        "tests": 27,
+        "pass": 27,
+        "fail": 0,
+        "skipped": 0
+      },
+      "desktop_p7": {
+        "files": 4,
+        "tests": 54,
+        "suites": 13,
+        "pass": 54,
+        "fail": 0,
+        "skipped": 0
+      },
+      "bootstrap": {
+        "files": 2,
+        "tests": 12,
+        "pass": 12,
+        "fail": 0,
+        "skipped": 0
+      },
+      "collab_contract": {
+        "files": 1,
+        "tests": 7,
+        "pass": 7,
+        "fail": 0,
+        "skipped": 0,
+        "server_version": "3.11.3"
+      },
+      "scope": "Local single-machine unit/integration evidence on TOFUTURE (Windows, Node v22.23.2). The floating window is exercised through the browser-less client bundle fake DOM, not a live DSH renderer; WebRTC fixes are covered by route/target harnesses, not a real two-machine WebRTC session. Docker executors, real coding CLIs, external trackers and the GitHub/npm/package-registry publish gates are not claimed by this record."
+    },
+    "scope": "Local TOFUTURE evidence only; real browser UI, real cross-machine WebRTC, GitHub Release, npm and GitHub Packages verification are release gates run separately."
+  }
+}

@@ -21,6 +21,9 @@ import {
   describeConfig,
   normalizePluginConfig,
   ROW_ID,
+  TEAM_AGENT_GUIDE_PATH,
+  TEAM_AGENT_HEALTH_PATH,
+  TEAM_AGENT_QUICKSTART_PATH,
   TEAM_AGENT_MODES,
   TOOL_NAMES,
 } from '../src/plugin/team-agent-plugin.mjs';
@@ -91,7 +94,7 @@ function makeTools(overrides = {}) {
 
 describe('dsh-team-agent wiring', () => {
   it('declares the export, lib seam, bin entry, test script and 53-tool package description', () => {
-    assert.equal(pkg.version, '3.11.2');
+    assert.equal(pkg.version, '3.11.3');
     assert.equal(pkg.version, pluginPkg.version);
     assert.equal(pkg.exports['./dsh-team-agent'], './lib/team-agent.js');
     assert.ok(existsSync(join(ROOT, 'lib/team-agent.js')));
@@ -506,5 +509,81 @@ describe('LoopForge Local CLI', () => {
     assert.equal(payload.ok, true);
     assert.equal(payload.schema, 'w2m.team-agent/1');
     assert.equal(payload.counts.roles, 7);
+  });
+});
+
+describe('dsh-team-agent novice floating-window routes', () => {
+  function routeContext() {
+    const routes = new Map();
+    return {
+      routes,
+      ctx: {
+        tools: { register() {} },
+        inject(deps, callback) {
+          if (deps.includes('connection')) callback({ connection: { fetch: { register: (route) => routes.set(route.path, route) } } });
+        },
+      },
+    };
+  }
+
+  it('registers health, guide and quickstart routes only through the connection service', async () => {
+    const calls = [];
+    const service = {
+      async dispatch(action, payload) {
+        calls.push({ action, payload });
+        if (action === 'guide') return { ok: true, mode: 'novice', next: { step: 1, kind: 'quickstart' } };
+        return { ok: true, session: { id: 's-1' }, next: { step: 2, kind: 'send', sessionId: 's-1' }, executorAvailable: true, welcome: 'ok' };
+      },
+    };
+    const { ctx, routes } = routeContext();
+    await apply(ctx, { mode: 'novice', sandboxMode: 'local', permissionMode: 'confirm' }, { defineTool: (definition) => definition, service });
+    assert.deepEqual([...routes.keys()], [TEAM_AGENT_HEALTH_PATH, TEAM_AGENT_GUIDE_PATH, TEAM_AGENT_QUICKSTART_PATH]);
+
+    const health = await routes.get(TEAM_AGENT_HEALTH_PATH).fetch(new Request('http://host/api/w2m/team-agent/health'));
+    assert.equal(health.status, 200);
+    assert.equal(health.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await health.json(), {
+      ok: true,
+      row: 'dsh-team-agent',
+      mounted: true,
+      mode: 'novice',
+      sandbox_mode: 'local',
+      permission_mode: 'confirm',
+      novice: true,
+    });
+
+    const guide = await routes.get(TEAM_AGENT_GUIDE_PATH).fetch(new Request('http://host/api/w2m/team-agent/guide'));
+    assert.equal(guide.status, 200);
+    assert.equal((await guide.json()).next.kind, 'quickstart');
+    assert.deepEqual(calls[0], { action: 'guide', payload: {} });
+
+    const quickstart = await routes.get(TEAM_AGENT_QUICKSTART_PATH).fetch(new Request('http://host/api/w2m/team-agent/quickstart', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sop_id: 'bugfix' }),
+    }));
+    assert.equal(quickstart.status, 200);
+    assert.equal((await quickstart.json()).session.id, 's-1');
+    assert.deepEqual(calls[1], { action: 'chat.quickstart', payload: { actor: 'w2m-ui', sopId: 'bugfix' } });
+
+    const bad = await routes.get(TEAM_AGENT_QUICKSTART_PATH).fetch(new Request('http://host/api/w2m/team-agent/quickstart', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{bad',
+    }));
+    assert.equal(bad.status, 400);
+    assert.equal((await bad.json()).code, 'BAD_REQUEST');
+  });
+
+  it('reports novice=false for an advanced row and mounts no routes without connection', async () => {
+    const { ctx, routes } = routeContext();
+    await apply(ctx, { mode: 'advanced' }, { defineTool: (definition) => definition, service: { dispatch: async () => ({ ok: true }) } });
+    const health = await routes.get(TEAM_AGENT_HEALTH_PATH).fetch(new Request('http://host/api/w2m/team-agent/health'));
+    assert.equal((await health.json()).novice, false);
+
+    const effects = [];
+    const bare = { tools: { register() {} }, effect(setup) { effects.push(setup); } };
+    await apply(bare, { mode: 'novice' }, { defineTool: (definition) => definition, service: { dispatch: async () => ({ ok: true }) } });
+    assert.equal(effects.length, 1, 'no extra effect is registered for absent connection routes');
   });
 });

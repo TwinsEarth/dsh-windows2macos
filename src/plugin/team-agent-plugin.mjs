@@ -19,6 +19,10 @@ const json = (value) => JSON.stringify(value, null, 2);
 export const ROW_ID = TEAM_AGENT_ROW_ID;
 export const name = 'w2m-dsh-team-agent';
 export const inject = ['tools'];
+export const TEAM_AGENT_PREFIX = '/api/w2m/team-agent';
+export const TEAM_AGENT_HEALTH_PATH = TEAM_AGENT_PREFIX + '/health';
+export const TEAM_AGENT_GUIDE_PATH = TEAM_AGENT_PREFIX + '/guide';
+export const TEAM_AGENT_QUICKSTART_PATH = TEAM_AGENT_PREFIX + '/quickstart';
 
 export const TOOL_NAMES = [
   'w2m_team_agent_status',
@@ -578,6 +582,67 @@ export function buildTools({ service, defineTool, output, executors } = {}) {
   ];
 }
 
+/**
+ * Browser routes for the novice-mode floating guide. Borrow the optional `connection` service the
+ * same way the other W2M rows do; the health route is what tells the client surface book that the
+ * `dsh-team-agent` row is mounted, so stopping/disabling the row makes the floating window retract.
+ */
+export function registerTeamAgentRoutes(ctx, service, cfg) {
+  if (typeof ctx?.inject !== 'function') return;
+  ctx.inject(['connection'], (webCtx) => {
+    const registry = webCtx?.connection?.fetch;
+    if (registry === undefined || typeof registry.register !== 'function') return;
+    const noStore = { 'cache-control': 'no-store' };
+    const json = (body, status = 200) => Response.json(body, { status, headers: noStore });
+
+    registry.register({
+      path: TEAM_AGENT_HEALTH_PATH,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: async () => json({
+        ok: true,
+        row: ROW_ID,
+        mounted: true,
+        mode: cfg.mode,
+        sandbox_mode: cfg.sandbox_mode,
+        permission_mode: cfg.permission_mode,
+        novice: cfg.mode === 'novice',
+      }),
+    });
+
+    registry.register({
+      path: TEAM_AGENT_GUIDE_PATH,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: async () => json(await service.dispatch('guide', {})),
+    });
+
+    registry.register({
+      path: TEAM_AGENT_QUICKSTART_PATH,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        let body = null;
+        try {
+          body = await request.json();
+        } catch {
+          return json({ ok: false, code: 'BAD_REQUEST', detail: 'invalid JSON body' }, 400);
+        }
+        if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+          return json({ ok: false, code: 'BAD_REQUEST', detail: 'body must be a JSON object' }, 400);
+        }
+        const payload = { actor: 'w2m-ui' };
+        if (typeof body.repo_path === 'string' && body.repo_path !== '') payload.repoPath = body.repo_path;
+        if (typeof body.title === 'string' && body.title !== '') payload.title = body.title;
+        if (typeof body.executor === 'string' && body.executor !== '') payload.executor = body.executor;
+        if (typeof body.sop_id === 'string' && body.sop_id !== '') payload.sopId = body.sop_id;
+        if (typeof body.actor === 'string' && body.actor !== '') payload.actor = body.actor;
+        return json(await service.dispatch('chat.quickstart', payload));
+      },
+    });
+  });
+}
+
 export async function apply(ctx, config = {}, deps = {}) {
   const cfg = normalizePluginConfig(config);
   const service =
@@ -597,6 +662,11 @@ export async function apply(ctx, config = {}, deps = {}) {
   ctx?.logger?.info?.(
     `${name}: configured; mode=${cfg.mode} sandbox=${cfg.sandbox_mode} image=${cfg.image} repo=${cfg.repo_path || '(unset)'} permission=${cfg.permission_mode}`,
   );
+  try {
+    registerTeamAgentRoutes(ctx, service, cfg);
+  } catch (error) {
+    ctx?.logger?.warn?.(`${name}: browser guide routes were not registered: ${error instanceof Error ? error.message : String(error)}`);
+  }
 
   let disposed = false;
   ctx?.effect?.(() => () => {

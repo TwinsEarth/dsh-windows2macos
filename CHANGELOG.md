@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here.
 
-## [3.11.2] — 2026-12-25
+## [3.11.3] — 2026-12-25
 
 ### TeamAgent 小白模式（novice mode）
 
@@ -12,9 +12,27 @@ All notable changes to this project are documented here.
 - 挂载工具数与既有高级能力不变：仍注册 11 个 TeamAgent 工具；README、`docs/TEAMAGENT.md` 与 `skills/team-agent/SKILL.md` 同步补充小白模式与 `mode: advanced` 切换说明。
 - 测试：`test/team-agent-plugin.test.mjs` 增加 novice 默认值、强制 confirm、`guide`、`quickstart` 与 CLI quickstart 用例（12 → 14 个）。
 
+### Bootstrap operator 公钥轮换
+
+- 内置 `DEFAULT_BOOTSTRAP_OPERATOR_KEY_PEM` 从旧 pin 轮换为 `WPE8JLKEsb0k9M+MtuEaDBdmPbYqELoc46uuB7B4XXs=`（Ed25519 公钥，私钥仍由管理员离线保管）；`w2m-bootstrap/v1` 协议、canonical payload 与验签逻辑不变。
+- 配合新 pin 签发的 `relays.json`（三节点 relay 列表，180 天 TTL）上线后，仍持有旧 pin 的客户端需要升级到 3.11.3 才能验签通过。
+
+### 小白模式操作浮窗
+
+- `dsh-team-agent` 增加浏览器路由：`GET /api/w2m/team-agent/health`（表面探针，返回 `mode` / `sandbox_mode` / `permission_mode`）、`GET /api/w2m/team-agent/guide`（三步引导与 `next` 动作）、`POST /api/w2m/team-agent/quickstart`（创建新手会话，`actor=w2m-ui`）。
+- 客户端 `w2mSurfaceSpec` 增加 `teamAgent` 表面：仅在 `dsh-team-agent` 行挂载且 `mode: novice` 时显示操作浮窗（深墨底 + 青柠强调色，顶部 `team-agent · 运行中`，`先问我 · confirm`，三步“建会话 → 发指令 → 人工门”，权限模式/执行位置信息块，主按钮与步数页脚）；第 1 步调用 quickstart，会话就绪后复制 `/sop <sop> 你的需求`，有待审批人工门时切到第 3 步刷新。
+- 自动显隐：浮窗用 `/api/w2m/team-agent/health` 做实时检查（4s）并接入表面书的 30s 探针；`dsh-team-agent` 关闭、停止、health 非 2xx 或 `mode: advanced` 时自动收起，不占用任何 slot 席位。
+- 测试：`test/team-agent-plugin.test.mjs` 增加 2 个路由用例（共 16）；`test/client-bundle.test.mjs` 增加浮窗挂载/收起用例并更新表面探针清单；`test/client-budget.test.mjs` 预算按实测上调至 470,000 字节 / 7,980 行。
+
+### 远程桌面 WebRTC 修复
+
+- 修复弱网/高延迟 relay 下 WebRTC 首连被单次 ack 失败直接判死：`/v1/remote/ack` 轮询对网络超时/重置与 `429`/`5xx` 在预热总预算内重试；默认预热窗口 15s → 25s，单次 ack HTTP 超时 3s → 12s，握手等待 10s → 15s。
+- 目标端 `startRelayViewTarget` 串行化 `/v1/remote/request` 轮询，避免慢 relay 下定时器重叠并发和 consumed request 竞争；轮询与 ack 上报带超时信号，防止单次挂起锁死后续轮询。
+- 测试：`test/remote-view-route.test.mjs` 新增瞬时 ack 失败重试、慢 relay 轮询不重叠两个用例。
+
 ### 验证边界
 
-- `npm run test:team-agent`：4 个测试文件 78 个测试全部通过（core 29、engine 18、service 17、plugin 14），Windows + Node 22 实测（TOFUTURE，Node v22.23.2）。真 Docker 守护进程、真编程 CLI、真 GitHub/GitLab/Gitee/工蜂网络调用与 Web 界面未实机验证；证据见 `docs/acceptance/3.11.2/W2M-3112-TEAMAGENT.json`。
+- `npm run test:team-agent`：4 个测试文件 80 个测试全部通过（core 29、engine 18、service 17、plugin 16），Windows + Node 22 实测（TOFUTURE，Node v22.23.2）。真 Docker 守护进程、真编程 CLI、真 GitHub/GitLab/Gitee/工蜂网络调用与 Web 界面未实机验证；证据见 `docs/acceptance/3.11.3/W2M-3113-TEAMAGENT.json`。
 
 ## [3.11.1] — 2026-12-24
 

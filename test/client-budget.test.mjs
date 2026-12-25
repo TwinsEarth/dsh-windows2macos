@@ -60,8 +60,11 @@ const BUDGET = Object.freeze({
   // v3.9.2 removes the backup/restore subplugins and their client surfaces: measured 455,324 bytes /
   // 7,736 lines. This lowers the ceilings to 458,000 bytes / 7,800 lines, leaving 2,676 bytes / 64 lines
   // of reviewed headroom instead of carrying the removed page's budget forever.
-  bytes: 458_000,
-  lines: 7_800,
+  // v3.11.3 adds the TeamAgent novice floating window (health-gated 3-step guide + quickstart):
+  // measured 466,480 bytes / 7,939 lines, so this raises the ceilings to 470,000 / 7,980, leaving
+  // 3,520 bytes / 41 lines of reviewed headroom.
+  bytes: 470_000,
+  lines: 7_980,
   largestFunctionLines: 1_200, // rule: max(largest + 100, 1_200)
 });
 

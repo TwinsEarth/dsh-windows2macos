@@ -470,6 +470,48 @@ describe('remote-view host routes', () => {
     }
   });
 
+  it('retries transient ack failures inside the warm-up budget instead of failing the first WebRTC start', async () => {
+    const { writeFileSync } = await import('node:fs');
+    const h = harnessWithPool();
+    writeFileSync(join(h.stateDir, 'device.json'), JSON.stringify({
+      machine_id: 'viewer-1',
+      rabbit_url: 'http://relay.invalid',
+      device_token: 't',
+    }));
+    const originalFetch = globalThis.fetch;
+    let ackPolls = 0;
+    globalThis.fetch = async (url) => {
+      const text = String(url);
+      if (text.includes('/v1/remote/request')) {
+        return { ok: true, status: 200, json: async () => ({ ok: true, ttl_ms: 15000 }) };
+      }
+      if (text.includes('/v1/remote/ack')) {
+        ackPolls += 1;
+        if (ackPolls === 1) throw new Error('socket hang up');
+        if (ackPolls === 2) return { ok: false, status: 503, json: async () => ({ ok: false }) };
+        return { ok: true, status: 200, json: async () => ({ ok: true, prepared: true, code: 'WEBRTC_PREPARED', pool_owner: 'dsh-target' }) };
+      }
+      throw new Error('unexpected relay call: ' + text);
+    };
+    try {
+      await h.routes.get('/api/w2m/remote/config').fetch(request({ enabled: true, transport: 'webrtc' }));
+      const started = await h.routes.get('/api/w2m/remote/start').fetch(request({ machine_id: 'target-1' }));
+      assert.equal(started.status, 200);
+      const body = await started.json();
+      assert.equal(body.channel, 'webrtc');
+      assert.equal(body.webrtc.ok, true);
+      assert.equal(body.webrtc.ack_code, 'WEBRTC_PREPARED');
+      assert.equal(ackPolls >= 3, true, 'a network reset and a 503 are retried until the target answers');
+      const diagnostics = await h.routes.get('/api/w2m/remote/diagnostics').fetch(request({}, 'GET'));
+      const diagBody = await diagnostics.json();
+      assert.equal(diagBody.counters.ack_count, 1);
+      assert.equal(diagBody.counters.ack_polls >= 3, true);
+    } finally {
+      globalThis.fetch = originalFetch;
+      await h.routes.get('/api/w2m/remote/stop').fetch(request({}));
+    }
+  });
+
   it('desktop row mounted before the pool exists still borrows the shared registry at request time', async () => {
     const { writeFileSync } = await import('node:fs');
     const routes = new Map();
@@ -741,6 +783,38 @@ describe('remote-view target warm-up', () => {
       assert.equal(h.calls.some((call) => call.method === 'POST' && call.url.includes('/v1/remote/frame')), true);
     } finally {
       h.stop();
+    }
+  });
+
+  it('serializes request polls so a slow relay never piles up overlapping polls', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let requests = 0;
+    const fetchImpl = async (url) => {
+      if (String(url).includes('/v1/remote/request')) {
+        requests += 1;
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await sleep(60);
+        inFlight -= 1;
+        return { ok: false, status: 404, json: async () => ({ ok: false }) };
+      }
+      return { ok: false, status: 404, json: async () => ({ ok: false }) };
+    };
+    const target = startRelayViewTarget({
+      rabbitUrl: 'http://relay.invalid',
+      token: () => 't',
+      machineId: 'target-1',
+      allow: () => true,
+      intervalMs: 10,
+      fetchImpl,
+    });
+    try {
+      await sleep(110);
+      assert.equal(maxInFlight, 1, 'only one relay request poll may be in flight');
+      assert.ok(requests >= 2, 'polling continues after the slow poll finishes');
+    } finally {
+      target.stop();
     }
   });
 });
