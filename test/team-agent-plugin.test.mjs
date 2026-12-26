@@ -21,7 +21,10 @@ import {
   describeConfig,
   normalizePluginConfig,
   ROW_ID,
+  TEAM_AGENT_COMMAND_NAME,
   TEAM_AGENT_GUIDE_PATH,
+  parseSopCommandInput,
+  executeTeamAgentSopCommand,
   TEAM_AGENT_HEALTH_PATH,
   TEAM_AGENT_QUICKSTART_PATH,
   TEAM_AGENT_MODES,
@@ -95,7 +98,7 @@ function makeTools(overrides = {}) {
 
 describe('dsh-team-agent wiring', () => {
   it('declares the export, lib seam, bin entry, test script and 53-tool package description', () => {
-    assert.equal(pkg.version, '3.12.3');
+    assert.equal(pkg.version, '3.13.1');
     assert.equal(pkg.version, pluginPkg.version);
     assert.equal(pkg.exports['./dsh-team-agent'], './lib/team-agent.js');
     assert.ok(existsSync(join(ROOT, 'lib/team-agent.js')));
@@ -438,6 +441,30 @@ describe('dsh-team-agent tools', () => {
       assert.match(spec.label, /^TeamAgent /);
     }
     assert.match(calls[0].prompt[0].text, /You are the planning role/);
+
+    const commands = [];
+    ctx.inject = (deps, callback) => {
+      if (deps.includes('commands')) {
+        callback({ commands: { register: (definition) => { commands.push(definition); return () => {}; } } });
+      }
+    };
+    const disposeWithCommands = await apply(
+      ctx,
+      { mode: 'novice', stateDir: join(base, 'state-cmd'), repoPath: repo, sandboxMode: 'local' },
+      { defineTool: (definition) => definition },
+    );
+    assert.equal(disposeWithCommands.mounted, true);
+    const sopCommand = commands.find((definition) => definition.name === TEAM_AGENT_COMMAND_NAME);
+    assert.ok(sopCommand, 'the DSH host /sop command must be registered');
+    const commandResult = await sopCommand.handler({
+      agent: parent,
+      rawInput: ' bugfix fix crash again',
+      signal: new AbortController().signal,
+    });
+    assert.equal(commandResult.kind, 'success');
+    assert.match(commandResult.text, /SOP bugfix@v1 已完成/);
+    assert.equal(calls.length, 8, 'the /sop command drives the same in-process DSH executor');
+    assert.equal(calls[4].parent, parent);
   });
 
   it('DSH native executor stays inert outside a host and fails with an explicit detail', async () => {
@@ -693,5 +720,83 @@ describe('dsh-team-agent novice floating-window routes', () => {
     const bare = { tools: { register() {} }, effect(setup) { effects.push(setup); } };
     await apply(bare, { mode: 'novice' }, { defineTool: (definition) => definition, service: { dispatch: async () => ({ ok: true }) } });
     assert.equal(effects.length, 1, 'no extra effect is registered for absent connection routes');
+  });
+
+  it('parses and runs the host /sop command, reusing an available chat session', async () => {
+    assert.deepEqual(parseSopCommandInput(' backend 修复登录问题'), { ok: true, sopId: 'backend', prompt: '修复登录问题' });
+    assert.deepEqual(parseSopCommandInput(' 修复登录问题'), { ok: true, sopId: 'backend', prompt: '修复登录问题' });
+    assert.equal(parseSopCommandInput('').ok, false);
+    assert.match(parseSopCommandInput('').detail, /用法/);
+    assert.equal(parseSopCommandInput(' backend').ok, false);
+    assert.match(parseSopCommandInput(' backend').detail, /缺少需求/);
+
+    const calls = [];
+    const service = {
+      async dispatch(action, payload = {}) {
+        calls.push({ action, payload });
+        if (action === 'sop.get') return { ok: true };
+        if (action === 'chat.list') return { ok: true, sessions: [{ id: 'chat-old', executor: 'dsh' }] };
+        if (action === 'executors') return { ok: true, detected: ['dsh'] };
+        if (action === 'chat.send') return { ok: true, run: { id: 'run-1', status: 'waiting_gate' }, reply: '等待人工门' };
+        return { ok: true };
+      },
+    };
+    const result = await executeTeamAgentSopCommand(service, ' backend 修复登录问题');
+    assert.equal(result.kind, 'success');
+    assert.match(result.text, /等待人工门/);
+    assert.match(result.text, /run-1/);
+    assert.equal(calls.some((call) => call.action === 'chat.quickstart'), false, 'an available existing session is reused');
+    assert.deepEqual(calls.find((call) => call.action === 'chat.send').payload, {
+      sessionId: 'chat-old',
+      text: '/sop backend 修复登录问题',
+      author: '你',
+      actor: 'dsh-command',
+    });
+
+    const invalid = await executeTeamAgentSopCommand(service, '');
+    assert.equal(invalid.kind, 'error');
+    assert.match(invalid.text, /用法/);
+    const missing = await executeTeamAgentSopCommand({ dispatch: async () => ({ ok: false, code: 'TEAM_AGENT_NOT_FOUND', detail: 'missing' }) }, ' nope 修一下');
+    assert.equal(missing.kind, 'error');
+    assert.match(missing.text, /未找到或尚未发布/);
+  });
+
+  it('registers /sop in the commands service and ignores hosts without it', async () => {
+    const registered = [];
+    const service = {
+      async dispatch(action) {
+        if (action === 'sop.get') return { ok: true };
+        if (action === 'chat.list') return { ok: true, sessions: [] };
+        if (action === 'executors') return { ok: true, detected: ['dsh'] };
+        if (action === 'chat.quickstart') return { ok: true, session: { id: 'chat-new', executor: 'dsh' } };
+        if (action === 'chat.send') return { ok: true, run: { id: 'run-2', status: 'succeeded' }, reply: 'SOP backend@v1 已完成。' };
+        return { ok: true };
+      },
+    };
+    const ctx = {
+      tools: { register() {} },
+      logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
+      effect() {},
+      inject(deps, callback) {
+        if (deps.includes('commands')) {
+          callback({
+            commands: { register: (definition) => { registered.push(definition); return () => {}; } },
+            effect() {},
+          });
+        }
+      },
+    };
+    await apply(ctx, { mode: 'novice' }, { defineTool: (definition) => definition, service });
+    assert.equal(registered.length, 1);
+    assert.equal(registered[0].name, 'sop');
+    assert.match(registered[0].description, /\/sop backend/);
+    assert.equal(typeof registered[0].input?.hint, 'string');
+    const result = await registered[0].handler({ rawInput: ' bugfix 修崩溃', signal: new AbortController().signal });
+    assert.equal(result.kind, 'success');
+    assert.match(result.text, /已完成/);
+
+    const bare = { tools: { register() {} }, effect() {} };
+    await apply(bare, { mode: 'novice' }, { defineTool: (definition) => definition, service });
+    assert.equal(registered.length, 1, 'a host without commands keeps the tool-only mount');
   });
 });

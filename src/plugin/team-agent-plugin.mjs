@@ -24,6 +24,7 @@ export const TEAM_AGENT_PREFIX = '/api/w2m/team-agent';
 export const TEAM_AGENT_HEALTH_PATH = TEAM_AGENT_PREFIX + '/health';
 export const TEAM_AGENT_GUIDE_PATH = TEAM_AGENT_PREFIX + '/guide';
 export const TEAM_AGENT_QUICKSTART_PATH = TEAM_AGENT_PREFIX + '/quickstart';
+export const TEAM_AGENT_COMMAND_NAME = 'sop';
 
 export const TOOL_NAMES = [
   'w2m_team_agent_status',
@@ -663,6 +664,110 @@ export function registerTeamAgentRoutes(ctx, service, cfg) {
   });
 }
 
+/** Parse `/sop [sop-id] <requirement>` input typed after the host command name. */
+export function parseSopCommandInput(rawInput) {
+  const trimmed = String(rawInput ?? '').trim();
+  if (trimmed === '') {
+    return {
+      ok: false,
+      code: TEAM_AGENT_CODE.INPUT_INVALID,
+      detail: '用法：/sop <sop-id> <需求>（例如 /sop backend 修复登录问题；省略 sop-id 时默认 backend）',
+    };
+  }
+  const match = /^([a-z][a-z0-9-]{1,47})\s+([\s\S]+)$/.exec(trimmed);
+  if (match !== null) return { ok: true, sopId: match[1], prompt: match[2].trim() };
+  if (/^[a-z][a-z0-9-]{1,47}$/.test(trimmed)) {
+    return { ok: false, code: TEAM_AGENT_CODE.INPUT_INVALID, detail: `缺少需求内容：/sop ${trimmed} <需求>` };
+  }
+  return { ok: true, sopId: 'backend', prompt: trimmed };
+}
+
+/** Execute one DSH host `/sop` command against the TeamAgent service. */
+export async function executeTeamAgentSopCommand(service, rawInput, options = {}) {
+  const parsed = parseSopCommandInput(rawInput);
+  if (!parsed.ok) return { kind: 'error', text: parsed.detail };
+  const { sopId, prompt } = parsed;
+  const invoke = typeof options.nativeDsh?.withToolExec === 'function' && options.invocation
+    ? (fn) => options.nativeDsh.withToolExec({ agent: options.invocation.agent, signal: options.invocation.signal }, fn)
+    : (fn) => fn();
+  try {
+    return await invoke(async () => {
+      const published = await service.dispatch('sop.get', { id: sopId, published: true });
+      if (!published || published.ok !== true) {
+        return { kind: 'error', text: `SOP "${sopId}" 未找到或尚未发布：${published?.detail ?? published?.code ?? 'not published'}` };
+      }
+      const listed = await service.dispatch('chat.list', {});
+      const sessions = Array.isArray(listed?.sessions) ? listed.sessions : [];
+      const executors = await service.dispatch('executors', {});
+      const available = new Set(Array.isArray(executors?.detected) ? executors.detected : []);
+      let sessionId = '';
+      if (available.size > 0) {
+        const reusable = sessions.find((session) => typeof session?.id === 'string' && available.has(session.executor));
+        if (reusable !== undefined) sessionId = reusable.id;
+      }
+      if (sessionId === '') {
+        const created = await service.dispatch('chat.quickstart', { sopId, actor: 'dsh-command' });
+        if (!created || created.ok !== true) {
+          return { kind: 'error', text: `无法创建 TeamAgent 会话：${created?.detail ?? created?.code ?? 'unknown'}` };
+        }
+        if (typeof created.session?.id === 'string') sessionId = created.session.id;
+      }
+      if (sessionId === '') return { kind: 'error', text: '无法创建 TeamAgent 会话：未返回 session id' };
+      const sent = await service.dispatch('chat.send', {
+        sessionId,
+        text: `/sop ${sopId} ${prompt}`,
+        author: '你',
+        actor: 'dsh-command',
+      });
+      if (!sent || sent.ok !== true) {
+        return { kind: 'error', text: `SOP "${sopId}" 启动失败：${sent?.detail ?? sent?.code ?? 'unknown'}` };
+      }
+      if (sent.queued === true) {
+        return { kind: 'success', text: `TeamAgent 当前运行尚未结束，已排队：/sop ${sopId} ${prompt}` };
+      }
+      const run = sent.run && typeof sent.run === 'object' ? sent.run : {};
+      const reply = typeof sent.reply === 'string' && sent.reply !== '' ? sent.reply : `SOP "${sopId}" 已启动。`;
+      return { kind: 'success', text: typeof run.id === 'string' && run.id !== '' ? `${reply}\nrun: ${run.id}` : reply };
+    });
+  } catch (error) {
+    return { kind: 'error', text: `SOP 执行失败：${error instanceof Error ? error.message : String(error)}` };
+  }
+}
+
+/**
+ * Register the host `/sop` command so it appears in the DSH composer's `/` and `+` command lists.
+ * Optional: hosts without a `commands` service (plain CLI and most unit tests) simply skip it.
+ */
+export function registerTeamAgentCommands(ctx, service, options = {}) {
+  if (typeof ctx?.inject !== 'function') return [];
+  const registered = [];
+  try {
+    ctx.inject(['commands'], (child) => {
+      const registry = child?.commands;
+      if (!registry || typeof registry.register !== 'function') return;
+      try {
+        const definition = {
+          name: TEAM_AGENT_COMMAND_NAME,
+          description: '运行 TeamAgent SOP：/sop <sop-id> <需求>（默认 backend；如 /sop backend 修复登录问题）',
+          input: { hint: 'backend <需求>（可省略 sop-id，默认 backend）' },
+          handler: (invocation) =>
+            executeTeamAgentSopCommand(service, invocation?.rawInput ?? '', { nativeDsh: options.nativeDsh, invocation }),
+        };
+        const dispose = registry.register(definition);
+        registered.push(definition.name);
+        if (typeof dispose === 'function' && typeof child?.effect === 'function') {
+          child.effect(() => dispose, 'w2m-team-agent: sop command');
+        }
+      } catch (error) {
+        ctx?.logger?.warn?.(`${name}: the /sop command was not registered: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    });
+  } catch (error) {
+    ctx?.logger?.warn?.(`${name}: the commands service was not available: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  return registered;
+}
+
 export async function apply(ctx, config = {}, deps = {}) {
   const cfg = normalizePluginConfig(config);
   const nativeDsh = deps.service ? null : (deps.nativeDsh ?? createDshNativeExecutor(ctx, deps.nativeOptions));
@@ -695,6 +800,11 @@ export async function apply(ctx, config = {}, deps = {}) {
     registerTeamAgentRoutes(ctx, service, cfg);
   } catch (error) {
     ctx?.logger?.warn?.(`${name}: browser guide routes were not registered: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  try {
+    registerTeamAgentCommands(ctx, service, { nativeDsh, cfg });
+  } catch (error) {
+    ctx?.logger?.warn?.(`${name}: the /sop command was not registered: ${error instanceof Error ? error.message : String(error)}`);
   }
 
   let disposed = false;

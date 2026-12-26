@@ -1,0 +1,56 @@
+{
+  "version": "3.13.1",
+  "case": "W2M-3131-TEAMAGENT-SOP-COMMAND",
+  "task_id": "W2M-3131-TEAMAGENT-SOP-COMMAND-2026-12-26",
+  "requirement": "Publish v3.13.1 with (1) TeamAgent /sop command entries in the DSH composer command list (/ and +) for direct selection and invocation, including /sop backend presets; (2) a close button on the TeamAgent novice floating guide that hides it until the next app restart or fresh mount; bump every version manifest and the collab server version to 3.13.1.",
+  "commands": [
+    ["npm", "run", "test:team-agent"],
+    ["node", "--test", "--test-force-exit", "test/client-bundle.test.mjs"],
+    ["node", "--test", "--test-force-exit", "test/client-budget.test.mjs"],
+    ["node", "--test", "--test-force-exit", "test/collab-server-contract.test.mjs"],
+    ["node", "scripts/layer-check.mjs"]
+  ],
+  "executor": "agent",
+  "kind": "positive",
+  "executed_at": "2026-12-26T11:20:32+08:00",
+  "reproduce": "From tag v3.13.1 on Windows with Node v22.23.2 and git on PATH, run the commands above. `npm run test:team-agent` passes 84 tests across 4 files, including the DSH host /sop command registration and in-process executor path, plus the client command menu and floating-window close/restart cases in test/client-bundle.test.mjs (98 tests). test/client-budget.test.mjs passes 4 tests (the client bundle stays within 470,000 bytes / 7,980 lines). test/collab-server-contract.test.mjs passes 7 tests with SERVER_VERSION=3.13.1. `scripts/layer-check.mjs` reports clean across 389 files / 14 layers.",
+  "machines": ["TOFUTURE"],
+  "result": {
+    "outcome": "pass",
+    "assertions": {
+      "team_agent": {
+        "files": 4,
+        "tests": 84,
+        "pass": 84,
+        "fail": 0,
+        "skipped": 0
+      },
+      "client_bundle": {
+        "files": 1,
+        "tests": 98,
+        "pass": 98,
+        "fail": 0,
+        "skipped": 0,
+        "new_cases": ["floating guide close button hides for the current mount and reshows after restart", "TeamAgent /sop presets register in commandUi and write the composer draft", "host /sop command parses input, reuses a compatible chat session, and runs via DSH native executor"]
+      },
+      "client_budget": {
+        "files": 1,
+        "tests": 4,
+        "pass": 4,
+        "fail": 0,
+        "skipped": 0
+      },
+      "collab_contract": {
+        "files": 1,
+        "tests": 7,
+        "pass": 7,
+        "fail": 0,
+        "skipped": 0,
+        "server_version": "3.13.1"
+      },
+      "layer_check": "clean",
+      "scope": "Local single-machine unit/integration evidence on TOFUTURE (Windows, Node v22.23.2). The DSH host /sop command and client commandUi/command list wiring are verified against local mocks and extracted DSH client interfaces; the real DSH client UI was not clicked, and the GitHub Release, npm and GitHub Packages steps are verified separately on the release channels."
+    },
+    "scope": "Local TOFUTURE evidence only; real DSH client UI verification and registry checks are release gates run separately."
+  }
+}

@@ -2,6 +2,24 @@
 
 All notable changes to this project are documented here.
 
+## [3.13.1] — 2026-12-26
+
+### TeamAgent `/sop` 指令进入 DSH 会话输入框命令列表
+
+- `src/plugin/team-agent-plugin.mjs` 新增 DSH host command `sop`，注册到 `commands` 服务，出现在输入框 `/` 与 `+` 的 Commands 列表；支持 `/sop backend 需求`、`/sop 需求`（省略 sop-id 时默认 backend），空参数或缺少需求时返回用法错误。
+- 执行时先校验 SOP 已发布，复用可用执行器对应的 TeamAgent 会话（没有则自动 `chat.quickstart`），再通过 `chat.send` 创建运行；使用 `nativeDsh.withToolExec()` 传入当前 DSH Agent 与取消信号，确保走 DSH 内置执行器。
+- `lib/client.js` 在 `dsh-team-agent` 表行挂载期间向 `commandUi` 注册 `sop backend` / `sop frontend` / `sop bugfix` / `sop product` 四个指令菜单项；选中后把 `/sop <id> ` 写入当前会话输入框并聚焦，补全需求后回车执行；表行卸载时注销。
+
+### TeamAgent 小白模式浮窗关闭按钮
+
+- 浮窗右上角新增 `×` 关闭按钮；点击后立即隐藏并停止该挂载实例的 health 轮询，未完成的轮询返回也不会重新显示。
+- 关闭状态仅保留在当前内存，按“关闭后重启再显示”的字面语义实现：不写 localStorage/配置，应用重启或浮窗重新挂载后再次显示。
+
+### 测试与验证边界
+
+- `npm run test:team-agent`：84 个测试全部通过；`test/client-bundle.test.mjs`：98 个测试通过；`test/client-budget.test.mjs`：4 个测试通过；`node scripts/layer-check.mjs` clean；ESLint 0 error（7 条原有 warning）。
+- 未在真实 DSH 客户端界面点击菜单/关闭按钮验证；接口对接依据本机 DSH 客户端 `commands` / `commandUi` 源码，真实客户端验证需更新插件后重启 DSH。
+
 ## [3.12.3] — 2026-12-26
 
 ### TeamAgent 增加 DSH 原生执行器（无需外部编程 CLI）

@@ -2228,10 +2228,19 @@ describe('v3.5.7: the surface book owns every UI row', () => {
       append(...items) { node.children.push(...items); },
       appendChild(item) { node.children.push(item); return item; },
       replaceChildren(...items) { node.children = items; },
-      addEventListener() {},
+      addEventListener(type, listener) {
+        const list = node.listeners.get(type) ?? [];
+        list.push(listener);
+        node.listeners.set(type, list);
+      },
+      dispatch(type, event = {}) {
+        for (const listener of [...(node.listeners.get(type) ?? [])]) listener(event);
+      },
+      attributes: new Map(),
+      listeners: new Map(),
       removeEventListener() {},
-      setAttribute() {},
-      getAttribute() { return null; },
+      setAttribute(name, value) { node.attributes.set(name, String(value)); },
+      getAttribute(name) { return node.attributes.has(name) ? node.attributes.get(name) : null; },
       querySelector() { return null; },
       querySelectorAll() { return []; },
       closest() { return null; },
@@ -2239,6 +2248,17 @@ describe('v3.5.7: the surface book owns every UI row', () => {
       get lastChild() { return node.children[node.children.length - 1] ?? node; },
     };
     return node;
+  }
+
+  /** Depth-first search through the fake DOM. */
+  function findNode(root, predicate) {
+    if (root === null || typeof root !== 'object') return null;
+    if (predicate(root)) return root;
+    for (const child of root.children ?? []) {
+      const found = findNode(child, predicate);
+      if (found !== null) return found;
+    }
+    return null;
   }
 
   /** The bundle's fake document plus a body: the decision inbox mounts DOM nodes, not slot entries. */
@@ -2251,7 +2271,7 @@ describe('v3.5.7: the surface book owns every UI row', () => {
   }
 
   /** Load the bundle with a mutable health answer and a driveable visibility listener. */
-  function mountSurfaces(initial) {
+  function mountSurfaces(initial, options = {}) {
     const state = { ...initial };
     const calls = [];
     const hostFetch = async (url) => {
@@ -2275,7 +2295,12 @@ describe('v3.5.7: the surface book owns every UI row', () => {
     };
     bundle.window.removeEventListener = () => {};
     const registry = makeRegistry();
-    bundle.exports.apply({ slots: registry, effect: (callback) => callback(), get: () => undefined });
+    const baseCtx = {
+      slots: registry,
+      effect: (callback) => callback(),
+      get: (name) => options.services?.[name],
+    };
+    bundle.exports.apply({ ...baseCtx, ...(options.context ?? {}) });
     // Only the *sidebar* entry is a surface: the settings sections reuse the same ids (`w2m-gpw`,
     // `w2m-remote-view`) on purpose and stay registered so a disabled row remains discoverable.
     const ids = () => registry.registered.filter((entry) => entry.options.name === 'sidebar.panellist').map((entry) => entry.options.id);
@@ -2355,6 +2380,72 @@ describe('v3.5.7: the surface book owns every UI row', () => {
     host.state.teamAgent = false;
     await host.reprobe();
     assert.equal(host.teamAgentCards().length, 0, 'disabling dsh-team-agent retracts the floating window');
+  });
+
+  it('closes the TeamAgent floating guide locally and shows it again after a fresh mount', async () => {
+    const host = mountSurfaces({ gpw: false, desktop: false, journal: false, decisions: false, teamAgent: true });
+    await settleW2mSurfaces();
+    const card = host.teamAgentCards()[0];
+    assert.equal(card.style.display, 'block');
+    const close = findNode(card, (node) => node.className === 'w2mTaFloatClose');
+    assert.ok(close, 'the floating guide has a close button');
+    assert.equal(close.getAttribute('aria-label'), '关闭 TeamAgent 引导');
+    close.dispatch('click');
+    assert.equal(card.style.display, 'none', 'closing hides the guide for this mount');
+    assert.equal(host.teamAgentCards().length, 1, 'closing does not unmount the surface');
+    assert.equal(host.diag().available.teamAgent, true);
+    host.state.teamAgent = false;
+    await host.reprobe();
+    host.state.teamAgent = true;
+    await host.reprobe();
+    assert.equal(host.teamAgentCards().length, 1);
+    assert.equal(host.teamAgentCards()[0].style.display, 'block', 'a restart (fresh mount) shows the guide again');
+  });
+
+  it('adds TeamAgent /sop presets to the DSH command list while its row answers', async () => {
+    const contributions = new Map();
+    const drafts = [];
+    let focused = 0;
+    const commandUi = {
+      register(contribution) {
+        contributions.set(contribution.name, contribution);
+        return () => { contributions.delete(contribution.name); };
+      },
+    };
+    const sessions = {
+      binding: (sessionId) => (sessionId === 'sess-1' ? { ctx: { sessionId } } : undefined),
+    };
+    const conversation = {
+      input: {
+        for: (actx) => ({
+          setDraft(text) { drafts.push({ actx, text }); },
+          focus() { focused += 1; },
+        }),
+      },
+    };
+    const context = {
+      get: (name) => ({ commandUi, sessions, conversation }[name]),
+      inject(deps, callback) {
+        if (deps.includes('commandUi')) {
+          return callback({ commandUi, get: (name) => ({ commandUi, sessions, conversation }[name]) });
+        }
+        return undefined;
+      },
+    };
+    const host = mountSurfaces(
+      { gpw: false, desktop: false, journal: false, decisions: false, teamAgent: true },
+      { context, services: { commandUi, sessions, conversation } },
+    );
+    await settleW2mSurfaces();
+    assert.deepEqual([...contributions.keys()].sort(), ['sop backend', 'sop bugfix', 'sop frontend', 'sop product']);
+    const backend = contributions.get('sop backend');
+    assert.match(backend.description(), /\/sop backend/);
+    backend.ui.run({ sessionId: 'sess-1' });
+    assert.deepEqual(drafts, [{ actx: { sessionId: 'sess-1' }, text: '/sop backend ' }]);
+    assert.equal(focused, 1);
+    host.state.teamAgent = false;
+    await host.reprobe();
+    assert.equal(contributions.size, 0, 'disabling dsh-team-agent removes its command list entries');
   });
 
   it('hides every surface for an all-401 host and says the probe was blocked', async () => {
