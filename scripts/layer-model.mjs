@@ -58,7 +58,7 @@ export const LAYERS = Object.freeze([
   // v3.4.5: the self-repair subplugin. The host listener imports only Node builtins; the offline CLI owns the
   // G4 seq renumber tool. Its shared frame/manifest helpers now live with `fix` and `util`, so the layer is a
   // capability that reaches down to util, not a second backup layer.
-  { name: 'fix', rank: 1, kind: 'capability', note: 'attachment self-repair (agent/request-error listener + offline CLI, which also exposes the G4 seq renumber command)' },
+  { name: 'fix', rank: 1, kind: 'capability', note: 'attachment self-repair (agent/request-error + agent/request-finish listener + offline CLI, which also exposes the G4 seq renumber command)' },
   // v1.9.1: internal telemetry adapter. A leaf capability: it imports only Node builtins and itself, and it is
   // dormant unless the host supplies the relay/token environment contract. Declared because the directory exists;
   // leaving it unnamed is the silent cross-layer edge the checker exists to refuse.

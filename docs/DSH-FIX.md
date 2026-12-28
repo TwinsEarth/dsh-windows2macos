@@ -27,7 +27,7 @@
 
 ## 插件怎么修
 
-挂的是 agent loop 的 `agent/request-error` waterfall——和官方的上下文溢出恢复、图片预算
+挂的是 agent loop 的 `agent/request-error`（DSH 0.3）/ `agent/request-finish`（DSH 0.4）waterfall——和官方的上下文溢出恢复、图片预算
 offload 是同一个扩展点：
 
 1. 请求失败时先看失败码是不是 `TRANSPORT` / `ATTACHMENT_NOT_FOUND`；

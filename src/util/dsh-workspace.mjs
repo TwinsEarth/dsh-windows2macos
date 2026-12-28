@@ -45,7 +45,8 @@ export function workspaceRegistryPath(dshHome) {
  * @returns {{
  *   ok: boolean,
  *   error: string|null,
- *   workspaces: Array<{id: string, path: string|null, title: string|null, sessionIds: string[]}>,
+ *   storageVersion: number|null,
+ *   workspaces: Array<{id: string, path: string|null, environmentId: string|null, title: string|null, sessionIds: string[]}>,
  *   workspaceIds: string[],
  *   defaultWorkspaceId: string|null,
  *   registered: Set<string>,
@@ -57,6 +58,7 @@ export function parseWorkspaceRegistry(text) {
   const empty = {
     ok: false,
     error: null,
+    storageVersion: null,
     workspaces: [],
     workspaceIds: [],
     defaultWorkspaceId: null,
@@ -77,15 +79,27 @@ export function parseWorkspaceRegistry(text) {
   const global = registry.global !== null && typeof registry.global === 'object' ? registry.global : {};
   const tables = registry.tables !== null && typeof registry.tables === 'object' ? registry.tables : {};
   const tableWorkspaces = tables.workspaces !== null && typeof tables.workspaces === 'object' ? tables.workspaces : {};
+  // DSH 0.4 (storage domain v3) moved each workspace's directory into its own
+  // `environments` row, named by `defaultEnvironmentId`; the main directory is
+  // the first `{ kind: 'dir', path }` resource. A v2 record still carries
+  // `path` directly and stays readable until the host's startup rewrite.
+  const tableEnvironments = tables.environments !== null && typeof tables.environments === 'object' ? tables.environments : {};
+  const environmentPath = (environmentId) => {
+    const env = environmentId !== null && typeof environmentId === 'string' ? tableEnvironments[environmentId] : undefined;
+    const main = Array.isArray(env?.resources) ? env.resources[0] : undefined;
+    return main?.kind === 'dir' && typeof main?.path === 'string' ? main.path : null;
+  };
 
   const registered = new Set();
   const workspaces = [];
   for (const [id, record] of Object.entries(tableWorkspaces)) {
     const sessionIds = Array.isArray(record?.sessionIds) ? record.sessionIds.map((value) => String(value)) : [];
     for (const sessionId of sessionIds) registered.add(sessionId);
+    const environmentId = typeof record?.defaultEnvironmentId === 'string' ? record.defaultEnvironmentId : null;
     workspaces.push({
       id,
-      path: typeof record?.path === 'string' ? record.path : null,
+      path: typeof record?.path === 'string' ? record.path : environmentPath(environmentId),
+      environmentId,
       title: typeof record?.title === 'string' ? record.title : null,
       sessionIds,
     });
@@ -101,6 +115,7 @@ export function parseWorkspaceRegistry(text) {
   return {
     ok: true,
     error: null,
+    storageVersion: typeof registry.unit?.version === 'number' ? registry.unit.version : null,
     workspaces: workspaces.sort((a, b) => a.id.localeCompare(b.id)),
     workspaceIds: Array.isArray(global.workspaceIds) ? global.workspaceIds.map((value) => String(value)) : [],
     defaultWorkspaceId: typeof global.defaultWorkspaceId === 'string' ? global.defaultWorkspaceId : null,

@@ -15,8 +15,12 @@
  *
  * ## How it repairs it
  *
- * One listener on the agent loop's `agent/request-error` waterfall - the same
- * extension point the official context-overflow and image-budget recovery use:
+ * One listener on the agent loop's request waterfall - the same extension
+ * point the official context-overflow and image-budget recovery use. DSH 0.4
+ * replaced `agent/request-error` with `agent/request-finish` (whose finish
+ * reason carries the failure), so the same listener is registered on both:
+ * the 0.3 host only emits `agent/request-error`, and the 0.4 host only emits
+ * `agent/request-finish`.
  *
  *   1. Only `TRANSPORT` / `ATTACHMENT_NOT_FOUND` failures are inspected. Every
  *      other failure is delegated with `next()` untouched, so a real network
@@ -199,7 +203,14 @@ export function apply(ctx, config = {}) {
   /** @type {WeakMap<object, {turn: number, count: number}>} */
   const repairs = new WeakMap();
 
-  const listener = async ({ agent, turn, failure, signal }, next) => {
+  const listener = async (payload, next) => {
+    const { agent, turn, signal } = payload ?? {};
+    // DSH 0.3 passes `failure` directly on `agent/request-error`; DSH 0.4
+    // passes `reason` (a FinishReason) on `agent/request-finish`, and emits
+    // it for successful completions too. Only error/aborted finishes qualify.
+    const reason = payload?.reason;
+    if (reason !== undefined && reason?.kind !== 'error' && reason?.kind !== 'aborted') return next();
+    const failure = payload?.failure ?? reason?.failure;
     const session = agent?.session;
     if (session === undefined || signal?.aborted) return next();
     if (!CANDIDATE_CODES.has(failure?.code)) return next();
@@ -239,5 +250,8 @@ export function apply(ctx, config = {}) {
     return { kind: 'retry' };
   };
 
+  // DSH 0.3 emits `agent/request-error`; DSH 0.4 emits `agent/request-finish`.
+  // Registering both on either host is inert for the event that host never emits.
   ctx.on('agent/request-error', listener);
+  ctx.on('agent/request-finish', listener);
 }

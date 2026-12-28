@@ -212,7 +212,7 @@
     #
     # Enabled: this is the release's headline behaviour and the failure it addresses is permanent
     # (the bytes are gone, so retrying cannot help). It listens on the agent loop's
-    # `agent/request-error` waterfall, appends the official `image/offload` event for unreadable
+    # `agent/request-error` (DSH 0.3) / `agent/request-finish` (DSH 0.4) waterfall, appends the official `image/offload` event for unreadable
     # images on the current surface, flushes, and retries the step. A real network failure is
     # delegated untouched; at most 3 repairs per session per turn.
     #

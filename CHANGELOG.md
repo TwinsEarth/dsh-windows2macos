@@ -2,6 +2,22 @@
 
 All notable changes to this project are documented here.
 
+## [3.13.3] — 2026-12-28
+
+### 全面适配 DSH 0.4.0-rc.1
+
+- 宿主兼容区间放宽：`package.json` 的 `engines.dsh` 从 `>=0.2.0 <0.4.0` 调整为 `>=0.2.0 <0.5.0-0`；客户端队列日志 `JQ_TESTED_DSH_RANGE` 同步为 `>=0.2.2-rc.1 <0.5.0`，0.4.0-rc.1 不再显示“超出测试范围”告警。
+- `src/fix/index.mjs` 同时注册 DSH 0.3 的 `agent/request-error` 与 DSH 0.4 的 `agent/request-finish`：从 `reason.failure.code` 识别 `TRANSPORT` / `ATTACHMENT_NOT_FOUND`，仅处理 `reason.kind` 为 `error` / `aborted` 的结束事件，成功完成与正常中止一律 `next()` 放行，不误伤正常请求。
+- `src/util/dsh-workspace.mjs` 支持 workspace 存储域 v3：按 `defaultEnvironmentId` 从 `tables.environments` 解析第一个 `{kind:'dir', path}` 主目录，同时保留对 v2 行 `path` 的读取。
+- `src/util/workspace-registry-guard.mjs` 支持校验 v3 注册表（v2 行在 v3 unit 中按宿主迁移前的合法状态放行），新增 `WORKSPACE_ENVIRONMENT_MISSING` 检查；`repair` 会把仍带 `path` 的 v2 行迁移为 environment 记录并收敛。
+- `src/plugin/team-agent/dsh-native.mjs` 适配 DSH 0.4 子 Agent 的同目录约束：只有工作区目录与父会话目录一致时才传 `cwd`，否则省略并继承父目录，避免 `EXEC_HOST_CWD_UNSUPPORTED`。
+- `.github/workflows/compat.yml` 的真 Loader 门禁升级 pin：`DSH_HOST_VERSION=0.4.0-rc.1`、Cordis `4.3.0`、Loader `1.3.0`。
+
+### 测试与验证边界
+
+- 本地：`dsh-fix` + workspace 注册表守卫/CLI/写策略共 49 个测试全部通过；TeamAgent 84 个测试全部通过；`client-bundle` 98 个、`client-budget` 4 个、`collab-server-contract` 7 个、`installed-version` 8 个全部通过；`node scripts/layer-check.mjs` clean（389 文件 / 14 层）。
+- 真实 DSH 0.4.0-rc.1 客户端界面未在 TOFUTURE 本机点击验证；宿主兼容性由 compat 工作流在固定 0.4.0-rc.1 合成安装树上用真 Cordis Loader 验证（结果记录见 `docs/acceptance/3.13.3/`）。
+
 ## [3.13.1] — 2026-12-26
 
 ### TeamAgent `/sop` 指令进入 DSH 会话输入框命令列表

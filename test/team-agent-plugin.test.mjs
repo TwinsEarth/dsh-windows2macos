@@ -98,7 +98,7 @@ function makeTools(overrides = {}) {
 
 describe('dsh-team-agent wiring', () => {
   it('declares the export, lib seam, bin entry, test script and 53-tool package description', () => {
-    assert.equal(pkg.version, '3.13.1');
+    assert.equal(pkg.version, '3.13.3');
     assert.equal(pkg.version, pluginPkg.version);
     assert.equal(pkg.exports['./dsh-team-agent'], './lib/team-agent.js');
     assert.ok(existsSync(join(ROOT, 'lib/team-agent.js')));

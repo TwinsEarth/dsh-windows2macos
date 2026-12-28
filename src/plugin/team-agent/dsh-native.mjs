@@ -16,6 +16,7 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
+import path from 'node:path';
 import { TEAM_AGENT_CODE } from './shared.mjs';
 import { detectExecutors } from './executors.mjs';
 
@@ -183,12 +184,24 @@ export function createDshNativeExecutor(ctx, options = {}) {
     let activation = null;
     try {
       const roleLabel = role && typeof role.id === 'string' && role.id !== '' ? role.id : 'agent';
+      // DSH 0.4 rejects a local child whose cwd differs from its parent's
+      // directory on the same execution host (EXEC_HOST_CWD_UNSUPPORTED).
+      // Pass the workspace only when it agrees with the parent, otherwise
+      // inherit the parent directory by omitting cwd.
+      let cwd;
+      if (workspace && typeof workspace.mountPath === 'string' && workspace.mountPath !== '') {
+        const parentCwd = parent?.session?.header?.cwd;
+        const sameDirectory = typeof parentCwd !== 'string' || parentCwd === ''
+          || path.resolve(workspace.mountPath) === path.resolve(parentCwd)
+          || (process.platform === 'win32' && path.resolve(workspace.mountPath).toLowerCase() === path.resolve(parentCwd).toLowerCase());
+        if (sameDirectory) cwd = workspace.mountPath;
+      }
       activation = await runtime.startActivation({
         provider: providerName,
         label: `TeamAgent ${roleLabel}`.slice(0, 120),
         prompt: [{ type: 'text', text: prompt }],
         parent,
-        ...(workspace && typeof workspace.mountPath === 'string' && workspace.mountPath !== '' ? { cwd: workspace.mountPath } : {}),
+        ...(cwd !== undefined ? { cwd } : {}),
         delivery: 'caller',
         signal: controller.signal,
       });

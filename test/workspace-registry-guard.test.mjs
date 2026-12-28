@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { join } from 'node:path';
 
 import { inspectWorkspaceRegistry, repairWorkspaceRegistry, workspaceRegistryFile } from '../src/util/workspace-registry-guard.mjs';
+import { parseWorkspaceRegistry } from '../src/util/dsh-workspace.mjs';
 import { tempDir } from './helpers/session-fixture.mjs';
 
 /** A home whose registry is exactly the given rows/ids/default (null ids = derive from rows). */
@@ -39,8 +40,49 @@ function homeWith({ rows, ids = null, defaultId = null, raw = null }) {
   return { ...home, file };
 }
 
+/** A DSH 0.4 (storage domain v3) home: rows name `defaultEnvironmentId`. */
+function v3HomeWith({ rows, ids = null, defaultId = null, environments = null, raw = null }) {
+  const home = tempDir('w2m-guard-v3-home-');
+  mkdirSync(join(home.dir, 'storages'), { recursive: true });
+  const file = workspaceRegistryFile(home.dir);
+  if (raw !== null) {
+    writeFileSync(file, raw);
+    return { ...home, file };
+  }
+  const envs = environments ?? Object.fromEntries(rows.map((row) => [row.envId, {
+    resources: [{ kind: 'dir', path: row.path }],
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+  }]));
+  const document = {
+    unit: { name: 'workspace', version: 3 },
+    global: {
+      initialized: true,
+      defaultWorkspaceId: defaultId ?? rows[0]?.id ?? null,
+      workspaceIds: ids ?? rows.map((row) => row.id),
+      archivedSessionIds: [],
+      pinnedSessionIds: [],
+    },
+    tables: {
+      workspaces: Object.fromEntries(rows.map((row) => [row.id, {
+        title: row.title ?? row.id,
+        ...(row.envId !== undefined ? { defaultEnvironmentId: row.envId } : {}),
+        ...(row.path !== undefined && row.envId === undefined ? { path: row.path } : {}),
+        sessionIds: [],
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+      }])),
+      environments: envs,
+    },
+  };
+  writeFileSync(file, JSON.stringify(document, null, 2));
+  return { ...home, file };
+}
+
 const A = { id: 'aaaaaaaa-0001', path: 'E:\\Work\\A', title: 'A' };
 const B = { id: 'bbbbbbbb-0002', path: 'E:\\Work\\B', title: 'B' };
+const A3 = { ...A, envId: 'env-a' };
+const B3 = { ...B, envId: 'env-b' };
 
 describe('workspace registry guard: inspect', () => {
   it('reports a consistent registry as ok', () => {
@@ -84,6 +126,67 @@ describe('workspace registry guard: inspect', () => {
       const broken = inspectWorkspaceRegistry(home.dir);
       assert.equal(broken.ok, false);
       assert.match(broken.error, /not valid JSON/u);
+    } finally { home.cleanup(); }
+  });
+});
+
+describe('workspace registry guard: storage domain v3 (DSH 0.4)', () => {
+  it('reports a consistent v3 registry as ok', () => {
+    const home = v3HomeWith({ rows: [A3, B3], defaultId: B3.id });
+    try {
+      const report = inspectWorkspaceRegistry(home.dir);
+      assert.equal(report.ok, true);
+      assert.equal(report.storageVersion, 3);
+      assert.deepEqual(report.problems, []);
+      assert.deepEqual(report.missingEnvironments, []);
+    } finally { home.cleanup(); }
+  });
+
+  it('finds a workspace whose default environment is missing', () => {
+    const home = v3HomeWith({ rows: [A3, B3], defaultId: A3.id, environments: { 'env-a': { resources: [{ kind: 'dir', path: A.path }], createdAt: 'x', updatedAt: 'x' } } });
+    try {
+      const report = inspectWorkspaceRegistry(home.dir);
+      assert.equal(report.ok, false);
+      assert.deepEqual(report.missingEnvironments, [{ workspaceId: B3.id, environmentId: 'env-b' }]);
+      assert.ok(report.problems.some((problem) => problem.code === 'WORKSPACE_ENVIRONMENT_MISSING'));
+    } finally { home.cleanup(); }
+  });
+
+  it('accepts a v2 row inside a v3 unit as the host does before its startup rewrite', () => {
+    const home = v3HomeWith({ rows: [{ ...A, envId: undefined }, B3], defaultId: A.id });
+    try {
+      const report = inspectWorkspaceRegistry(home.dir);
+      assert.equal(report.ok, true);
+    } finally { home.cleanup(); }
+  });
+
+  it('repair moves a v2 row path into an environment record and converges', () => {
+    const home = v3HomeWith({ rows: [{ ...A, envId: undefined }, B3], ids: [A.id, B3.id, 'cccccccc-0003'] });
+    try {
+      const repaired = repairWorkspaceRegistry(home.dir);
+      assert.equal(repaired.ok, true);
+      assert.equal(repaired.changed, true);
+      const after = JSON.parse(readFileSync(home.file, 'utf8'));
+      const migrated = after.tables.workspaces[A.id];
+      assert.equal(typeof migrated.defaultEnvironmentId, 'string');
+      assert.equal(migrated.path, undefined);
+      assert.deepEqual(after.tables.environments[migrated.defaultEnvironmentId].resources, [{ kind: 'dir', path: A.path }]);
+      const again = repairWorkspaceRegistry(home.dir);
+      assert.equal(again.changed, false);
+      assert.equal(again.ok, true);
+    } finally { home.cleanup(); }
+  });
+
+  it('parses v3 workspace directories through their default environment', () => {
+    const home = v3HomeWith({ rows: [A3, B3] });
+    try {
+      const parsed = parseWorkspaceRegistry(readFileSync(home.file, 'utf8'));
+      assert.equal(parsed.ok, true);
+      assert.equal(parsed.storageVersion, 3);
+      assert.deepEqual(parsed.workspaces.map((workspace) => ({ id: workspace.id, path: workspace.path, environmentId: workspace.environmentId })), [
+        { id: A3.id, path: A.path, environmentId: 'env-a' },
+        { id: B3.id, path: B.path, environmentId: 'env-b' },
+      ]);
     } finally { home.cleanup(); }
   });
 });

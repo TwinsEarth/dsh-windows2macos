@@ -182,6 +182,57 @@ describe('dsh-fix: the in-process repair', () => {
     apply(ctx, { objectsRoot: objectsRoot(), statePath: path.join(tmpRoot(), 'state.json') });
     assert.equal(projections.length, 0, 'no second registration of image/offload may be attempted');
     assert.equal(typeof listeners.get('agent/request-error'), 'function');
+    assert.equal(typeof listeners.get('agent/request-finish'), 'function', 'DSH 0.4 dispatches agent/request-finish');
+  });
+
+  it('repairs a DSH 0.4 error finish and asks for one retry', async () => {
+    const root = objectsRoot();
+    const { ctx, listeners, logs } = fakeCtx();
+    apply(ctx, { objectsRoot: root, statePath: path.join(root, 'state.json') });
+
+    const { session, appended } = fakeSession();
+    let nextCalls = 0;
+    const action = await listeners.get('agent/request-finish')({
+      agent: { session },
+      turn: 1,
+      step: 1,
+      attemptId: 'attempt-1',
+      config: {},
+      reason: { kind: 'error', failure: { code: 'TRANSPORT', message: 'DeepSeek Messages transport failed' } },
+      startTime: 0,
+      endTime: 1,
+      retryPolicy: {},
+      signal: { aborted: false },
+    }, async () => {
+      nextCalls += 1;
+      return { kind: 'stop' };
+    });
+
+    assert.deepEqual(action, { kind: 'retry' });
+    assert.equal(nextCalls, 0);
+    assert.equal(appended.length, 1);
+    assert.equal(appended[0].type, 'image/offload');
+    assert.deepEqual(appended[0].data.targets, [{ seq: 1, imageIndexes: [0] }]);
+    assert.match(logs[0] ?? '', /1 unreadable image/);
+  });
+
+  it('leaves successful and aborted DSH 0.4 finishes untouched', async () => {
+    const root = objectsRoot();
+    const { ctx, listeners } = fakeCtx();
+    apply(ctx, { objectsRoot: root, statePath: path.join(root, 'state.json') });
+    const handler = listeners.get('agent/request-finish');
+    const { session, appended } = fakeSession();
+
+    for (const reason of [{ kind: 'stop' }, { kind: 'tool-calls' }, { kind: 'aborted', failure: { code: 'ABORTED', message: 'cancelled' } }]) {
+      let nextCalls = 0;
+      const action = await handler({ agent: { session }, turn: 1, step: 1, reason, signal: { aborted: false } }, async () => {
+        nextCalls += 1;
+        return { kind: 'stop' };
+      });
+      assert.deepEqual(action, { kind: 'stop' }, `reason ${reason.kind} must delegate`);
+      assert.equal(nextCalls, 1, `reason ${reason.kind} must call next()`);
+    }
+    assert.equal(appended.length, 0);
   });
 
   it('delegates when the session refuses the event (core projection disabled)', async () => {
