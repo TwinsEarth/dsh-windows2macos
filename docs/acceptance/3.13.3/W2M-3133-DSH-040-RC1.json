@@ -1,0 +1,93 @@
+{
+  "version": "3.13.3",
+  "case": "W2M-3133-DSH-040-RC1",
+  "task_id": "W2M-3133-DSH-040-RC1-2026-12-28",
+  "requirement": "Release v3.13.3 with full compatibility for the official DSH v0.4.0-rc.1 client and update the README DSH badge and the main branch to the latest release.",
+  "commands": [
+    [
+      "node",
+      "--test",
+      "--test-force-exit",
+      "test/dsh-fix.test.mjs",
+      "test/workspace-registry-guard.test.mjs",
+      "test/workspace-registry-cli.test.mjs",
+      "test/registry-write-policy.test.mjs"
+    ],
+    [
+      "npm",
+      "run",
+      "test:team-agent"
+    ],
+    [
+      "node",
+      "--test",
+      "--test-force-exit",
+      "test/client-bundle.test.mjs",
+      "test/client-budget.test.mjs",
+      "test/collab-server-contract.test.mjs",
+      "test/installed-version.test.mjs"
+    ],
+    [
+      "node",
+      "scripts/layer-check.mjs"
+    ]
+  ],
+  "executor": "agent",
+  "kind": "positive",
+  "executed_at": "2026-12-28T18:08:44+08:00",
+  "reproduce": "From tag v3.13.3 on Windows (TOFUTURE) with Node v22.23.2, run the commands above. The DSH compatibility suites pass 49 tests across 4 files (including DSH 0.4 request-finish handling, workspace registry storage v3 parsing/repair, and write policy); TeamAgent passes 84 tests across 4 files; the release-surface suites pass 117 tests across 4 files (client-bundle 98, client-budget 4, collab-server-contract 7, installed-version 8); scripts/layer-check.mjs reports clean across 389 files / 14 layers. The compat workflow separately installs the packed artifact against the pinned @deepseek-ai/dsh@0.4.0-rc.1 host with Cordis 4.3.0 / Loader 1.3.0 and boots it through the real Loader.",
+  "machines": [
+    "TOFUTURE"
+  ],
+  "result": {
+    "outcome": "pass",
+    "assertions": {
+      "dsh_compat": {
+        "files": 4,
+        "tests": 49,
+        "pass": 49,
+        "fail": 0,
+        "skipped": 0
+      },
+      "team_agent": {
+        "files": 4,
+        "tests": 84,
+        "pass": 84,
+        "fail": 0,
+        "skipped": 0
+      },
+      "client_bundle": {
+        "files": 1,
+        "tests": 98,
+        "pass": 98,
+        "fail": 0,
+        "skipped": 0
+      },
+      "client_budget": {
+        "files": 1,
+        "tests": 4,
+        "pass": 4,
+        "fail": 0,
+        "skipped": 0
+      },
+      "collab_contract": {
+        "files": 1,
+        "tests": 7,
+        "pass": 7,
+        "fail": 0,
+        "skipped": 0,
+        "server_version": "3.13.3"
+      },
+      "installed_version": {
+        "files": 1,
+        "tests": 8,
+        "pass": 8,
+        "fail": 0,
+        "skipped": 0
+      },
+      "layer_check": "clean (389 files / 14 layers)",
+      "scope": "Local single-machine evidence on TOFUTURE (Windows, Node v22.23.2). The real DSH 0.4.0-rc.1 desktop UI was not clicked on this host; host compatibility is exercised by the Compat workflow's pinned 0.4.0-rc.1 real-Loader gate after push. README badge update and main-branch fast-forward are verified through the repository and GitHub API after publication."
+    },
+    "scope": "Local TOFUTURE evidence only; the real DSH 0.4.0-rc.1 Loader gate and registry checks run separately in release workflows."
+  }
+}

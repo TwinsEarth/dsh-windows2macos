@@ -12,6 +12,7 @@ All notable changes to this project are documented here.
 - `src/util/workspace-registry-guard.mjs` 支持校验 v3 注册表（v2 行在 v3 unit 中按宿主迁移前的合法状态放行），新增 `WORKSPACE_ENVIRONMENT_MISSING` 检查；`repair` 会把仍带 `path` 的 v2 行迁移为 environment 记录并收敛。
 - `src/plugin/team-agent/dsh-native.mjs` 适配 DSH 0.4 子 Agent 的同目录约束：只有工作区目录与父会话目录一致时才传 `cwd`，否则省略并继承父目录，避免 `EXEC_HOST_CWD_UNSUPPORTED`。
 - `.github/workflows/compat.yml` 的真 Loader 门禁升级 pin：`DSH_HOST_VERSION=0.4.0-rc.1`、Cordis `4.3.0`、Loader `1.3.0`。
+- README 的 DSH 徽章更新为 `0.4.0-rc.1` 并链接到对应的官方 Release；发布完成后 `main` 分支同步快进到最新发布提交。
 
 ### 测试与验证边界
 
