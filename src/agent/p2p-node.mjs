@@ -183,18 +183,19 @@ export function normalizeP2PPort(value) {
 }
 
 /**
- * The one server every W2M machine can rendezvous through.
+ * The rendezvous endpoints every W2M machine can reach when nothing is configured.
  *
- * It hosts the relay, a STUN server and a reverse proxy on the same host, which is why
- * its STUN entry leads {@link PUBLIC_STUN_SERVERS}: a machine that can reach the relay
- * can reach this STUN server, so the reflexive address it reports is measured over the
- * same path the punch will use. The public servers behind it are there for the day the
- * shared host is unreachable.
+ * The relay/signaling plane lives on 43.142.74.71; the STUN/TURN collaboration server lives on
+ * 43.166.20.228. Keeping the two roles on separate hosts matches the deployment boundary: the
+ * relay host never also serves STUN/TURN, and the collaboration host never serves the relay.
+ *
+ * The first-party STUN entry leads {@link PUBLIC_STUN_SERVERS} so the reflexive address is
+ * measured against operator-controlled infrastructure before falling back to public servers.
  */
 export const SHARED_SERVER = Object.freeze({
-  host: '202.182.123.154',
-  rabbitUrl: 'http://202.182.123.154:8787',
-  stun: '202.182.123.154:3478',
+  host: '43.142.74.71',
+  rabbitUrl: 'http://43.142.74.71:8787',
+  stun: '43.166.20.228:3478',
 });
 
 /**
@@ -214,10 +215,10 @@ export const PUBLIC_STUN_SERVERS = Object.freeze([
  * Build a STUN server list: the shared server first, then the caller's own entries,
  * then the public fallbacks, de-duplicated while keeping the first occurrence.
  *
- * The shared server is *prepended* rather than replacing the defaults because the
+ * The first-party STUN server is *prepended* rather than replacing the defaults because the
  * ordering is the whole point: `discoverReflexive` queries sequentially and reports the
- * **first** answer as the reflexive address, so the server that shares a path with the
- * relay is asked before three public ones that may be on another continent.
+ * **first** answer as the reflexive address, so operator-controlled infrastructure is asked
+ * before public fallbacks that may be on another continent.
  *
  * @param {string[]|string} [extra] Extra servers, or a comma-separated string (the
  *   shape `W2M_STUN_SERVERS` and `--stun-servers` arrive in).

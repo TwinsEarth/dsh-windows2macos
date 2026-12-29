@@ -4,7 +4,12 @@
  * The output is deliberately flat enough to paste into a fleet matrix:
  *
  *   signal_ws_join, token_valid, provider_addon, device_key, peer_key, machine_id,
- *   turn_allocation, pool_ready, peers, backup_found, config_source
+ *   turn_allocation, nat, pool_ready, peers, backup_found, config_source
+ *
+ * `nat` is the UDP mapping measurement: when the NAT is endpoint-dependent (symmetric NAT or
+ * carrier-grade NAT), the source port a peer is told about is not the port that peer will see, so
+ * direct UDP punching cannot work and the data path must use relay or TURN. Reporting that here
+ * turns `mappingSupportsPunching` from an unused classification into an actionable diagnosis.
  *
  * `pool_ready` is a local readiness verdict, not a claim that a peer answered: it is true only when
  * config, identity, device key, signaling join and the provider addon all pass. The fleet matrix
@@ -14,6 +19,7 @@
 
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { createSocket } from 'node:dgram';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -21,6 +27,8 @@ import { fileURLToPath } from 'node:url';
 
 import { DeviceKey } from '../agent/crypto.mjs';
 import { loadIdentity } from '../agent/identity.mjs';
+import { stunServersWithShared } from '../agent/p2p-node.mjs';
+import { discoverReflexive, mappingSupportsPunching } from '../agent/stun.mjs';
 import { buildSignalingUrl, redactSignalingUrl, SignalingClient, randomPeerId } from '../agent/webrtc/signaling.mjs';
 import { classifyProviderCommand, runProviderSelfCheck } from '../agent/webrtc/provider-node.mjs';
 import {
@@ -140,6 +148,87 @@ function probeTurn({ node, providerCwd, config, timeoutMs = 20_000 }) {
       }
     });
   });
+}
+
+/**
+ * Turn one `discoverReflexive` result into the doctor's stable, matrix-friendly NAT verdict.
+ *
+ * Exported so the decision table can be unit-tested without opening a UDP socket.
+ *
+ * @param {object|null} probe
+ * @returns {object}
+ */
+export function summarizeNatProbe(probe) {
+  const ok = probe?.ok === true;
+  const mapping = typeof probe?.mapping === 'string' ? probe.mapping : 'unknown';
+  const directPossible = ok ? mappingSupportsPunching(mapping) : null;
+  const recommended = ok
+    ? (mapping === 'endpoint-dependent' ? 'relay' : mapping === 'unknown' ? 'unknown' : 'direct')
+    : 'unknown';
+  let reason = null;
+  if (!ok) reason = probe?.error ?? 'STUN probe failed';
+  else if (mapping === 'endpoint-dependent') {
+    reason = 'NAT_ENDPOINT_DEPENDENT: symmetric NAT/CGNAT maps one local port to different public ports per destination; UDP hole punching cannot work';
+  } else if (mapping === 'unknown') {
+    reason = 'NAT_MAPPING_UNKNOWN: fewer than two STUN servers answered; direct is untested and must keep relay fallback';
+  }
+  return {
+    checked: true,
+    ok,
+    mapping,
+    reflexive: probe?.reflexive ?? null,
+    local: probe?.local ?? null,
+    servers: (Array.isArray(probe?.servers) ? probe.servers : []).map((entry) => ({
+      server: entry.server,
+      ok: entry.ok === true,
+      reflexive: entry.reflexive ?? null,
+      rtt_ms: typeof entry.rttMs === 'number' ? entry.rttMs : null,
+      error: entry.error ?? null,
+    })),
+    direct_p2p_possible: directPossible,
+    webrtc_requires_turn: ok ? mapping === 'endpoint-dependent' : null,
+    recommended_transport: recommended,
+    reason,
+    error: probe?.error ?? null,
+  };
+}
+
+/**
+ * Measure this machine's UDP NAT mapping against the configured STUN servers.
+ *
+ * Never throws: a failed probe is a diagnosis (`ok:false`), not a doctor crash.
+ *
+ * @param {{config?: object, timeoutMs?: number, servers?: string[]}} [options]
+ * @returns {Promise<object>}
+ */
+export async function probeNat(options = {}) {
+  const config = options.config ?? {};
+  const servers = Array.isArray(options.servers)
+    ? options.servers
+    : stunServersWithShared(Array.isArray(config.stunServers) ? config.stunServers : []);
+  const timeoutMs = Number.isFinite(options.timeoutMs) ? Math.max(200, options.timeoutMs) : 2_000;
+  const socket = createSocket('udp4');
+  try {
+    await new Promise((resolve, reject) => {
+      socket.once('error', reject);
+      socket.bind(0, '0.0.0.0', () => resolve());
+    });
+    const probe = await discoverReflexive({ socket, servers, timeoutMs });
+    return summarizeNatProbe(probe);
+  } catch (error) {
+    return summarizeNatProbe({
+      ok: false,
+      mapping: 'unknown',
+      error: error instanceof Error ? error.message : String(error),
+      servers: [],
+    });
+  } finally {
+    try {
+      socket.close();
+    } catch {
+      /* already closed */
+    }
+  }
 }
 
 async function probeSignal(config, { timeoutMs = 10_000 } = {}) {
@@ -322,6 +411,22 @@ export async function runP2pDoctor(argv, io = {}) {
   const turn = options.skipNetwork === true
     ? { ok: null, checked: false, reason: 'network probes skipped' }
     : await probeTurn({ node: provider.ok === true ? provider.command : '', providerCwd, config });
+  const nat = options.skipNetwork === true
+    ? {
+      checked: false,
+      skipped: true,
+      ok: false,
+      mapping: null,
+      reflexive: null,
+      local: null,
+      servers: [],
+      direct_p2p_possible: null,
+      webrtc_requires_turn: null,
+      recommended_transport: null,
+      reason: 'network probes skipped',
+      error: null,
+    }
+    : await probeNat({ config, timeoutMs: Math.min(options.timeoutMs, 2_000) });
 
   const residency = readResidencyPeers(dshHome);
   const backup = findLatestBackupConfig({ dshHome, ...(options.profile ? { profile: options.profile } : {}) });
@@ -366,6 +471,11 @@ export async function runP2pDoctor(argv, io = {}) {
     peer_key: fingerprint(configuredPeerKey),
     peer_key_configured: configuredPeerKey !== null,
     turn_allocation: turn,
+    nat,
+    nat_mapping: nat.mapping,
+    direct_p2p_possible: nat.direct_p2p_possible,
+    webrtc_requires_turn: nat.webrtc_requires_turn,
+    recommended_transport: nat.recommended_transport,
     pool_ready: poolReady,
     peers: residency.peers,
     peer_count: residency.peers.length,
@@ -385,6 +495,8 @@ export async function runP2pDoctor(argv, io = {}) {
   else {
     stdout(`w2m p2p doctor: pool_ready=${result.pool_ready} signal=${result.signal_ws_join} ` +
       `provider=${result.provider_addon} config=${result.config_source} peers=${result.peer_count}\n`);
+    stdout(`  nat_mapping=${result.nat_mapping ?? 'skipped'} recommended_transport=${result.recommended_transport ?? 'unknown'}\n`);
+    if (result.nat.reason) stdout(`  nat: ${result.nat.reason}\n`);
     if (result.signal_detail) stdout(`  signal: ${result.signal_detail}\n`);
     if (result.provider_detail) stdout(`  provider: ${result.provider_detail}\n`);
   }

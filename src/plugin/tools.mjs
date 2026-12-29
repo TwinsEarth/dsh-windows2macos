@@ -382,9 +382,16 @@ export async function apply(ctx, config = {}) {
   });
 
   // 联合编队（PlanA/PlanB）的工具面。它与上面的 joint-dev 计划/审批/派发共用同一个计划目录，
-  // 但 round 文件单独放在 fleet-joint；PlanB 只通过共享 WebRTC pool 收发，不碰 relay。
+  // 但 round 文件单独放在 fleet-joint。PlanB 优先走共享 WebRTC pool；pool 未就绪时，
+  // 仅在配置了私有 git 内容仓与设备签名的机器上启用 relay-control 控制面兜底。
   const fleetJointIdentity = await localIdentity();
   let fleetJointService = null;
+  let fleetJointRelayDiagnostic = {
+    available: false,
+    transport_when_p2p_unavailable: 'relay-control',
+    missing: ['fleet-joint tools are not mounted: this machine has no readable device identity'],
+    error: null,
+  };
   if (fleetJointIdentity.machine_id === null) {
     ctx.logger?.warn?.('w2m: fleet-joint tools are not mounted — this machine has no readable device identity');
   } else {
@@ -398,15 +405,22 @@ export async function apply(ctx, config = {}) {
     // Ed25519 device key the relay already knows. Until both exist, the only transport is P2P,
     // exactly as before; a half-configured relay path must not advertise itself.
     let fleetJointRelayControl = null;
+    const relayMissing = [];
+    let relayInitError = null;
     const jointRepoId = typeof process.env.W2M_JOINT_CONTENT_REPO_ID === 'string'
       ? process.env.W2M_JOINT_CONTENT_REPO_ID.trim() : '';
     const jointRepoUrl = typeof process.env.W2M_JOINT_CONTENT_REPO_URL === 'string'
       ? process.env.W2M_JOINT_CONTENT_REPO_URL.trim() : '';
-    if (jointRepoId !== '' && jointRepoUrl !== '' && typeof cfg.stateDir === 'string' && cfg.stateDir !== '') {
+    if (jointRepoId === '') relayMissing.push('W2M_JOINT_CONTENT_REPO_ID');
+    if (jointRepoUrl === '') relayMissing.push('W2M_JOINT_CONTENT_REPO_URL');
+    if (typeof cfg.stateDir !== 'string' || cfg.stateDir === '') relayMissing.push('stateDir');
+    if (relayMissing.length === 0) {
       try {
         const loadedKey = DeviceKey.load({ dir: cfg.stateDir, machineId: fleetJointIdentity.machine_id });
         const signing = deriveSigningKey(loadedKey.key);
         const token = await resolveToken(cfg);
+        if (signing === null) relayMissing.push('device signing key');
+        if (typeof token !== 'string' || token === '') relayMissing.push('device token');
         if (signing !== null && typeof token === 'string' && token !== '') {
           const relayBus = new JointRelayBus({ rabbitUrl: cfg.rabbitUrl, token });
           const contentStore = new JointContentStore({
@@ -428,8 +442,29 @@ export async function apply(ctx, config = {}) {
           });
         }
       } catch (error) {
-        ctx.logger?.warn?.(`w2m: joint relay fallback disabled — ${String(error?.message ?? error)}`);
+        relayInitError = String(error?.message ?? error);
+        ctx.logger?.warn?.(`w2m: joint relay fallback disabled — ${relayInitError}`);
       }
+    }
+    const relayControlAvailable = fleetJointRelayControl !== null && fleetJointRelayControl.available === true;
+    if (relayControlAvailable) {
+      fleetJointRelayDiagnostic = {
+        available: true,
+        transport_when_p2p_unavailable: 'relay-control',
+        relay_id: fleetJointRelayControl.relayId,
+        repo_id: fleetJointRelayControl.repoId,
+        content_repo: fleetJointRelayControl._contentRepo(),
+        missing: [],
+        error: null,
+      };
+    } else {
+      if (relayMissing.length === 0 && relayInitError === null) relayMissing.push('relay-control prerequisites incomplete');
+      fleetJointRelayDiagnostic = {
+        available: false,
+        transport_when_p2p_unavailable: 'relay-control',
+        missing: relayMissing,
+        error: relayInitError,
+      };
     }
     fleetJointService = createFleetJointService({
       store: fleetJointStore,
@@ -511,7 +546,7 @@ export async function apply(ctx, config = {}) {
   // skill invocable by the host rather than merely readable through `w2m_skills`.
   const skillMount = registerSkillProvider(ctx);
 
-  registerStatus(ctx, { currentApprovals: () => approvals, cfg, config, defineTool, jsonOutput, p2p, targetRoutes, skillMount });
+  registerStatus(ctx, { currentApprovals: () => approvals, cfg, config, defineTool, fleetJoint: () => fleetJointRelayDiagnostic, jsonOutput, p2p, targetRoutes, skillMount });
 
   // -------------------------------------------------------------------------------------------
   // Optional: bring up relay + agent in this process

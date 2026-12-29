@@ -1,0 +1,102 @@
+{
+  "version": "3.13.6",
+  "case": "W2M-3136-RELEASE-GATE",
+  "task_id": "W2M-3136-RELEASE-GATE-2026-12-29",
+  "requirement": "Release v3.13.6 with P2P/WebRTC default endpoint and NAT diagnostic fixes, remote-desktop encrypted relay fallback in the packaged config, and PlanB relay-control diagnostics in w2m_status; bump every version manifest and the collab server version to 3.13.6.",
+  "commands": [
+    ["node", "--test", "--test-force-exit", "test/p2p-doctor.test.mjs", "test/mcp-server.test.mjs", "test/p2p-node.test.mjs"],
+    ["node", "--test", "--test-force-exit", "test/remote-view-route.test.mjs"],
+    ["node", "--test", "--test-force-exit", "test/bootstrap.test.mjs", "test/bootstrap-cli.test.mjs"],
+    ["node", "--test", "--test-force-exit", "test/collab-server-contract.test.mjs", "test/team-agent-plugin.test.mjs"],
+    ["node", "--test", "--test-force-exit", "test/p2p-webrtc-protocol.test.mjs", "test/p2p-webrtc-secure.test.mjs", "test/p2p-webrtc-signaling.test.mjs", "test/p2p-webrtc-transport.test.mjs", "test/p2p-webrtc-pool.test.mjs", "test/p2p-webrtc-plugin.test.mjs", "test/p2p-webrtc-provider.test.mjs", "test/p2p-webrtc-deliver.test.mjs", "test/p2p-webrtc-dispatch.test.mjs", "test/webrtc-late-binding.test.mjs", "test/webrtc-matrix-preflight.test.mjs", "test/p2p-webrtc-pool-registry.test.mjs", "test/p2p-webrtc-pool-runtime.test.mjs", "test/p2p-residency.test.mjs"],
+    ["node", "--test", "--test-force-exit", "test/remote-view-route.test.mjs", "test/p2p-webrtc-transport.test.mjs", "test/p2p-webrtc-pool-runtime.test.mjs", "test/p2p-residency.test.mjs"],
+    ["node", "--test", "--test-force-exit", "test/fleet-joint-policy.test.mjs", "test/fleet-joint-protocol.test.mjs", "test/fleet-joint-service.test.mjs", "test/fleet-joint-contract.test.mjs", "test/fleet-joint-tools.test.mjs", "test/joint-score-sheet.test.mjs", "test/joint-merge-plan.test.mjs", "test/joint-blend.test.mjs", "test/joint-result-documents.test.mjs", "test/fleet-joint-p0-383.test.mjs", "test/fleet-joint-p0-383-service.test.mjs", "test/fleet-joint-entry-383.test.mjs", "test/w2m-run-joint-entry-383.test.mjs", "test/w2m-wait-joint-entry-383.test.mjs"],
+    ["node", "--test", "--test-force-exit", "test/installed-version.test.mjs", "test/client-budget.test.mjs"],
+    ["node", "--test", "--test-force-exit", "test/release-check.test.mjs"],
+    ["node", "--test", "--test-force-exit", "--test-name-pattern=fleet_joint|relay-control", "test/tools.test.mjs"],
+    ["node", "scripts/layer-check.mjs"],
+    ["npm", "run", "lint"]
+  ],
+  "executor": "agent",
+  "kind": "positive",
+  "executed_at": "2026-12-29T17:49:39+08:00",
+  "reproduce": "From the release commit on Windows (TOFUTURE) with Node v22.23.2 and npm install --no-package-lock completed, run the commands above. P2P/doctor/mcp-server/p2p-node passes 67 tests across 14 suites; remote-view-route passes 27; bootstrap passes 12; collab-server-contract + team-agent-plugin passes 27 with SERVER_VERSION=3.13.6; WebRTC passes 123; desktop P7 passes 54; fleet-joint passes 117; installed-version + client-budget passes 12; release-check.test passes 7; the w2m_status fleet_joint diagnostic case passes 1; scripts/layer-check.mjs reports clean across 389 files / 14 layers; eslint reports 0 errors and 379 warnings. On this Windows host MinGit cannot create .git in temporary directories (Permission denied), so the 20 p2p-agent cases that initialize real git repos and the 1 tools.test.mjs real git work-tree case are not counted as local passes; the Linux CI release pre-flight runs the full declared suite against the tagged commit.",
+  "machines": [
+    "TOFUTURE"
+  ],
+  "result": {
+    "outcome": "pass",
+    "assertions": {
+      "p2p_doctor_mcp_node": {
+        "files": 3,
+        "tests": 67,
+        "pass": 67,
+        "fail": 0,
+        "skipped": 0
+      },
+      "remote_view_route": {
+        "files": 1,
+        "tests": 27,
+        "pass": 27,
+        "fail": 0
+      },
+      "bootstrap": {
+        "files": 2,
+        "tests": 12,
+        "pass": 12,
+        "fail": 0
+      },
+      "collab_and_team_agent_plugin": {
+        "files": 2,
+        "tests": 27,
+        "pass": 27,
+        "fail": 0,
+        "server_version": "3.13.6"
+      },
+      "webrtc": {
+        "files": 14,
+        "tests": 123,
+        "pass": 123,
+        "fail": 0
+      },
+      "desktop_p7": {
+        "files": 4,
+        "tests": 54,
+        "pass": 54,
+        "fail": 0
+      },
+      "fleet_joint": {
+        "files": 14,
+        "tests": 117,
+        "pass": 117,
+        "fail": 0
+      },
+      "installed_version_and_client_budget": {
+        "files": 2,
+        "tests": 12,
+        "pass": 12,
+        "fail": 0
+      },
+      "release_check_tests": {
+        "tests": 7,
+        "pass": 7,
+        "fail": 0
+      },
+      "fleet_joint_diagnostic_case": {
+        "tests": 1,
+        "pass": 1,
+        "fail": 0
+      },
+      "layer_check": "clean (389 files / 14 layers)",
+      "lint": "0 errors, 379 warnings",
+      "live_nat_probe": {
+        "nat_mapping": "endpoint-dependent",
+        "direct_p2p_possible": false,
+        "webrtc_requires_turn": true,
+        "recommended_transport": "relay",
+        "reason": "NAT_ENDPOINT_DEPENDENT"
+      }
+    },
+    "scope": "Local single-machine evidence on TOFUTURE (Windows, Node v22.23.2). Cross-machine rollout is not part of this release; the Linux CI / Compat workflows and the Stable review gate run separately after the tag is pushed."
+  }
+}

@@ -98,7 +98,7 @@
 #
 #   - id: w2m
 #     config:
-#       stunServers: ['202.182.123.154:3478', 'stun.example.com:3478']
+#       stunServers: ['43.166.20.228:3478', 'stun.example.com:3478']
 #                                                # or W2M_STUN_SERVERS=a:3478,b:3478
 #
 # A loopback punch (both machines on one host) exercises the code path and says nothing
@@ -140,7 +140,10 @@
       disabled: true
       # v3.6.0 P4 row config. All fields are defaults and lose to `remote-view.json` once the panel
       # writes it:
-      #   transport:        webrtc | auto | relay   (default webrtc: shared pool only, 502 on failure)
+      #   transport:        auto | webrtc | relay
+      #                     Packaged row uses `auto`: shared WebRTC pool first, then encrypted
+      #                     relay frames when the pool cannot be established (e.g. symmetric
+      #                     NAT/CGNAT without TURN). `webrtc` stays strict and returns 502.
       #   allowLegacyP2P:   true | false            (default false: `auto` never dials old UDP)
       #   prepareTimeoutMs: integer > 0             (default 15000)
       #   handshakeTimeoutMs: integer > 0           (default 10000)
@@ -148,7 +151,7 @@
       #   punchAttempts:    integer 1..10           (default 3; P2P 一键打通 retry count)
       #   punchBackoffMs:   integer 100..10000      (default 700; base retry backoff, grows linearly)
       config:
-        transport: webrtc
+        transport: auto
         allowLegacyP2P: false
         prepareTimeoutMs: 15000
         handshakeTimeoutMs: 10000
@@ -299,7 +302,7 @@
     #     providerArgs: ['/opt/w2m/webrtc-provider.mjs']
     # - id: dsh-desktop
     #   disabled: false
-    #   config: { transport: 'webrtc', allowLegacyP2P: false, prepareTimeoutMs: 8000, handshakeTimeoutMs: 10000, ackPollMs: 300, punchAttempts: 3, punchBackoffMs: 700 }
+    #   config: { transport: 'auto', allowLegacyP2P: false, prepareTimeoutMs: 8000, handshakeTimeoutMs: 10000, ackPollMs: 300, punchAttempts: 3, punchBackoffMs: 700 }
 
     # P2P V2 文件面 (dsh-p2p-v2): WebTorrent 负责多对多分片，V1 WebRTC 是它的 peer 传输层。
     #

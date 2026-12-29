@@ -51,7 +51,7 @@
 [CmdletBinding()]
 param(
   [string]$TaskName = 'W2M Localside agent',
-  [string]$Rabbit = 'http://202.182.123.154:8787',
+  [string]$Rabbit = 'http://43.142.74.71:8787',
   [string]$Project = (Get-Location).Path,
   [string]$MachineName = $env:COMPUTERNAME,
   [string]$AllowedCommands = 'node --version, node --test, git status --porcelain, git rev-parse',

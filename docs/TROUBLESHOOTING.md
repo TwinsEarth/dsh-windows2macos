@@ -493,7 +493,7 @@ servers for your address from one socket:
 ```bash
 node -e "import('./src/agent/stun.mjs').then(async (s) => {
   const { socket } = await s.bindUdpSocket();
-  console.log(await s.discoverReflexive({ socket, servers: ['202.182.123.154:3478','stun.cloudflare.com:3478','stun.l.google.com:19302'] }));
+  console.log(await s.discoverReflexive({ socket, servers: ['43.166.20.228:3478','stun.cloudflare.com:3478','stun.l.google.com:19302'] }));
   socket.close(); })"
 ```
 

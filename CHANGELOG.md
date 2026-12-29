@@ -2,6 +2,32 @@
 
 All notable changes to this project are documented here.
 
+## [3.13.6] — 2026-12-29
+
+### P2P & WebRTC：默认端点按实机边界收敛，`p2p doctor` 增加真实 NAT 诊断
+
+- 默认端点统一到实测存活的服务器边界：Relay / 信令 `43.142.74.71:8787`，Bootstrap `http://43.142.74.71:8911/bootstrap`，STUN / TURN `43.166.20.228:3478`。同步修改 `src/agent/p2p-node.mjs`、`src/plugin/bootstrap.mjs`、`bin/w2m-mcp.mjs`、`package.json` 的 `disclosure.network`、Windows 部署脚本默认值及对应字面断言；`202.182.123.154` 仅保留为集群备用节点与历史记录。
+- `w2m p2p doctor --json` 接入共享同一 UDP socket 的多 STUN 探测：`src/p2p/doctor.mjs` 新增 `summarizeNatProbe()` / `probeNat()`，输出顶层 `nat`、`nat_mapping`、`direct_p2p_possible`、`webrtc_requires_turn`、`recommended_transport`；`endpoint-dependent` 判定直接给出 `direct_p2p_possible=false`、`webrtc_requires_turn=true`、`recommended_transport=relay`，原因码 `NAT_ENDPOINT_DEPENDENT`；`--skip-network` 明确返回 `skipped: true`。新增 `test/p2p-doctor.test.mjs` 四个判定用例并加入 `test:p2p` 与总测试清单。
+- 新增 `docs/FLEET-JOINT.md` / `docs/DESKTOP-PRODUCTION.md` 等相关说明，明确 relay 只承载信令 / 中转，STUN / TURN 位于协作服务器边界。
+
+### 远程桌面：打包配置默认允许 WebRTC 失败后回落加密 relay
+
+- 打包行 `cordis.patch.yml` 的 `dsh-desktop` 保持 `disabled: true`、`allowLegacyP2P: false`，`transport` 从严格 `webrtc` 调整为 `auto`：先走共享 WebRTC pool，pool 无法建立时回落加密 relay 帧；显式 `transport: webrtc` 仍保持严格语义并在失败时返回 `502 WEBRTC_UNAVAILABLE`。同步更新 `cordis.patch.yml` 示例与 `docs/DESKTOP-PRODUCTION.md`、`PROTOCOL-v0.4.0.md`、`docs/TROUBLESHOOTING.md`、`docs/DEPLOY.md` 及对应的 `p2p-webrtc-plugin` 断言。
+- `test/remote-view-route.test.mjs` 保持原有接口约定（27 tests），远程桌面 P7 套件 54 tests、WebRTC 套件 123 tests 全部通过。
+
+### 联合舰队：`w2m_status` 暴露 PlanB relay-control 诊断，文档补充 opt-in 兜底边界
+
+- `src/plugin/tools.mjs` 收集 `fleetJointRelayControl` 缺失条件并生成 `fleetJointRelayDiagnostic`：`W2M_JOINT_CONTENT_REPO_ID`、`W2M_JOINT_CONTENT_REPO_URL`、`stateDir`、设备签名 key、device token 逐项进入 `missing`，初始化异常进入 `error`；可用时输出 `available: true`、`transport_when_p2p_unavailable: 'relay-control'`、`relay_id`、`repo_id`、`content_repo`。`src/plugin/tools/fleet.mjs` 的 `w2m_status` 新增 `fleet_joint` 字段并在 `notes` 提示兜底是否就绪。
+- `docs/FLEET-JOINT.md`、`docs/FLEET-JOINT-AUDIT-MATRIX.md` 明确 PlanB 优先 WebRTC pool、pool 未就绪时仅在配置私有 git 内容仓与设备签名时走 `relay-control`；relay 只传入签名控制元数据，任务正文走私有内容仓。
+- `test/tools.test.mjs` 新增缺失配置诊断用例；`test/fleet-joint-*` 共 117 tests 全部通过，`w2m_status` 新增诊断用例 1/1 通过。
+
+### 未包含 / 已知限制
+
+- 未修改 IM2A、MacBook Air、TWINSEARTH 的实机配置，未启用 IM2A 的 `w2m`，未为 MacBook Air 安装插件，也未部署 relay；各机 `W2M_TURN_*` / `W2M_JOINT_CONTENT_REPO_*` 环境变量未做线上核实。
+- 当前宽带实测 NAT 为 `endpoint-dependent`（同一本地源端口映射到多个公网端口），UDP 打洞不可用，远程桌面与联合舰队在该网络下实际回落 relay / relay-control；TURN 凭据未嵌入仓库。
+- 本机 TOFUTURE 的 MinGit 在临时目录执行 `git init` 报 `Permission denied`，因此本地 `test:p2p` 中 20 个依赖真实 git init 的 `p2p-agent` 用例与 `test/tools.test.mjs` 的 1 个真实 git work-tree 用例未能在本机通过；这是环境问题，完整套件由 Linux CI 发布门禁执行。
+- 本地验证：`npm run lint` 0 errors（379 warnings）；`scripts/layer-check.mjs` clean（389 files / 14 layers）；P2P / doctor 67 tests、bootstrap 12 tests、collab + team-agent-plugin 27 tests、remote-view-route 27 tests、desktop P7 54 tests、WebRTC 123 tests、fleet-joint 117 tests、installed-version + client-budget 12 tests、release-check 7 tests 全部通过。
+
 ## [3.13.3] — 2026-12-28
 
 ### 全面适配 DSH 0.4.0-rc.1

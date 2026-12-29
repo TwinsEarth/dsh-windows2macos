@@ -574,7 +574,7 @@ export function registerDevices(ctx, deps) {
   // 5. w2m_statu - read-only, and the only tool that works without rabbitUrl
   // -------------------------------------------------------------------------------------------
 export function registerStatus(ctx, deps) {
-  const { currentApprovals, cfg, config, defineTool, jsonOutput, p2p, targetRoutes, skillMount } = deps;
+  const { currentApprovals, cfg, config, defineTool, fleetJoint, jsonOutput, p2p, targetRoutes, skillMount } = deps;
   ctx.tools.register(defineTool({
     name: 'w2m_status',
     description:
@@ -746,6 +746,19 @@ export function registerStatus(ctx, deps) {
         fleetKey: statusFleetKey,
         expectedFleetId,
       });
+      const fleetJointStatus = typeof fleetJoint === 'function' ? fleetJoint() : null;
+      const statusNoteList = statusNotes(relay, rtt, cfg, p2pStatus, approvalsBlock);
+      if (fleetJointStatus !== null && fleetJointStatus.available !== true) {
+        const missing = Array.isArray(fleetJointStatus.missing) && fleetJointStatus.missing.length > 0
+          ? fleetJointStatus.missing.join(', ')
+          : (fleetJointStatus.error ?? 'prerequisites incomplete');
+        statusNoteList.push(
+          `PlanB relay-control fallback is unavailable (${missing}); when the shared WebRTC pool is not ready, PlanB returns JOINT_P2P_UNAVAILABLE`,
+        );
+      }
+      if (fleetJointStatus !== null && fleetJointStatus.available === true) {
+        statusNoteList.push(`PlanB relay-control fallback is ready (relay_id=${fleetJointStatus.relay_id}, content repo configured)`);
+      }
 
       return JSON.stringify(
         {
@@ -771,6 +784,7 @@ export function registerStatus(ctx, deps) {
           rabbit_source: cfg.rabbitSource,
           rabbit_url: cfg.rabbitUrl,
           p2p: p2pStatus,
+          fleet_joint: fleetJointStatus,
           fleet: {
             ...fleetBinding,
             key_source: resolvedFleetKey.source
@@ -878,7 +892,7 @@ export function registerStatus(ctx, deps) {
             ...(cfg.actorAuthorityChoice.ok ? {} : { choices: AUTHORITY_CHOICES.map((c) => ({ value: c.value, may: c.may, range: c.range })) }),
           },
           approvals: approvalsBlock,
-          notes: statusNotes(relay, rtt, cfg, p2pStatus, approvalsBlock),
+          notes: statusNoteList,
         },
         null,
         2,

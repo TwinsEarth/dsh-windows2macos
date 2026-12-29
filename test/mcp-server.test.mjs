@@ -260,7 +260,7 @@ describe('MCP: the stdio framing', () => {
 describe('MCP: configuration', () => {
   it('defaults to the shared relay and this machine identity, like the plugin does', () => {
     const config = readConfig({});
-    assert.equal(config.relayUrl, 'http://202.182.123.154:8787');
+    assert.equal(config.relayUrl, 'http://43.142.74.71:8787');
     assert.ok(config.deviceFile.endsWith('device.json'));
   });
 

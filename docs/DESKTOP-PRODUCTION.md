@@ -24,7 +24,7 @@ WebTorrent 文件面不在本文安装范围内。
    node-datachannel provider                      node-datachannel provider
 ```
 
-- relay 仍然负责配对、任务、SSE 和 `/v1/remote/ack` 控制面；远程桌面帧不经过 relay。
+- relay 仍然负责配对、任务、SSE 和 `/v1/remote/ack` 控制面；WebRTC 直连路径的远程桌面帧不经过 relay。打包的 `dsh-desktop` 行使用 `transport: auto`：共享 WebRTC pool 不可用（例如对称 NAT/CGNAT 且没有可用 TURN）时，会回落到同一套 Noise 加密的 relay 远程桌面帧并返回 `fallback_reason`；显式 `transport: webrtc` 保持严格模式，返回 502 `WEBRTC_UNAVAILABLE`，不静默回落。
 - signal 只转发 SDP/ICE，不解析 SDP、不持有应用会话；DataChannel 建立后可以断开。
 - 每台机器各有一个外部 WebRTC engine（`node-datachannel`），不是包内依赖。
 - 所有 WebRTC 应用帧仍经过既有 Noise IK + ChaCha20-Poly1305；SDP/ICE 永远不是信任材料。

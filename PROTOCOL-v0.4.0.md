@@ -49,8 +49,8 @@ each other. One always-on host provides both, and its address is now the default
 
 | Constant | Value | Used for |
 |---|---|---|
-| `SHARED_SERVER.rabbitUrl` | `http://202.182.123.154:8787` | The relay, when `rabbitUrl` is not configured |
-| `SHARED_SERVER.stun` | `202.182.123.154:3478` | First entry of the default STUN list |
+| `SHARED_SERVER.rabbitUrl` | `http://43.142.74.71:8787` | The relay, when `rabbitUrl` is not configured |
+| `SHARED_SERVER.stun` | `43.166.20.228:3478` | First entry of the default STUN list |
 
 Precedence, highest first: `rabbitUrl` in the profile patch → `W2M_RABBIT_URL` →
 the shared default. Which one was used is reported by `w2m_status` as `rabbit_source`

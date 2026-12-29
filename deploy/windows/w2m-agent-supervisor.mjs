@@ -16,7 +16,7 @@
 //   # or, for a manual run, the flags directly:
 //   node w2m-agent-supervisor.mjs \
 //     --bin <path to the installed w2m-localside.mjs> \
-//     --rabbit http://202.182.123.154:8787 \
+//     --rabbit http://43.142.74.71:8787 \
 //     --project E:\path\to\project \
 //     --name win-desktop \
 //     --state %USERPROFILE%\.dsh\w2m\localside \
@@ -138,7 +138,7 @@ const defaultBin = join(
 );
 
 const bin = pick('bin', defaultBin);
-const rabbit = pick('rabbit', 'http://202.182.123.154:8787');
+const rabbit = pick('rabbit', 'http://43.142.74.71:8787');
 const project = pick('project', process.cwd());
 const name = pick('name', 'win-desktop');
 const state = pick('state', join(home, '.dsh', 'w2m', 'localside'));

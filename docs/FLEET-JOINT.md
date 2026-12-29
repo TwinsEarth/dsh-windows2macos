@@ -24,9 +24,9 @@
 ## 3. PlanB：联合舰队（默认关闭）
 
 1. 用户勾选“联合舰队（PlanB）”或在消息中带 `[联合舰队]`，发起机 `open(mode=planB)`。
-2. 共享 WebRTC pool 必须 ready；否则 `JOINT_P2P_UNAVAILABLE`，**不落假 round、不走 Relay 回落**。
-3. 发起机通过 P2P 发 `invite` 帧，把同一个任务、参与机、10 分钟窗口交给每台机器；各机本地落成同一 `round_id`。
-4. 每台机器独立分析，`propose` 生成方案并 P2P 广播给所有参与机；每台机器同一时间只接受一份方案，重复 `proposal_id` 幂等。方案正文只走 P2P `proposal` 帧（单帧 256 KiB、最多 24 section）并先落本机 round；Relay 结果通道不承载方案全文。方案池带单调 `pool_seq` 和 `proposal_set_sha256`，断线机器通过 `proposal_sync_request` 补拉。
+2. 共享 WebRTC pool 必须 ready 且 `has_on_message===true`；若 pool 未就绪，只有在配置了 PlanB `relay-control` 兜底（私有 git 内容面 + relay 控制面 + 设备签名）时，round 才以 `transport='relay-control'` 打开；两者都没有则返回 `JOINT_P2P_UNAVAILABLE`，**不落假 round**。
+3. 发起机通过 P2P 发 `invite` 帧，把同一个任务、参与机、10 分钟窗口交给每台机器；各机本地落成同一 `round_id`。`relay-control` 模式改由 relay 控制帧 `round_open` 携带策略引用，策略正文先发布到 git 内容仓。
+4. 每台机器独立分析，`propose` 生成方案并 P2P 广播给所有参与机；每台机器同一时间只接受一份方案，重复 `proposal_id` 幂等。P2P 模式下方案正文只走 P2P `proposal` 帧（单帧 256 KiB、最多 24 section）并先落本机 round；`relay-control` 模式下方案正文发布到 git 内容仓，relay 只传签名的 manifest 控制帧，不承载方案全文。方案池带单调 `pool_seq` 和 `proposal_set_sha256`，断线机器通过 `proposal_sync_request`（relay-control 下为同步控制帧 + git 内容）补拉。
 5. 10 分钟到点（或发起机显式 `force`）`close_proposals`，进入 `scoring`，并发 `scoring_open` 帧让其他机器同步窗口；发起机的 supervisor 每 60 秒检查一次，到点会自动关窗，避免停在 collecting。`scoring_open` 带池摘要；本地池不一致的机器先补拉，补拉完成前拒绝评分（`JOINT_PROPOSAL_POOL_INCOMPLETE`）。
 6. 每台机器独立给所有方案打 0..100 分；同机改票拒绝；分数必须覆盖所有方案，票数不足默认 `JOINT_SCORE_INCOMPLETE`，`allow_partial` 才降级。
 7. 发起机 `tally`：按总分、平均分、票数、到达时间排序；冠军全文 + 第二/第三名独有的 section（最多 8 段）拼成最终方案，标记 `partial`；同时把 `final_plan` + tally 以 `tally` 帧广播给参与机，参与机校验发起机身份、最终文本 sha256 和 winner 后落 `final_plan`。
@@ -46,6 +46,7 @@
 ## 5. 安全与传输
 
 - P2P 只调用共享 WebRTC pool 的 `send`/`onMessage`；没有 Relay URL、没有 HTTP fallback、没有 Teams sink。
+- `relay-control`（v3.9.4+，opt-in）只承载签名控制元数据（round/policy ref、proposal/ballot/tally/report/close 等 manifest、hash 链）；方案、报告和最终计划正文只通过 git 内容仓同步，relay 不接收正文。`W2M_JOINT_CONTENT_REPO_ID` 与 `W2M_JOINT_CONTENT_REPO_URL` 必须同时配置，且 `w2m_status.fleet_joint` 会报告是否就绪及缺失项。
 - 帧类型：`invite`、`scoring_open`、`proposal`、`ballot`、`close`、`tally`、`report`、`memory`、`proposal_sync_request`、`heartbeat`；最大帧 1 MiB，proposal 256 KiB、最多 24 section。
 - 入站 proposal 重新计算 proposal id/content hash/section id，不一致拒绝；`from` 必须等于 WebRTC 传输层认证的 peer，防止同一参与者冒用他人身份投票/提案；入站 invite 校验发起机、参与机、round_id、deadline。
 - 审计只写白名单元数据（round id/mode/status/plan hash/数量/machine/step），不写任务正文、方案正文、评分明细、token、argv。
@@ -80,7 +81,7 @@
 
 ## 8.1 契约补齐（3.8.2）
 
-- **方案正文物理路径**：PlanB 方案正文只走 P2P `proposal` 帧并落到本机 round 文件；Relay 的 `/v1/result` 持久化仍经 `p0-projection` 剥离 stdout/stderr/argv/blob，不承载方案池。`artifact sink` 目前不是方案池的落点。
+- **方案正文物理路径**：P2P 模式下 PlanB 方案正文只走 P2P `proposal` 帧并落到本机 round 文件；`relay-control` 模式下正文走 git 内容仓，relay 只存签名 manifest。Relay 的 `/v1/result` 持久化仍经 `p0-projection` 剥离 stdout/stderr/argv/blob，不承载方案池。`artifact sink` 目前不是方案池的落点。
 - **传输策略**：`w2m_run transport_policy` 取 `auto|p2p_only|relay_only`。`p2p_only` 不发布 Relay SSE offer；无直连送达即 cancel + `P2P_REQUIRED_UNAVAILABLE`。Agent 侧若收到声称 `p2p_only` 但由 Relay 送达的 offer，记录 `P2P_REQUIRED_RELAY_OFFER` 并拒绝。
 - **schema 与评分**：`docs/schemas/joint-plan-1.json`、`joint-proposal-1.json`、`joint-ballot-1.json` 是公开契约；`w2m_joint_plan action=schema` 返回同一 bundle。评分维度为 `correctness/feasibility/coverage/risk/cost`，总票仍为 0..100。
 - **副作用边界**：`buildPlan` 为每个 step 写 `side_effect`；只读命令白名单可自动重派，其它进入人工队列。
@@ -93,7 +94,7 @@
 - 真实 PlanA 派发需要已有签名审批；模型不能自签。
 - Git 缺失时 `joint-merge-engine` 的 5 个用例失败（`spawnSync git ENOENT`），阻断 merge/打包真机闭环。
 - `p2p_only` 目前约束的是**任务 offer 的交付路径**；任务结果仍走 Agent 既有 direct→Relay 路径，Relay 结果投影会剥离 stdout。结果通道若也要 p2p_only，需要任务级结果策略，尚未实现。
-- 方案正文尚未落到 artifact sink；Relay 不回传 stdout 时，跨机持久化只能依赖本机 round 文件与 P2P 补拉，机器全离线后无法从 Relay 取回方案全文。
+- 方案正文默认（P2P 模式）尚未落到 artifact sink；`relay-control` 模式的跨机持久化依赖私有 git 内容仓，需每台机器配置 `W2M_JOINT_CONTENT_REPO_ID`/`W2M_JOINT_CONTENT_REPO_URL` 并具备可签名的设备密钥与 device token；缺失时 `w2m_status.fleet_joint.missing` 会列出缺项，PlanB 在 pool 未就绪时返回 `JOINT_P2P_UNAVAILABLE`。
 - `manual_queue` 是记录，不会自动生成新 generation 子任务；需要 operator 处理。
 - `closeout` 仍信任调用方证据，没有自动回归/真机验证。
 - `closeout` 只记录证据和 `release_ready`，不执行 npm publish/tag/Release/市场索引。

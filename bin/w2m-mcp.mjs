@@ -71,7 +71,7 @@ export function readConfig(env = process.env) {
     try { device = JSON.parse(readFileSync(deviceFile, 'utf8')); } catch (error) { log(`device.json unreadable: ${error.message}`); }
   }
   return {
-    relayUrl: env.W2M_RABBIT_URL ?? 'http://202.182.123.154:8787',
+    relayUrl: env.W2M_RABBIT_URL ?? 'http://43.142.74.71:8787',
     operatorToken: env.W2M_OPERATOR_TOKEN ?? '',
     device,
     deviceFile,

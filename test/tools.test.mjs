@@ -648,6 +648,30 @@ describe('missing configuration', () => {
     }
   });
 
+  it('w2m_status names the missing PlanB relay-control prerequisites instead of reporting only JOINT_P2P_UNAVAILABLE later', async () => {
+    const savedId = process.env.W2M_JOINT_CONTENT_REPO_ID;
+    const savedUrl = process.env.W2M_JOINT_CONTENT_REPO_URL;
+    delete process.env.W2M_JOINT_CONTENT_REPO_ID;
+    delete process.env.W2M_JOINT_CONTENT_REPO_URL;
+    const fetchStub = installFetch([
+      { path: '/healthz', body: { ok: true, protocol_version: 1 } },
+    ]);
+    try {
+      const { tools } = await register({ rabbitUrl: RABBIT, stateDir: await makeStateDir(PAIRED_DEVICE) });
+      const value = JSON.parse(await tools.get('w2m_status').execute({}, {}));
+      assert.equal(value.fleet_joint.available, false);
+      assert.equal(value.fleet_joint.transport_when_p2p_unavailable, 'relay-control');
+      assert.deepEqual(value.fleet_joint.missing, ['W2M_JOINT_CONTENT_REPO_ID', 'W2M_JOINT_CONTENT_REPO_URL']);
+      assert.match(value.notes.join(' '), /relay-control fallback is unavailable/);
+    } finally {
+      fetchStub.restore();
+      if (savedId === undefined) delete process.env.W2M_JOINT_CONTENT_REPO_ID;
+      else process.env.W2M_JOINT_CONTENT_REPO_ID = savedId;
+      if (savedUrl === undefined) delete process.env.W2M_JOINT_CONTENT_REPO_URL;
+      else process.env.W2M_JOINT_CONTENT_REPO_URL = savedUrl;
+    }
+  });
+
   it('names rabbitUrl when the configured value is not a usable URL', async () => {
     await assert.rejects(
       () => register({ rabbitUrl: 'not-a-url' }),

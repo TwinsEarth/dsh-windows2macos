@@ -444,9 +444,9 @@ describe('p2p-node: punch port normalisation', () => {
 describe('p2p-node: shared server and STUN list', () => {
   it('publishes the frozen shared server and the public fallbacks', () => {
     assert.deepEqual(SHARED_SERVER, {
-      host: '202.182.123.154',
-      rabbitUrl: 'http://202.182.123.154:8787',
-      stun: '202.182.123.154:3478',
+      host: '43.142.74.71',
+      rabbitUrl: 'http://43.142.74.71:8787',
+      stun: '43.166.20.228:3478',
     });
     assert.equal(Object.isFrozen(SHARED_SERVER), true);
     assert.equal(Object.isFrozen(PUBLIC_STUN_SERVERS), true);

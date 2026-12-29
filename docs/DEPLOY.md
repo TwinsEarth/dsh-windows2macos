@@ -19,7 +19,7 @@
 |---|---|---|---|---|
 | **TLS terminated by** | nothing — plaintext, stated up front | the network (WireGuard) | the relay (`--tls-cert`) **or** a proxy | the tunnel service |
 | **Relay listens on** | `0.0.0.0:8787`, plus `:80` through nginx | the tailnet address, e.g. `100.x.y.z:8787` | `127.0.0.1:8787` (proxy) or `0.0.0.0:8443` (self-TLS) | `127.0.0.1:8787` |
-| **Client `rabbitUrl`** | `http://202.182.123.154:8787` (already the default) | `http://100.x.y.z:8787` | `https://w2m.<your-domain>` | `https://<random>.example.com` or `https://<host>/w2m` |
+| **Client `rabbitUrl`** | `http://43.142.74.71:8787` (already the default) | `http://100.x.y.z:8787` | `https://w2m.<your-domain>` | `https://<random>.example.com` or `https://<host>/w2m` |
 | **Plaintext HTTP on the wire?** | **yes** — see §10 | **yes, and that is correct** — see §2.3 | no | no |
 | **Certificate to manage** | none (and none to leak) | none | yes (Let's Encrypt or self-signed) | none (the tunnel service has one) |
 | **Firewall opens** | 8787/tcp, 3478/udp (+80 for the proxy) | nothing (tailnet only) | 443 only | nothing inbound |
@@ -908,8 +908,8 @@ with provisioning a host. With an empty `rabbitUrl` the plugin and the agent use
 
 | Constant | Value |
 |---|---|
-| `SHARED_SERVER.rabbitUrl` | `http://202.182.123.154:8787` |
-| `SHARED_SERVER.stun` | `202.182.123.154:3478` (first entry of the default STUN list) |
+| `SHARED_SERVER.rabbitUrl` | `http://43.142.74.71:8787` |
+| `SHARED_SERVER.stun` | `43.166.20.228:3478` (first entry of the default STUN list) |
 
 Precedence: `rabbitUrl` in the profile patch → `W2M_RABBIT_URL` → the shared
 default. `w2m_status` reports which one was used (`rabbit_source`).
@@ -946,13 +946,12 @@ machines.
 
 ```bash
 # the relay answers, with the shared server's identity in the reply
-curl -fsS http://202.182.123.154:8787/healthz | head -c 200
-curl -fsS http://202.182.123.154/healthz       | head -c 120   # the :80 path
+curl -fsS http://43.142.74.71:8787/healthz | head -c 200
 
 # the STUN responder answers, and this number is what the punch will aim at
 node -e "import('./src/agent/stun.mjs').then(async (s) => {
   const { socket } = await s.bindUdpSocket();
-  console.log(await s.stunQuery(socket, '202.182.123.154:3478')); socket.close(); })"
+  console.log(await s.stunQuery(socket, '43.166.20.228:3478')); socket.close(); })"
 ```
 
 If the second command reports an address, the responder is reachable from where

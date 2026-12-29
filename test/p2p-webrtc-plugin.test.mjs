@@ -284,7 +284,7 @@ describe('dsh-p2p-webrtc wiring', () => {
     assert.equal(row.includes('autoStart: false'), false, '3.8.9 leaves autoStart to setup/config');
     assert.equal(row.includes('peerKeys: {}'), true);
     assert.match(patch, /Production profile example/);
-    assert.match(patch, /transport: 'webrtc'/);
+    assert.match(patch, /transport: 'auto'/);
   });
 
   it('mounts four tools and stays inert until start', async () => {

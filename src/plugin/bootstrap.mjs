@@ -59,7 +59,7 @@ export const BOOTSTRAP_PROTOCOL = 'w2m-bootstrap/v1';
  * the endpoint cannot mint answers, and the private key never leaves the operator's machine. A signed
  * answer still has to verify and be unexpired, so the built-in values are a discovery hint, not trust.
  */
-export const DEFAULT_BOOTSTRAP_URL = 'http://202.182.123.154:8911/bootstrap';
+export const DEFAULT_BOOTSTRAP_URL = 'http://43.142.74.71:8911/bootstrap';
 export const DEFAULT_BOOTSTRAP_OPERATOR_KEY_PEM = [
   '-----BEGIN PUBLIC KEY-----',
   'MCowBQYDK2VwAyEAWPE8JLKEsb0k9M+MtuEaDBdmPbYqELoc46uuB7B4XXs=',

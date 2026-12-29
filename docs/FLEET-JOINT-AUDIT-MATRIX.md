@@ -32,7 +32,7 @@
 
 ### PlanB
 
-1. `open(mode=planB|auto)` 默认关闭；只有用户勾选“联合舰队”或明确要求竞选时才应调用。`auto` 在专业模式把关键任务落到 PlanB。服务要求共享 WebRTC pool `ready` 且 `has_on_message===true`，否则 `JOINT_P2P_UNAVAILABLE`，不落假 round、不走 Relay。
+1. `open(mode=planB|auto)` 默认关闭；只有用户勾选“联合舰队”或明确要求竞选时才应调用。`auto` 在专业模式把关键任务落到 PlanB。服务要求共享 WebRTC pool `ready` 且 `has_on_message===true`；若 pool 未就绪，v3.9.4+ 的 `relay-control`（私有 git 内容面 + relay 控制面）配置完整时改走 `transport='relay-control'`，否则返回 `JOINT_P2P_UNAVAILABLE`，不落假 round。
 2. 发起机广播 `invite`；对端校验 initiator/participant/round_id/deadline 后落同一 round，开始独立出方案。invite 带 `collab` 策略，对端按同一策略重建，round_id 不漂移。
 3. 10 分钟 `collecting`；发起机 supervisor 每 60 秒检查，到点自动 `closeProposals` 并广播 `scoring_open`；也可 `force` 提前收案。
 4. 每台机器独立对全部方案打 0..100 分；同机改票拒绝。票数不足默认 `JOINT_SCORE_INCOMPLETE`，`allow_partial:true` 才降级。
@@ -110,7 +110,7 @@
 
 ## 6. 安全边界
 
-- 发起机不绑定机器；PlanB 只 P2P，禁止 Relay 回落；默认关闭。
+- 发起机不绑定机器；PlanB 默认 P2P，pool 未就绪时仅允许 opt-in 的 `relay-control` 兜底（relay 只传签名控制元数据，正文走私有 git 内容仓）；默认关闭。
 - 模型不能自签审批、不能自行派发；重派建议必须人工审批。
 - 凭据、token、私钥不入 round/audit/memory；不打印 operator token。
 - 发布动作不自动执行，只到 `release_ready`。
@@ -119,7 +119,7 @@
 
 | 优先级 | 缺口 | 3.8.2 修复面 | 证据/边界 |
 | --- | --- | --- | --- |
-| P0 | Relay 结果通道不回传 stdout | PlanB 方案正文改由 `fleet-joint/p2p-bus.mjs` 的 `proposal` P2P 帧承载，单帧 256 KiB、最多 24 section；本机 round 持久化；`proposal_sync_request` 只走 P2P 补拉。Relay 结果投影仍剥离 stdout/stderr/argv/blob，不承载方案池 | `fleet-joint-p2p`、`fleet-joint-contract`；artifact sink 仍未接入 |
+| P0 | Relay 结果通道不回传 stdout | PlanB 方案正文默认由 `fleet-joint/p2p-bus.mjs` 的 `proposal` P2P 帧承载（单帧 256 KiB、最多 24 section）；v3.9.4+ 的 `relay-control` 模式下正文改由私有 git 内容仓承载，relay 只存签名 manifest。Relay 结果投影仍剥离 stdout/stderr/argv/blob，不承载方案池 | `fleet-joint-p2p`、`fleet-joint-contract`；artifact sink 仍未接入 |
 | P0 | `transport_policy` 不存在 | `w2m_run` 增加 `auto|p2p_only|relay_only`；`p2p_only` 时 Relay `emitOffer` 直接不发布 SSE，Agent 拒绝 Relay 来源的 p2p_only offer；无直连送达则 cancel + `P2P_REQUIRED_UNAVAILABLE` | `dispatch` 单测、`emitOffer` 单测、`relay.test` |
 | P1 | `w2m_joint_plan` 无公开 schema | `src/plugin/joint-dev/schema.mjs` + `docs/schemas/*.json`；工具 `action=schema`；step `side_effect`；ballot 五维评分 | `fleet-joint-contract` 工具动作用例 |
 | P1 | 协议版本无握手 | `FLEET_JOINT_VERSION=3`；invite 必须带 `v=3`，否则 `JOINT_PROTOCOL_VERSION_MISMATCH` | `fleet-joint-service` 版本拒绝用例 |
